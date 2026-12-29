@@ -9,6 +9,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._rendered = false;
     this._resizeObserver = null;
     this._iframeReady = false;
+    this._refreshTimer = null;
   }
 
   set hass(hass) {
@@ -28,6 +29,10 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (this._unsubStates) {
       this._unsubStates();
       this._unsubStates = null;
+    }
+    if (this._refreshTimer) {
+      clearTimeout(this._refreshTimer);
+      this._refreshTimer = null;
     }
     if (this._resizeObserver) {
       this._resizeObserver.disconnect();
@@ -61,7 +66,11 @@ class FlyscreenPreviewPanel extends HTMLElement {
       if (!panel) return;
       const entityId = event.data.entity_id;
       if (!panel.layout.tiles.some((t) => t.entity === entityId)) return;
-      this._loadPanels();
+      if (this._refreshTimer) clearTimeout(this._refreshTimer);
+      this._refreshTimer = setTimeout(() => {
+        this._refreshTimer = null;
+        this._loadPanels();
+      }, 200);
     }, 'state_changed');
   }
 

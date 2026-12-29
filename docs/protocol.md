@@ -63,8 +63,8 @@ Home Assistant answers with `welcome`, or with `error` and closes:
 After that, Home Assistant sends:
 
 - `{"type": "state", "entity": "light.sofa", "state": {"state": "off"}}` on every change
-- `{"type": "settings", "settings": {...}}` when per-panel settings change in Home Assistant
-- `{"type": "wake"}` when the configured wake motion sensor turns on or the wake button is pressed
+- `{"type": "settings", "settings": {...}}` when per-panel settings change in Home Assistant (`theme` applies immediately in the page; hardware settings take effect when the app implements optional `FlyscreenApp.settings(json)`)
+- `{"type": "wake"}` when the configured wake motion sensor turns on or the wake button is pressed (forwarded to optional `FlyscreenApp.wake()`)
 - `{"type": "result", "id": 1, "ok": false}` for each command
 
 The page sends:

@@ -60,6 +60,16 @@ DEFAULT_MAX_TEMP = 40.0
 COVER_ACTIONS = ("open_cover", "close_cover", "stop_cover")
 
 
+def _safe_int(value: Any, default: int) -> int:
+    """Return int(value) or default when stored options contain a bad value."""
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except TypeError, ValueError:
+        return default
+
+
 def percentile(samples: list[float], percent: int) -> float:
     """Return the nearest-rank percentile of a non-empty list."""
     return sorted(samples)[max(0, math.ceil(len(samples) * percent / 100) - 1)]
@@ -176,11 +186,11 @@ class Panel:
             theme_id = self.theme["id"]
         return {
             CONF_THEME: theme_id,
-            CONF_BRIGHTNESS: int(opts.get(CONF_BRIGHTNESS, DEFAULT_BRIGHTNESS)),
-            CONF_IDLE_TIMEOUT: int(opts.get(CONF_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT)),
+            CONF_BRIGHTNESS: _safe_int(opts.get(CONF_BRIGHTNESS), DEFAULT_BRIGHTNESS),
+            CONF_IDLE_TIMEOUT: _safe_int(opts.get(CONF_IDLE_TIMEOUT), DEFAULT_IDLE_TIMEOUT),
             CONF_WAKE_SENSOR: str(opts.get(CONF_WAKE_SENSOR, "")),
             CONF_SHORTCUT_PACKAGE: str(opts.get(CONF_SHORTCUT_PACKAGE, "")),
-            CONF_RETURN_AFTER: int(opts.get(CONF_RETURN_AFTER, DEFAULT_RETURN_AFTER)),
+            CONF_RETURN_AFTER: _safe_int(opts.get(CONF_RETURN_AFTER), DEFAULT_RETURN_AFTER),
         }
 
     def _subscribe_states(self) -> None:

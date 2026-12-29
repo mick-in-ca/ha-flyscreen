@@ -132,12 +132,18 @@ async def test_reload_layout_button_pushes_new_welcome(hass, entry, tmp_path, ha
 
 
 async def test_viewport_metric_stored(hass, entry, hass_client_no_auth):
-    """Reported viewport dimensions are stored for the HA preview."""
+    """Reported viewport dimensions are stored for the HA preview; invalid values are ignored."""
     socket, _ = await _connect(hass_client_no_auth)
-    await socket.send_json({"type": "metrics", "viewport": {"width": 1280, "height": 800}})
+    for bad in (
+        {"width": 50, "height": 800},
+        {"width": 20_000, "height": 800},
+        {"width": True, "height": 800},
+    ):
+        await socket.send_json({"type": "metrics", "viewport": bad})
+    await socket.send_json({"type": "metrics", "viewport": {"width": 1024, "height": 600}})
     hass.states.async_set("light.sofa", "on")
     await socket.receive_json()
-    assert entry.runtime_data.viewport == {"width": 1280, "height": 800}
+    assert entry.runtime_data.viewport == {"width": 1024, "height": 600}
 
 
 async def test_preview_ws_commands(hass, entry, hass_ws_client):
