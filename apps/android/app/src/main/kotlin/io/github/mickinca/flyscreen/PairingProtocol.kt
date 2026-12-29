@@ -13,6 +13,7 @@ object PairingProtocol {
     const val MAX_KEY_LENGTH = 200
     const val MAX_TEXT_LENGTH = 100
     const val MAX_UNIT_LENGTH = 10
+    const val MAX_CANDIDATE_URLS = 5
     private val READING_KEY_REGEX = Regex("^[a-z0-9_]{1,50}$")
 
     data class PairRequest(
@@ -47,15 +48,19 @@ object PairingProtocol {
     }
 
     fun buildCandidateUrls(urls: List<String>, remoteAddress: String?, port: Int?): List<String> {
+        val fallback = if (!remoteAddress.isNullOrBlank() && port != null && port in 1..65535) {
+            formatHostForUrl(remoteAddress)?.let { cleanBaseUrl("http://$it:$port") }
+        } else {
+            null
+        }
         val candidates = LinkedHashSet<String>()
+        val urlLimit = if (fallback != null) MAX_CANDIDATE_URLS - 1 else MAX_CANDIDATE_URLS
         for (raw in urls) {
+            if (candidates.size >= urlLimit) break
             cleanBaseUrl(raw)?.let { candidates.add(it) }
         }
-        if (!remoteAddress.isNullOrBlank() && port != null && port in 1..65535) {
-            val host = formatHostForUrl(remoteAddress)
-            if (host != null) {
-                cleanBaseUrl("http://$host:$port")?.let { candidates.add(it) }
-            }
+        if (fallback != null && candidates.size < MAX_CANDIDATE_URLS) {
+            candidates.add(fallback)
         }
         return candidates.toList()
     }

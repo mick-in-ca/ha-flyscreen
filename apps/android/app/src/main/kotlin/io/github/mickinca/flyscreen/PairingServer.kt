@@ -7,7 +7,10 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
-import java.util.concurrent.Executors
+import java.net.SocketTimeoutException
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -33,6 +36,7 @@ class PairingServer(
     private val pairLock = Any()
     @Volatile
     private var serverSocket: ServerSocket? = null
+    private var acceptThread: Thread? = null
     private var executor = newExecutor()
 
     val listeningPort: Int
@@ -47,7 +51,10 @@ class PairingServer(
         socket.reuseAddress = true
         socket.bind(InetSocketAddress(port))
         serverSocket = socket
-        executor.execute { acceptLoop(socket) }
+        acceptThread = Thread({ acceptLoop(socket) }, "flyscreen-accept").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     fun stop() {
@@ -57,6 +64,7 @@ class PairingServer(
         } catch (_: IOException) {
         }
         serverSocket = null
+        acceptThread = null
         executor.shutdownNow()
     }
 
@@ -89,10 +97,15 @@ class PairingServer(
 
     private fun handleClient(client: Socket) {
         client.use { socket ->
+            val deadlineNs = System.nanoTime() + REQUEST_DEADLINE_MS * 1_000_000L
             socket.soTimeout = SOCKET_TIMEOUT_MS
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
-            val request = readHttpRequest(input)
+            val request = try {
+                readHttpRequest(socket, input, deadlineNs)
+            } catch (_: SocketTimeoutException) {
+                ReadResult.Error(408, "invalid_request")
+            }
             val response = when (request) {
                 is ReadResult.Error -> HttpResponse(request.status, PairingProtocol.buildErrorJson(request.reason))
                 is ReadResult.Ok -> route(request, socket.inetAddress?.hostAddress)
@@ -161,8 +174,9 @@ class PairingServer(
         return HttpResponse(200, body, stopAfterSend = true)
     }
 
-    private fun readHttpRequest(input: BufferedInputStream): ReadResult {
-        val requestLine = readLine(input, MAX_LINE_BYTES) ?: return ReadResult.Error(400, "invalid_request")
+    private fun readHttpRequest(socket: Socket, input: BufferedInputStream, deadlineNs: Long): ReadResult {
+        val requestLine = readLine(socket, input, MAX_LINE_BYTES, deadlineNs)
+            ?: return ReadResult.Error(400, "invalid_request")
         val parts = requestLine.split(' ')
         if (parts.size < 2) return ReadResult.Error(400, "invalid_request")
         val method = parts[0]
@@ -172,7 +186,8 @@ class PairingServer(
         var headerCount = 0
         var contentLength: Int? = null
         while (true) {
-            val line = readLine(input, MAX_LINE_BYTES) ?: return ReadResult.Error(400, "invalid_request")
+            val line = readLine(socket, input, MAX_LINE_BYTES, deadlineNs)
+                ?: return ReadResult.Error(400, "invalid_request")
             if (line.isEmpty()) break
             headerCount += 1
             headerBytes += line.length
@@ -195,6 +210,7 @@ class PairingServer(
         val bodyBytes = ByteArray(length)
         var offset = 0
         while (offset < length) {
+            applyRemainingTimeout(socket, deadlineNs)
             val read = input.read(bodyBytes, offset, length - offset)
             if (read < 0) return ReadResult.Error(400, "invalid_request")
             offset += read
@@ -202,12 +218,13 @@ class PairingServer(
         return ReadResult.Ok(method, path, bodyBytes.toString(Charsets.UTF_8))
     }
 
-    private fun readLine(input: BufferedInputStream, maxBytes: Int): String? {
+    private fun readLine(socket: Socket, input: BufferedInputStream, maxBytes: Int, deadlineNs: Long): String? {
         val buffer = ByteArrayOutputStream()
         while (true) {
+            applyRemainingTimeout(socket, deadlineNs)
             val b = input.read()
             if (b < 0) {
-                return if (buffer.size() == 0) null else buffer.toString(Charsets.ISO_8859_1)
+                return if (buffer.size() == 0) null else String(buffer.toByteArray(), Charsets.ISO_8859_1)
             }
             if (b == '\n'.code) {
                 val bytes = buffer.toByteArray()
@@ -221,6 +238,12 @@ class PairingServer(
             if (buffer.size() >= maxBytes) return null
             buffer.write(b)
         }
+    }
+
+    private fun applyRemainingTimeout(socket: Socket, deadlineNs: Long) {
+        val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+        if (remainingMs <= 0L) throw SocketTimeoutException("request deadline exceeded")
+        socket.soTimeout = remainingMs.coerceAtMost(SOCKET_TIMEOUT_MS.toLong()).toInt()
     }
 
     private fun writeResponse(output: java.io.OutputStream, response: HttpResponse) {
@@ -244,13 +267,20 @@ class PairingServer(
         403 -> "Forbidden"
         404 -> "Not Found"
         405 -> "Method Not Allowed"
+        408 -> "Request Timeout"
         413 -> "Payload Too Large"
         429 -> "Too Many Requests"
         502 -> "Bad Gateway"
         else -> "Error"
     }
 
-    private fun newExecutor() = Executors.newFixedThreadPool(MAX_THREADS) { runnable ->
+    private fun newExecutor() = ThreadPoolExecutor(
+        MAX_THREADS,
+        MAX_THREADS,
+        0L,
+        TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(MAX_QUEUED_CONNECTIONS),
+    ) { runnable ->
         Thread(runnable, "flyscreen-pair").apply { isDaemon = true }
     }
 
@@ -267,10 +297,12 @@ class PairingServer(
 
     companion object {
         const val SOCKET_TIMEOUT_MS = 5000
+        const val REQUEST_DEADLINE_MS = 10_000L
         const val MAX_BODY_BYTES = 8 * 1024
         const val MAX_HEADER_BYTES = 8 * 1024
         const val MAX_LINE_BYTES = 2048
         const val MAX_HEADERS = 64
         const val MAX_THREADS = 4
+        const val MAX_QUEUED_CONNECTIONS = 8
     }
 }

@@ -23,6 +23,7 @@ Refusals are `{"error": "<reason>"}`:
 - `429 too_many_attempts`: the code was replaced after 5 wrong attempts
 - `502 cannot_reach_ha`: no address worked; the code stays valid
 - `400 unsupported_protocol`: the versions do not match
+- `400 invalid_request`: malformed JSON or missing required fields
 
 A code comes from a secure random source, lasts 5 minutes and works once. After expiry or 5 wrong attempts the panel shows a new one.
 

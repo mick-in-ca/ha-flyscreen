@@ -43,6 +43,18 @@ class PairingProtocolTest {
     }
 
     @Test
+    fun buildCandidateUrlsCapsListAndKeepsFallback() {
+        val many = (1..20).map { "http://192.0.2.$it:8123" }
+        val candidates = PairingProtocol.buildCandidateUrls(
+            urls = many,
+            remoteAddress = "192.0.2.99",
+            port = 8123,
+        )
+        assertEquals(PairingProtocol.MAX_CANDIDATE_URLS, candidates.size)
+        assertEquals("http://192.0.2.99:8123", candidates.last())
+    }
+
+    @Test
     fun isSameOriginHandlesDefaultPortsAndRejectsMismatch() {
         assertTrue(PairingProtocol.isSameOrigin("http://192.0.2.10", "http://192.0.2.10:80/flyscreen/"))
         assertTrue(PairingProtocol.isSameOrigin("https://HA.LOCAL", "https://ha.local:443/api/flyscreen/ws"))

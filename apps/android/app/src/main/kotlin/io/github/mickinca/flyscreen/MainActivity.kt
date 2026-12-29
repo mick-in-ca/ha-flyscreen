@@ -282,16 +282,12 @@ class MainActivity : Activity() {
                     }
                 }
 
-                @Suppress("OVERRIDE_DEPRECATION")
-                override fun onReceivedError(
+                override fun onReceivedHttpError(
                     view: WebView?,
-                    errorCode: Int,
-                    description: String?,
-                    failingUrl: String?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?,
                 ) {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-                        PairingProtocol.isSameOrigin(pairing.haUrl, failingUrl)
-                    ) {
+                    if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 500) {
                         handleMainFrameError(view, statusOverlay)
                     }
                 }
