@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private var pageFailed = false
     private val wakeGate = WakeGate()
     private var launchedShortcut = false
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -79,16 +80,6 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         CrashHandler.install(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
-        } else {
-            window.addFlags(
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                    or WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
-                    or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
-            )
-        }
         enterFullscreen()
 
         store = PanelStore(this)
@@ -142,6 +133,8 @@ class MainActivity : Activity() {
         cancelReturnAlarm()
         retryScheduled = false
         deviceReporter.stop()
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
         pairingServer?.stop()
         pairingServer = null
         destroyWebView()
@@ -200,18 +193,27 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun pulseWakeLock() {
-        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        val lock = power.newWakeLock(
-            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-            "flyscreen:wake",
-        )
+        val lock = wakeLock ?: run {
+            val power = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            power.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "flyscreen:wake",
+            ).apply {
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+        }
         lock.acquire(1000L)
     }
 
     private fun wakeScreen() {
         wakeGate.wake()
-        pulseWakeLock()
         showAwakeUi()
+    }
+
+    private fun remoteWake() {
+        pulseWakeLock()
+        wakeScreen()
     }
 
     private fun resetIdleTimer() {
@@ -359,6 +361,7 @@ class MainActivity : Activity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
+    @Suppress("DEPRECATION")
     private fun showPanel(pairing: PanelStore.Pairing) {
         currentPairing = pairing
         pageFailed = false
@@ -366,6 +369,14 @@ class MainActivity : Activity() {
         pairingServer?.stop()
         pairingServer = null
         destroyWebView()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+        } else {
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    or WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD,
+            )
+        }
 
         val container = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#16181A"))
@@ -570,7 +581,7 @@ class MainActivity : Activity() {
         fun wake() {
             if (!isAllowedOrigin()) return
             mainHandler.post {
-                if (currentPairing == pairing) wakeScreen()
+                if (currentPairing == pairing) remoteWake()
             }
         }
 
