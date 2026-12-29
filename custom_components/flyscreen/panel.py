@@ -5,6 +5,7 @@ import logging
 import math
 from collections import deque
 from collections.abc import Callable
+from datetime import date
 from typing import Any
 
 from aiohttp import web
@@ -34,17 +35,26 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
 
 from .const import (
+    COLOR_MODES,
     CONF_BRIGHTNESS,
+    CONF_COLOR_MODE,
+    CONF_EFFECTS,
     CONF_IDLE_TIMEOUT,
     CONF_RETURN_AFTER,
+    CONF_SEASON,
     CONF_SHORTCUT_PACKAGE,
     CONF_THEME,
     CONF_WAKE_SENSOR,
     DEFAULT_BRIGHTNESS,
+    DEFAULT_COLOR_MODE,
+    DEFAULT_EFFECTS,
     DEFAULT_IDLE_TIMEOUT,
     DEFAULT_RETURN_AFTER,
+    DEFAULT_SEASON,
     DEFAULT_VIEWPORT_HEIGHT,
     DEFAULT_VIEWPORT_WIDTH,
+    EFFECT_MODES,
+    SEASONS,
     THEMES,
     TIMING_KINDS,
 )
@@ -68,6 +78,30 @@ def _safe_int(value: Any, default: int) -> int:
         return int(value)
     except TypeError, ValueError:
         return default
+
+
+def resolve_season(setting: str, today: date | None = None) -> str:
+    """Resolve `auto` season setting from the calendar date."""
+    if setting != "auto":
+        return setting if setting in SEASONS else "off"
+    current = today or date.today()
+    if current.month == 12:
+        return "xmas"
+    if current.month == 10 and current.day >= 15:
+        return "halloween"
+    if current.month == 4 and current.day <= 21:
+        return "easter"
+    return "off"
+
+
+def resolve_color_mode(hass: HomeAssistant, setting: str) -> str:
+    """Resolve `auto` color mode from Home Assistant's sun.sun entity."""
+    if setting in ("light", "dark"):
+        return setting
+    sun = hass.states.get("sun.sun")
+    if sun is not None and sun.state == "below_horizon":
+        return "dark"
+    return "light"
 
 
 def percentile(samples: list[float], percent: int) -> float:
@@ -181,6 +215,7 @@ class Panel:
         self._listeners: set[CALLBACK_TYPE] = set()
         self._unsub_states: CALLBACK_TYPE | None = None
         self._unsub_wake: CALLBACK_TYPE | None = None
+        self._unsub_sun: CALLBACK_TYPE | None = None
 
     @property
     def connected(self) -> bool:
@@ -194,8 +229,22 @@ class Panel:
         theme_id = opts.get(CONF_THEME, self.theme["id"])
         if theme_id not in THEMES:
             theme_id = self.theme["id"]
+        color_mode = opts.get(CONF_COLOR_MODE, DEFAULT_COLOR_MODE)
+        if color_mode not in COLOR_MODES:
+            color_mode = DEFAULT_COLOR_MODE
+        season = opts.get(CONF_SEASON, DEFAULT_SEASON)
+        if season not in SEASONS:
+            season = DEFAULT_SEASON
+        effects = opts.get(CONF_EFFECTS, DEFAULT_EFFECTS)
+        if effects not in EFFECT_MODES:
+            effects = DEFAULT_EFFECTS
         return {
             CONF_THEME: theme_id,
+            CONF_COLOR_MODE: color_mode,
+            "effective_color_mode": resolve_color_mode(self.hass, color_mode),
+            CONF_SEASON: season,
+            "effective_season": resolve_season(season),
+            CONF_EFFECTS: effects,
             CONF_BRIGHTNESS: _safe_int(opts.get(CONF_BRIGHTNESS), DEFAULT_BRIGHTNESS),
             CONF_IDLE_TIMEOUT: _safe_int(opts.get(CONF_IDLE_TIMEOUT), DEFAULT_IDLE_TIMEOUT),
             CONF_WAKE_SENSOR: str(opts.get(CONF_WAKE_SENSOR, "")),
@@ -216,11 +265,27 @@ class Panel:
         if sensor:
             self._unsub_wake = async_track_state_change_event(self.hass, [sensor], self._async_wake_changed)
 
+    def _subscribe_sun(self) -> None:
+        if self._unsub_sun:
+            self._unsub_sun()
+            self._unsub_sun = None
+        if self.settings[CONF_COLOR_MODE] == "auto":
+            self._unsub_sun = async_track_state_change_event(self.hass, ["sun.sun"], self._async_sun_changed)
+
+    @callback
+    def _async_sun_changed(self, event: Event[EventStateChangedData]) -> None:
+        new_state = event.data["new_state"]
+        old_state = event.data["old_state"]
+        if old_state is None or new_state is None or old_state.state != new_state.state:
+            self._broadcast({"type": "settings", "settings": self.settings})
+            self._async_notify()
+
     @callback
     def async_start(self) -> CALLBACK_TYPE:
-        """Follow the panel's entities and optional wake sensor. Returns a stop function."""
+        """Follow the panel's entities, wake sensor and sun.sun. Returns a stop function."""
         self._subscribe_states()
         self._subscribe_wake()
+        self._subscribe_sun()
 
         def stop() -> None:
             if self._unsub_states:
@@ -229,6 +294,9 @@ class Panel:
             if self._unsub_wake:
                 self._unsub_wake()
                 self._unsub_wake = None
+            if self._unsub_sun:
+                self._unsub_sun()
+                self._unsub_sun = None
 
         return stop
 
@@ -316,6 +384,8 @@ class Panel:
         self.hass.config_entries.async_update_entry(self.entry, options=merged)
         if CONF_WAKE_SENSOR in changes:
             self._subscribe_wake()
+        if CONF_COLOR_MODE in changes:
+            self._subscribe_sun()
         self._broadcast({"type": "settings", "settings": self.settings})
         self._async_notify()
 

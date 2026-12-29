@@ -75,7 +75,7 @@ test('says hello with the key and draws the light with drawer status', async () 
   assert.deepEqual(socket.sent[0], { type: 'hello', protocol: 1, key: 'secret' });
   assert.equal(tile.querySelector('.name').textContent, 'Sofa');
   assert.equal(tile.querySelector('.state').textContent, 'off');
-  assert.equal(window.document.body.className, 'theme-minimal');
+  assert.ok(window.document.body.classList.contains('theme-minimal'));
   assert.ok(window.document.getElementById('drawer-status').classList.contains('is-connected'));
   assert.equal(window.document.getElementById('drawer-status-text').textContent, 'Connected');
   assert.equal(window.document.getElementById('message').textContent, '');
@@ -98,7 +98,7 @@ test('drawer opens on right-edge swipe, keeps theme in URL and closes on scrim',
   window.document.dispatchEvent(move);
   assert.ok(drawer.classList.contains('is-open'));
   window.document.getElementById('theme-comic-btn').click();
-  assert.equal(window.document.body.className, 'theme-comic');
+  assert.ok(window.document.body.classList.contains('theme-comic'));
   assert.equal(window.location.search, '?theme=comic');
   assert.ok(window.document.getElementById('drawer-meta').textContent.includes('comic'));
   window.document.getElementById('drawer-scrim').click();
@@ -130,7 +130,7 @@ test('renders all six tile types in comic theme and sends typed commands', () =>
       'cover.blinds': { state: 'open', position: 60 },
     },
   });
-  assert.equal(window.document.body.className, 'theme-comic');
+  assert.ok(window.document.body.classList.contains('theme-comic'));
   assert.equal(window.document.querySelectorAll('.tile').length, 6);
   assert.equal(window.document.querySelector('.tile-sensor .state').textContent, '21.5 °C');
   assert.equal(window.document.querySelector('.tile-climate .state').textContent, '22.0°');
@@ -186,7 +186,7 @@ test('scene records tap_result on ok result message', async () => {
 test('query param can override theme for side-by-side testing', () => {
   boot('http://192.0.2.10:8123/flyscreen/?theme=comic');
   connected();
-  assert.equal(window.document.body.className, 'theme-comic');
+  assert.ok(window.document.body.classList.contains('theme-comic'));
 });
 
 test('a tap shows at once, then reports both timings', async () => {
@@ -282,7 +282,7 @@ test('handles live settings, shortcut button and wake messages from Home Assista
     type: 'settings',
     settings: { theme: 'comic', brightness: 50, shortcut_package: 'com.example.music' },
   });
-  assert.equal(window.document.body.className, 'theme-comic');
+  assert.ok(window.document.body.classList.contains('theme-comic'));
   assert.equal(shortcutBtn.hidden, false);
   shortcutBtn.click();
   assert.equal(openedShortcut, 1);
@@ -306,7 +306,7 @@ test('preview mode draws live data from parent and ignores taps', () => {
     },
   });
   window.dispatchEvent(event);
-  assert.equal(window.document.body.className, 'theme-comic');
+  assert.ok(window.document.body.classList.contains('theme-comic'));
   const tile = window.document.querySelector('.tile');
   tile.click();
   assert.ok(!tile.classList.contains('is-on'));
@@ -367,4 +367,26 @@ test('interactive dashboard mode forwards commands to parent and handles results
   }));
   window.document.querySelector('.tile').click();
   assert.equal(posted.length, 1);
+});
+
+test('appearance settings update color mode, season and effects classes', () => {
+  boot();
+  const socket = sockets[0];
+  socket.open();
+  socket.receive(WELCOME);
+  socket.receive({
+    type: 'settings',
+    settings: {
+      theme: 'comic',
+      color_mode: 'auto',
+      effective_color_mode: 'light',
+      season: 'auto',
+      effective_season: 'xmas',
+      effects: 'off',
+    },
+  });
+  assert.ok(window.document.body.classList.contains('theme-comic'));
+  assert.ok(window.document.body.classList.contains('mode-light'));
+  assert.ok(window.document.body.classList.contains('season-xmas'));
+  assert.ok(window.document.body.classList.contains('effects-off'));
 });

@@ -12,7 +12,18 @@ from homeassistant.core import HomeAssistant
 from homeassistant.loader import async_get_integration
 from homeassistant.util.hass_dict import HassKey
 
-from .const import CONF_THEME, DEFAULT_THEME, DOMAIN, THEMES
+from .const import (
+    COLOR_MODES,
+    CONF_COLOR_MODE,
+    CONF_EFFECTS,
+    CONF_SEASON,
+    CONF_THEME,
+    DEFAULT_THEME,
+    DOMAIN,
+    EFFECT_MODES,
+    SEASONS,
+    THEMES,
+)
 from .http import ALLOWED_ACTIONS, strict_int, strict_number
 from .importer import async_import_dashboard, list_dashboards
 from .layout import build_area_layout, list_eligible_entities
@@ -97,6 +108,35 @@ def ws_set_theme(
         return
     panel = entry.runtime_data
     panel.async_update_settings(**{CONF_THEME: msg["theme"]})
+    connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/set_appearance",
+        vol.Required("entry_id"): str,
+        vol.Optional(CONF_THEME): vol.In(THEMES),
+        vol.Optional(CONF_COLOR_MODE): vol.In(COLOR_MODES),
+        vol.Optional(CONF_SEASON): vol.In(SEASONS),
+        vol.Optional(CONF_EFFECTS): vol.In(EFFECT_MODES),
+    }
+)
+@websocket_api.callback
+def ws_set_appearance(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Update theme, color mode, season or effects and push live to connected panels."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    changes = {key: msg[key] for key in (CONF_THEME, CONF_COLOR_MODE, CONF_SEASON, CONF_EFFECTS) if key in msg}
+    panel = entry.runtime_data
+    if changes:
+        panel.async_update_settings(**changes)
     connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
 
 
@@ -240,6 +280,7 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_panels)
     websocket_api.async_register_command(hass, ws_reload)
     websocket_api.async_register_command(hass, ws_set_theme)
+    websocket_api.async_register_command(hass, ws_set_appearance)
     websocket_api.async_register_command(hass, ws_dashboards)
     websocket_api.async_register_command(hass, ws_import_dashboard)
     websocket_api.async_register_command(hass, ws_generate_layout)

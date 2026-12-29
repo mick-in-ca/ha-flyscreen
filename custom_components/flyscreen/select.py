@@ -1,4 +1,4 @@
-"""Per-panel theme selection."""
+"""Per-panel appearance and seasonal selection entities."""
 
 from typing import TYPE_CHECKING
 
@@ -7,7 +7,16 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_THEME, THEMES
+from .const import (
+    COLOR_MODES,
+    CONF_COLOR_MODE,
+    CONF_EFFECTS,
+    CONF_SEASON,
+    CONF_THEME,
+    EFFECT_MODES,
+    SEASONS,
+    THEMES,
+)
 from .entity import PanelEntity
 from .panel import Panel
 
@@ -20,26 +29,35 @@ async def async_setup_entry(
     entry: FlyscreenConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add the theme selector for a panel."""
-    async_add_entities([ThemeSelect(entry.runtime_data)])
+    """Add theme, color mode, season and effects selectors for a panel."""
+    panel = entry.runtime_data
+    async_add_entities(
+        [
+            PanelSettingSelect(panel, CONF_THEME, THEMES),
+            PanelSettingSelect(panel, CONF_COLOR_MODE, COLOR_MODES),
+            PanelSettingSelect(panel, CONF_SEASON, SEASONS),
+            PanelSettingSelect(panel, CONF_EFFECTS, EFFECT_MODES),
+        ]
+    )
 
 
-class ThemeSelect(PanelEntity, SelectEntity):
-    """Picks the active theme for a panel and pushes it live."""
+class PanelSettingSelect(PanelEntity, SelectEntity):
+    """Picks one appearance setting for a panel and pushes it live."""
 
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_options = list(THEMES)
-    _attr_translation_key = "theme"
 
-    def __init__(self, panel: Panel) -> None:
-        """Attach to a panel."""
-        super().__init__(panel, CONF_THEME)
+    def __init__(self, panel: Panel, key: str, options: tuple[str, ...]) -> None:
+        """Attach one select setting to a panel."""
+        super().__init__(panel, key)
+        self._key = key
+        self._attr_options = list(options)
+        self._attr_translation_key = key
 
     @property
     def current_option(self) -> str:
-        """Return the panel's active theme."""
-        return self.panel.settings[CONF_THEME]
+        """Return the panel's active value."""
+        return str(self.panel.settings[self._key])
 
     async def async_select_option(self, option: str) -> None:
-        """Update and broadcast the chosen theme."""
-        self.panel.async_update_settings(**{CONF_THEME: option})
+        """Update and broadcast the chosen option."""
+        self.panel.async_update_settings(**{self._key: option})

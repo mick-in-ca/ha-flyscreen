@@ -52,7 +52,10 @@
       "os_version": { "name": "Android version" }
     },
     "select": {
-      "theme": { "name": "Theme" }
+      "theme": { "name": "Theme" },
+      "color_mode": { "name": "Color mode" },
+      "season": { "name": "Season" },
+      "effects": { "name": "Seasonal effects" }
     },
     "number": {
       "brightness": { "name": "Brightness" },
