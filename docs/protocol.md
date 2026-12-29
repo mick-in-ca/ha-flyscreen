@@ -49,7 +49,9 @@ Home Assistant answers with `welcome`, or with `error` and closes:
 
 ```
 {"type": "welcome", "layout": {"version": 1, "theme": "comic", "tiles": [{"entity": "light.sofa", "type": "light", "name": "Sofa"}]},
- "theme": {"id": "comic", "name": "Comic", "version": 1}, "page_version": "0.2.0",
+ "theme": {"id": "comic", "name": "Comic", "version": 1},
+ "settings": {"theme": "comic", "brightness": 80, "idle_timeout": 120, "wake_sensor": "", "shortcut_package": "", "return_after": 60},
+ "page_version": "0.3.0",
  "states": {"light.sofa": {"state": "on", "brightness": 60}}}
 {"type": "error", "error": "unauthorized"}
 ```
@@ -61,11 +63,13 @@ Home Assistant answers with `welcome`, or with `error` and closes:
 After that, Home Assistant sends:
 
 - `{"type": "state", "entity": "light.sofa", "state": {"state": "off"}}` on every change
+- `{"type": "settings", "settings": {...}}` when per-panel settings change in Home Assistant
+- `{"type": "wake"}` when the configured wake motion sensor turns on or the wake button is pressed
 - `{"type": "result", "id": 1, "ok": false}` for each command
 
 The page sends:
 
 - `{"type": "set", "id": 1, "entity": "light.sofa", "state": "on"}` to switch a light or switch `on` or `off`, or with `"action"` for typed tile commands (`turn_on` with optional `brightness_pct`, `turn_off`, `open_cover`, `close_cover`, `stop_cover`, `set_temperature` with `temperature`, `set_hvac_mode` with `hvac_mode`)
 - `{"type": "timing", "kind": "load", "ms": 850, "theme": "comic", "layout_version": 1}`, where `kind` is `load`, `tap_feedback`, `tap_result` or `reconnect` (`theme` and `layout_version` optional)
-- `{"type": "metrics", "slow_frames": 2, "memory_mb": 14.5}` (both fields optional, at least one required)
+- `{"type": "metrics", "slow_frames": 2, "memory_mb": 14.5, "viewport": {"width": 1280, "height": 800}}` (all fields optional, at least one required)
 - `{"type": "device", "info": {...}, "readings": {...}}` with the contents of `device()`

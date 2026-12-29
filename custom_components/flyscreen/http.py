@@ -54,7 +54,7 @@ def _validate_set(message: dict[str, Any]) -> dict[str, Any]:
 
 
 def _validate_metrics(message: dict[str, Any]) -> dict[str, Any]:
-    if "slow_frames" not in message and "memory_mb" not in message:
+    if "slow_frames" not in message and "memory_mb" not in message and "viewport" not in message:
         raise vol.Invalid("expected at least one metric")
     return message
 
@@ -99,6 +99,12 @@ _METRICS = vol.All(
             vol.Required("type"): "metrics",
             vol.Optional("slow_frames"): vol.All(_int, vol.Range(min=0, max=100_000)),
             vol.Optional("memory_mb"): vol.All(_number, vol.Range(min=0, max=16_384)),
+            vol.Optional("viewport"): vol.Schema(
+                {
+                    vol.Required("width"): vol.All(_int, vol.Range(min=100, max=10_000)),
+                    vol.Required("height"): vol.All(_int, vol.Range(min=100, max=10_000)),
+                }
+            ),
         }
     ),
     _validate_metrics,
@@ -258,6 +264,7 @@ def _handle(hass: HomeAssistant, panel: Panel, connection: Connection, message: 
         panel.async_add_metrics(
             slow_frames=metrics.get("slow_frames"),
             memory_mb=metrics.get("memory_mb"),
+            viewport=metrics.get("viewport"),
         )
     elif kind == "device":
         device = _DEVICE(message)
