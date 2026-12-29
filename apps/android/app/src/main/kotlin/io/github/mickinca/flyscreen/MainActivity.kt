@@ -35,7 +35,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Single activity: shows the pairing screen while unpaired, or the panel page
- * full screen with dim/wake, HA motion wake and shortcut app return once paired.
+ * full screen with idle screen sleep, HA wake and shortcut app return once paired.
  */
 class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -45,13 +45,10 @@ class MainActivity : Activity() {
     private lateinit var deviceReporter: DeviceReporter
     private var pairingServer: PairingServer? = null
     private var webView: WebView? = null
-    private var dimOverlay: View? = null
     private var currentPairing: PanelStore.Pairing? = null
     private var currentSettings: PanelSettings = PanelSettings()
     private var retryScheduled = false
     private var pageFailed = false
-    private val wakeGate = WakeGate()
-    private var launchedShortcut = false
     private var wakeLock: PowerManager.WakeLock? = null
 
     private val ticker = object : Runnable {
@@ -69,16 +66,16 @@ class MainActivity : Activity() {
         webView?.loadUrl("${pairing.haUrl.trimEnd('/')}/flyscreen/")
     }
 
-    private val idleDim = Runnable {
+    private val idleSleep = Runnable {
         if (currentPairing != null && currentSettings.idleTimeoutSeconds > 0) {
-            dimScreen()
+            setKeepScreenOn(false)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashHandler.install(this)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        setKeepScreenOn(true)
         enterFullscreen()
 
         store = PanelStore(this)
@@ -107,7 +104,6 @@ class MainActivity : Activity() {
         val view = webView
         if (currentPairing != null && view != null) {
             deviceReporter.start(view)
-            launchedShortcut = false
             wakeScreen()
         } else {
             refreshPairingUi()
@@ -120,7 +116,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         mainHandler.removeCallbacks(ticker)
-        mainHandler.removeCallbacks(idleDim)
+        mainHandler.removeCallbacks(idleSleep)
         deviceReporter.stop()
     }
 
@@ -128,7 +124,7 @@ class MainActivity : Activity() {
         super.onDestroy()
         mainHandler.removeCallbacks(ticker)
         mainHandler.removeCallbacks(retryLoad)
-        mainHandler.removeCallbacks(idleDim)
+        mainHandler.removeCallbacks(idleSleep)
         cancelReturnAlarm()
         retryScheduled = false
         deviceReporter.stop()
@@ -145,17 +141,9 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (currentPairing != null) {
-            when (wakeGate.onTouchAction(ev.actionMasked)) {
-                WakeGate.TouchAction.CONSUME_AND_WAKE -> {
-                    showAwakeUi()
-                    return true
-                }
-                WakeGate.TouchAction.CONSUME_SWALLOWED -> return true
-                WakeGate.TouchAction.PASS_THROUGH -> {
-                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) resetIdleTimer()
-                }
-            }
+        if (currentPairing != null && ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            setKeepScreenOn(true)
+            resetIdleTimer()
         }
         return super.dispatchTouchEvent(ev)
     }
@@ -172,22 +160,39 @@ class MainActivity : Activity() {
             )
     }
 
+    private fun setKeepScreenOn(keepOn: Boolean) {
+        if (keepOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setShowOverLockScreen(enabled: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(enabled)
+        } else if (enabled) {
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    or WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD,
+            )
+        } else {
+            window.clearFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    or WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD,
+            )
+        }
+    }
+
     private fun applyScreenBrightness(fraction: Float) {
         val attrs = window.attributes
-        attrs.screenBrightness = fraction.coerceIn(DIM_BRIGHTNESS, 1f)
+        attrs.screenBrightness = if (fraction < 0f) {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        } else {
+            fraction.coerceIn(PanelSettings.MIN_BRIGHTNESS / 100f, 1f)
+        }
         window.attributes = attrs
-    }
-
-    private fun dimScreen() {
-        wakeGate.dim()
-        dimOverlay?.visibility = View.VISIBLE
-        applyScreenBrightness(DIM_BRIGHTNESS)
-    }
-
-    private fun showAwakeUi() {
-        dimOverlay?.visibility = View.GONE
-        applyScreenBrightness(currentSettings.brightnessFraction)
-        resetIdleTimer()
     }
 
     @Suppress("DEPRECATION")
@@ -206,8 +211,9 @@ class MainActivity : Activity() {
     }
 
     private fun wakeScreen() {
-        wakeGate.wake()
-        showAwakeUi()
+        setKeepScreenOn(true)
+        applyScreenBrightness(currentSettings.brightnessFraction)
+        resetIdleTimer()
     }
 
     private fun remoteWake() {
@@ -216,21 +222,18 @@ class MainActivity : Activity() {
     }
 
     private fun resetIdleTimer() {
-        mainHandler.removeCallbacks(idleDim)
+        mainHandler.removeCallbacks(idleSleep)
         val timeoutSec = currentSettings.idleTimeoutSeconds
         if (currentPairing != null && timeoutSec > 0) {
-            mainHandler.postDelayed(idleDim, timeoutSec * 1000L)
+            mainHandler.postDelayed(idleSleep, timeoutSec * 1000L)
         }
     }
 
     private fun applySettings(next: PanelSettings) {
         currentSettings = next
-        if (wakeGate.isDimmed && next.idleTimeoutSeconds == 0) {
-            wakeScreen()
-        } else if (!wakeGate.isDimmed) {
-            applyScreenBrightness(next.brightnessFraction)
-            resetIdleTimer()
-        }
+        setKeepScreenOn(true)
+        applyScreenBrightness(next.brightnessFraction)
+        resetIdleTimer()
     }
 
     private fun launchShortcutApp(): Boolean {
@@ -239,12 +242,10 @@ class MainActivity : Activity() {
         val launch = packageManager.getLaunchIntentForPackage(pkg) ?: return false
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
-            launchedShortcut = true
             startActivity(launch)
             scheduleReturnAlarm()
             true
         } catch (_: Exception) {
-            launchedShortcut = false
             false
         }
     }
@@ -279,15 +280,14 @@ class MainActivity : Activity() {
 
     private fun showPairing() {
         currentPairing = null
-        wakeGate.reset()
-        launchedShortcut = false
-        dimOverlay = null
         mainHandler.removeCallbacks(retryLoad)
-        mainHandler.removeCallbacks(idleDim)
+        mainHandler.removeCallbacks(idleSleep)
         cancelReturnAlarm()
         retryScheduled = false
         deviceReporter.stop()
         destroyWebView()
+        setShowOverLockScreen(false)
+        setKeepScreenOn(true)
         applyScreenBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
 
         setContentView(R.layout.activity_pairing)
@@ -360,7 +360,6 @@ class MainActivity : Activity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
-    @Suppress("DEPRECATION")
     private fun showPanel(pairing: PanelStore.Pairing) {
         currentPairing = pairing
         pageFailed = false
@@ -368,14 +367,7 @@ class MainActivity : Activity() {
         pairingServer?.stop()
         pairingServer = null
         destroyWebView()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-        } else {
-            window.addFlags(
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                    or WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD,
-            )
-        }
+        setShowOverLockScreen(true)
 
         val container = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#16181A"))
@@ -385,12 +377,6 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#F1EFE8"))
             textSize = 24f
             gravity = Gravity.CENTER
-            visibility = View.GONE
-        }
-        val dimView = View(this).apply {
-            setBackgroundColor(Color.argb(DIM_OVERLAY_ALPHA, 0, 0, 0))
-            isClickable = true
-            isFocusable = true
             visibility = View.GONE
         }
         val view = WebView(this).apply {
@@ -496,16 +482,8 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             ),
         )
-        container.addView(
-            dimView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
-        )
         setContentView(container)
         webView = view
-        dimOverlay = dimView
         deviceReporter.start(view)
         wakeScreen()
         view.loadUrl("${pairing.haUrl.trimEnd('/')}/flyscreen/")
@@ -605,10 +583,6 @@ class MainActivity : Activity() {
     companion object {
         private const val UI_TICK_MS = 1000L
         private const val RETRY_LOAD_MS = 5000L
-        // Keep backlight slightly above 0 and overlay slightly translucent so
-        // the dimmed panel stays faintly visible on LCD tablets without waking.
-        private const val DIM_BRIGHTNESS = 0.02f
-        private const val DIM_OVERLAY_ALPHA = 220
         private const val RETURN_REQUEST_CODE = 2
     }
 }
