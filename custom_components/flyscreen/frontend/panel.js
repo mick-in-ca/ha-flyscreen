@@ -10,6 +10,9 @@
   var SLOW_FRAME_MS = 50;
   var MAX_FRAME_GAP_MS = 2000;
   var ALLOWED_THEMES = { comic: true, minimal: true };
+  var ALLOWED_MODES = { light: true, dark: true };
+  var ALLOWED_SEASONS = { off: true, xmas: true, easter: true, halloween: true };
+  var ALLOWED_EFFECTS = { on: true, off: true };
 
   var app = window.FlyscreenApp;
   var list = document.getElementById('tiles');
@@ -34,6 +37,9 @@
   var stopped = false;
   var disconnectedAt = 0;
   var activeTheme = 'minimal';
+  var activeColorMode = 'dark';
+  var activeSeason = 'off';
+  var activeEffects = 'on';
   var activeLayoutVersion = 1;
   var activePageVersion = '';
   var drawerOpen = false;
@@ -69,16 +75,45 @@
     drawerMeta.textContent = parts.join(' \u00b7 ');
   }
 
+  function syncBodyClass() {
+    document.body.className =
+      'theme-' + activeTheme +
+      ' mode-' + activeColorMode +
+      ' season-' + activeSeason +
+      ' effects-' + activeEffects;
+  }
+
   /**
    * @param {string} themeId
    */
   function applyTheme(themeId) {
     var chosen = themeOverride || queryTheme() || (ALLOWED_THEMES[themeId] ? themeId : 'minimal');
     activeTheme = chosen;
-    document.body.className = 'theme-' + chosen;
+    syncBodyClass();
     if (comicBtn) comicBtn.classList.toggle('is-active', chosen === 'comic');
     if (minimalBtn) minimalBtn.classList.toggle('is-active', chosen === 'minimal');
     updateMeta();
+  }
+
+  /**
+   * @param {Object} settings
+   */
+  function applyAppearance(settings) {
+    if (!settings) return;
+    if (settings.effective_color_mode && ALLOWED_MODES[settings.effective_color_mode]) {
+      activeColorMode = settings.effective_color_mode;
+    } else if (settings.color_mode && ALLOWED_MODES[settings.color_mode]) {
+      activeColorMode = settings.color_mode;
+    }
+    if (settings.effective_season && ALLOWED_SEASONS[settings.effective_season]) {
+      activeSeason = settings.effective_season;
+    } else if (settings.season && ALLOWED_SEASONS[settings.season]) {
+      activeSeason = settings.season;
+    }
+    if (settings.effects && ALLOWED_EFFECTS[settings.effects]) {
+      activeEffects = settings.effects;
+    }
+    syncBodyClass();
   }
 
   /**
@@ -684,6 +719,7 @@
   function renderWelcome(data) {
     activeLayoutVersion = data.layout.version || 1;
     activePageVersion = data.page_version || '';
+    if (data.settings) applyAppearance(data.settings);
     applyTheme(data.settings && data.settings.theme ? data.settings.theme : (data.theme ? data.theme.id : data.layout.theme));
     setStatus('connected');
     list.innerHTML = '';
@@ -727,6 +763,7 @@
       reportViewport();
       sendDevice();
     } else if (data.type === 'settings' && data.settings) {
+      applyAppearance(data.settings);
       if (data.settings.theme && ALLOWED_THEMES[data.settings.theme]) {
         themeOverride = null;
         if (window.history && window.history.replaceState) {

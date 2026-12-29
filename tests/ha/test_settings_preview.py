@@ -1,13 +1,14 @@
 """Device-page settings, live push, wake trigger and authenticated preview commands."""
 
 import json
+from datetime import date
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.flyscreen.const import DOMAIN
-from custom_components.flyscreen.panel import Panel
+from custom_components.flyscreen.panel import Panel, resolve_season
 
 from .conftest import KEY
 
@@ -295,3 +296,71 @@ async def test_save_layout_reports_write_errors(hass, entry, tmp_path, monkeypat
     res = await ws.receive_json()
     assert res["success"] is False
     assert res["error"]["code"] == "save_failed"
+
+
+def test_resolve_season_dates_and_overrides():
+    """Auto season follows date windows; explicit choices override the calendar."""
+    assert resolve_season("auto", date(2026, 12, 25)) == "xmas"
+    assert resolve_season("auto", date(2026, 10, 20)) == "halloween"
+    assert resolve_season("auto", date(2026, 4, 10)) == "easter"
+    assert resolve_season("auto", date(2026, 7, 1)) == "off"
+    assert resolve_season("halloween", date(2026, 12, 25)) == "halloween"
+    assert resolve_season("off", date(2026, 12, 25)) == "off"
+
+
+async def test_color_mode_follows_sun_and_appearance_ws(hass, entry, hass_ws_client, hass_client_no_auth):
+    """Auto color mode defaults dark when sun is missing/unavailable and tracks sun.sun live."""
+    ws = await hass_ws_client(hass)
+    socket, welcome = await _connect(hass_client_no_auth)
+    assert welcome["settings"]["color_mode"] == "auto"
+    assert welcome["settings"]["effective_color_mode"] == "dark"
+
+    hass.states.async_set("sun.sun", "above_horizon")
+    msg = await socket.receive_json()
+    assert msg["type"] == "settings"
+    assert msg["settings"]["effective_color_mode"] == "light"
+
+    hass.states.async_set("sun.sun", "below_horizon")
+    msg = await socket.receive_json()
+    assert msg["type"] == "settings"
+    assert msg["settings"]["effective_color_mode"] == "dark"
+
+    await ws.send_json(
+        {
+            "id": 1,
+            "type": "flyscreen/set_appearance",
+            "entry_id": entry.entry_id,
+            "theme": "comic",
+            "color_mode": "light",
+            "season": "xmas",
+            "effects": "off",
+        }
+    )
+    res = await ws.receive_json()
+    assert res["success"] is True
+    assert res["result"]["settings"]["effective_color_mode"] == "light"
+    assert res["result"]["settings"]["effective_season"] == "xmas"
+    assert res["result"]["settings"]["effects"] == "off"
+    pushed = await socket.receive_json()
+    assert pushed["type"] == "settings"
+    assert pushed["settings"]["theme"] == "comic"
+    assert pushed["settings"]["effective_season"] == "xmas"
+
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": _entity_id(hass, "select", "season"), "option": "halloween"},
+        blocking=True,
+    )
+    assert entry.options["season"] == "halloween"
+
+
+async def test_season_tick_broadcasts_on_change(hass, entry, hass_client_no_auth):
+    """Midnight season tick pushes updated settings when auto season flips."""
+    socket, _ = await _connect(hass_client_no_auth)
+    panel = entry.runtime_data
+    panel._last_season = "off" if panel.settings["effective_season"] != "off" else "xmas"
+    panel._async_season_tick(None)
+    msg = await socket.receive_json()
+    assert msg["type"] == "settings"
+    assert msg["settings"]["effective_season"] == panel.settings["effective_season"]

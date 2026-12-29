@@ -316,6 +316,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const editor = this.shadowRoot.getElementById('editor');
     const comicBtn = this.shadowRoot.getElementById('theme-comic');
     const minimalBtn = this.shadowRoot.getElementById('theme-minimal');
+    const modeSel = this.shadowRoot.getElementById('color-mode-select');
+    const seasonSel = this.shadowRoot.getElementById('season-select');
+    const effectsSel = this.shadowRoot.getElementById('effects-select');
     const saveBtn = this.shadowRoot.getElementById('save-btn');
     const discardBtn = this.shadowRoot.getElementById('discard-btn');
 
@@ -352,6 +355,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
       comicBtn.classList.toggle('is-active', activeTheme === 'comic');
       minimalBtn.classList.toggle('is-active', activeTheme === 'minimal');
     }
+    if (panel && modeSel) modeSel.value = panel.settings.color_mode || 'auto';
+    if (panel && seasonSel) seasonSel.value = panel.settings.season || 'auto';
+    if (panel && effectsSel) effectsSel.value = panel.settings.effects || 'on';
     if (saveBtn) saveBtn.disabled = !this._dirty || !this._draft || this._draft.tiles.length === 0;
     if (discardBtn) discardBtn.disabled = !this._dirty;
     this._renderTileList();
@@ -504,6 +510,21 @@ class FlyscreenPreviewPanel extends HTMLElement {
       row.append(top, nameInput);
       list.appendChild(row);
     });
+  }
+
+  async _setAppearance(changes) {
+    const panel = this._selectedPanel();
+    if (!panel) return;
+    try {
+      const updated = await this._hass.callWS({
+        type: 'flyscreen/set_appearance',
+        entry_id: panel.entry_id,
+        ...changes,
+      });
+      this._replacePanel(updated, false);
+    } catch (err) {
+      this._setNotice(err.message || 'Could not update appearance.', true);
+    }
   }
 
   _setDraftTheme(theme) {
@@ -798,6 +819,26 @@ class FlyscreenPreviewPanel extends HTMLElement {
               <button id="theme-comic" type="button">Comic</button>
               <button id="theme-minimal" type="button">Minimal</button>
             </div>
+            <div class="row">
+              <select id="color-mode-select" aria-label="Color mode">
+                <option value="auto">Mode: Auto (sun)</option>
+                <option value="light">Mode: Light</option>
+                <option value="dark">Mode: Dark</option>
+              </select>
+            </div>
+            <div class="row">
+              <select id="season-select" aria-label="Season">
+                <option value="auto">Season: Auto</option>
+                <option value="off">Season: Off</option>
+                <option value="xmas">Christmas</option>
+                <option value="easter">Easter</option>
+                <option value="halloween">Halloween</option>
+              </select>
+              <select id="effects-select" aria-label="Seasonal effects">
+                <option value="on">Effects: On</option>
+                <option value="off">Effects: Off</option>
+              </select>
+            </div>
           </div>
           <div class="section">
             <span class="label">Start from</span>
@@ -866,6 +907,15 @@ class FlyscreenPreviewPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById('theme-comic').addEventListener('click', () => this._setDraftTheme('comic'));
     this.shadowRoot.getElementById('theme-minimal').addEventListener('click', () => this._setDraftTheme('minimal'));
+    this.shadowRoot.getElementById('color-mode-select').addEventListener('change', (e) => {
+      this._setAppearance({ color_mode: e.target.value });
+    });
+    this.shadowRoot.getElementById('season-select').addEventListener('change', (e) => {
+      this._setAppearance({ season: e.target.value });
+    });
+    this.shadowRoot.getElementById('effects-select').addEventListener('change', (e) => {
+      this._setAppearance({ effects: e.target.value });
+    });
     this.shadowRoot.getElementById('generate-btn').addEventListener('click', () => this._generateFromAreas());
     this.shadowRoot.getElementById('import-btn').addEventListener('click', () => this._importDashboard());
     this.shadowRoot.getElementById('entity-filter').addEventListener('input', (e) => {
