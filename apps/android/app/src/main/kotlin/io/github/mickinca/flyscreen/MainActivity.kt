@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
@@ -73,10 +74,21 @@ class MainActivity : Activity() {
         }
     }
 
+    @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashHandler.install(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    or WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+                    or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+            )
+        }
         enterFullscreen()
 
         store = PanelStore(this)
@@ -105,10 +117,8 @@ class MainActivity : Activity() {
         val view = webView
         if (currentPairing != null && view != null) {
             deviceReporter.start(view)
-            if (launchedShortcut || !wakeGate.isDimmed) {
-                launchedShortcut = false
-                wakeScreen()
-            }
+            launchedShortcut = false
+            wakeScreen()
         } else {
             refreshPairingUi()
             startPairingServer()
@@ -188,8 +198,19 @@ class MainActivity : Activity() {
         resetIdleTimer()
     }
 
+    @Suppress("DEPRECATION")
+    private fun pulseWakeLock() {
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val lock = power.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "flyscreen:wake",
+        )
+        lock.acquire(1000L)
+    }
+
     private fun wakeScreen() {
         wakeGate.wake()
+        pulseWakeLock()
         showAwakeUi()
     }
 
@@ -357,7 +378,7 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         val dimView = View(this).apply {
-            setBackgroundColor(Color.argb(235, 0, 0, 0))
+            setBackgroundColor(Color.argb(220, 0, 0, 0))
             isClickable = true
             isFocusable = true
             visibility = View.GONE
@@ -574,7 +595,7 @@ class MainActivity : Activity() {
     companion object {
         private const val UI_TICK_MS = 1000L
         private const val RETRY_LOAD_MS = 5000L
-        private const val DIM_BRIGHTNESS = 0.01f
+        private const val DIM_BRIGHTNESS = 0.02f
         private const val RETURN_REQUEST_CODE = 2
     }
 }
