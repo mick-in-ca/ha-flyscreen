@@ -36,6 +36,9 @@
       "load": { "name": "Load time" },
       "tap_feedback": { "name": "Tap feedback time" },
       "tap_result": { "name": "Tap result time" },
+      "reconnect": { "name": "Reconnect time" },
+      "slow_frames": { "name": "Slow frames" },
+      "memory_mb": { "name": "Memory usage" },
       "webview": { "name": "WebView version" },
       "os_version": { "name": "Android version" }
     }

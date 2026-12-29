@@ -7,7 +7,7 @@ module.exports = [
   { ignores: ['.venv/', 'dev/'] },
   js.configs.recommended,
   {
-    files: ['custom_components/flyscreen/frontend/*.js'],
+    files: ['custom_components/flyscreen/frontend/*.js', 'tools/*.js'],
     languageOptions: { ecmaVersion: 5, sourceType: 'script', globals: globals.browser },
   },
   {

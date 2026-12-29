@@ -11,7 +11,7 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import async_mock_service
 
 from custom_components.flyscreen.const import DOMAIN
-from custom_components.flyscreen.panel import percentile
+from custom_components.flyscreen.panel import Panel, percentile
 
 from .conftest import KEY, LIGHT
 
@@ -38,10 +38,12 @@ async def open_socket(hass_client_no_auth):
 
 
 async def test_welcome_and_live_states(hass, entry, open_socket):
-    """The page gets what it needs to draw, then every change."""
+    """The page gets layout, theme, version and states, then every change."""
     socket = await open_socket()
     welcome = await socket.receive_json()
     assert welcome["layout"]["tiles"] == [{"entity": LIGHT, "type": "light", "name": "Sofa"}]
+    assert welcome["theme"]["id"] == "minimal"
+    assert welcome["page_version"]
     assert welcome["states"] == {LIGHT: {"state": "off"}}
     hass.states.async_set(LIGHT, "on", {"brightness": 153})
     assert await socket.receive_json() == {"type": "state", "entity": LIGHT, "state": {"state": "on", "brightness": 60}}
@@ -79,6 +81,51 @@ async def test_key_reaches_only_its_own_entities(hass, entry, open_socket):
     hass.states.async_set(LIGHT, "on")
     assert (await socket.receive_json())["entity"] == LIGHT
     assert called == []
+
+
+async def test_domain_allowlist_for_all_tile_types(hass, entry):
+    """Each tile type allows only its own safe actions and bounds."""
+    layout = {
+        "version": 1,
+        "theme": "comic",
+        "tiles": [
+            {"entity": "light.sofa", "type": "light"},
+            {"entity": "switch.fan", "type": "switch"},
+            {"entity": "scene.movie", "type": "scene"},
+            {"entity": "climate.room", "type": "climate"},
+            {"entity": "sensor.temp", "type": "sensor"},
+            {"entity": "cover.blinds", "type": "cover"},
+        ],
+    }
+    hass.states.async_set(
+        "climate.room", "heat", {"current_temperature": 21.0, "temperature": 22.0, "min_temp": 16, "max_temp": 28}
+    )
+    hass.states.async_set("sensor.temp", "21.5", {"unit_of_measurement": "°C"})
+    panel = Panel(hass, entry, layout=layout, theme={"id": "comic", "name": "Comic", "version": 1})
+
+    light_on = async_mock_service(hass, "light", "turn_on")
+    switch_off = async_mock_service(hass, "switch", "turn_off")
+    scene_on = async_mock_service(hass, "scene", "turn_on")
+    cover_open = async_mock_service(hass, "cover", "open_cover")
+    climate_temp = async_mock_service(hass, "climate", "set_temperature")
+
+    assert await panel.async_set("light.sofa", action="turn_on", brightness_pct=60)
+    assert light_on[0].data == {"entity_id": "light.sofa", "brightness_pct": 60}
+    assert await panel.async_set("switch.fan", action="turn_off")
+    assert switch_off[0].data == {"entity_id": "switch.fan"}
+    assert await panel.async_set("scene.movie", action="turn_on")
+    assert scene_on[0].data == {"entity_id": "scene.movie"}
+    assert await panel.async_set("cover.blinds", action="open_cover")
+    assert cover_open[0].data == {"entity_id": "cover.blinds"}
+    assert await panel.async_set("climate.room", action="set_temperature", temperature=23.5)
+    assert climate_temp[0].data == {"entity_id": "climate.room", "temperature": 23.5}
+
+    # Disallowed actions and out-of-range values are rejected.
+    assert not await panel.async_set("sensor.temp", action="turn_on")
+    assert not await panel.async_set("scene.movie", action="turn_off")
+    assert not await panel.async_set("light.sofa", action="open_cover")
+    assert not await panel.async_set("climate.room", action="set_temperature", temperature=99.0)
+    assert not await panel.async_set("light.sofa", action="turn_on", brightness_pct=True)
 
 
 @pytest.mark.parametrize(
@@ -137,20 +184,27 @@ async def test_bad_messages_are_ignored(hass, entry, open_socket):
         '{"type":"timing","kind":"load","ms":-1}',
         '{"type":"timing","kind":"load","ms":Infinity}',
         '{"type":"timing","kind":"load","ms":true}',
+        '{"type":"timing","kind":"load","ms":50,"theme":"unknown"}',
+        '{"type":"metrics"}',
+        '{"type":"metrics","slow_frames":true}',
+        '{"type":"metrics","memory_mb":NaN}',
         '{"type":"device","info":{},"readings":{"a":{"name":"x","value":NaN}}}',
         '{"type":"device","info":{},"readings":{"a":{"name":"x","value":true}}}',
         '{"type":"device","info":{},"readings":{"Bad Key":{"name":"x","value":1}}}',
         f'{{"type":"set","id":true,"entity":"{LIGHT}","state":"on"}}',
+        f'{{"type":"set","id":1,"entity":"{LIGHT}"}}',
     ):
         await socket.send_str(bad)
     hass.states.async_set(LIGHT, "on")
     assert (await socket.receive_json())["type"] == "state"
     assert not entry.runtime_data.timings["load"]
     assert not entry.runtime_data.readings
+    assert entry.runtime_data.slow_frames == 0
+    assert entry.runtime_data.memory_mb is None
 
 
 async def test_reports_become_sensors(hass, entry, open_socket):
-    """Speed, versions and tablet sensors show up in Home Assistant."""
+    """Speed, health, version tags and tablet sensors show up in Home Assistant."""
     registry = er.async_get(hass)
 
     def value(platform, key):
@@ -161,12 +215,16 @@ async def test_reports_become_sensors(hass, entry, open_socket):
     socket = await open_socket()
     await socket.receive_json()
     for ms in (40, 60, 500):
-        await socket.send_json({"type": "timing", "kind": "tap_feedback", "ms": ms})
+        await socket.send_json(
+            {"type": "timing", "kind": "tap_feedback", "ms": ms, "theme": "comic", "layout_version": 2}
+        )
+    await socket.send_json({"type": "timing", "kind": "reconnect", "ms": 1250})
+    await socket.send_json({"type": "metrics", "slow_frames": 3, "memory_mb": 14.2})
     await socket.send_json(
         {
             "type": "device",
-            "info": {"app_version": "0.1.0", "webview": "44.0.2403.119", "os_version": "6.0.1"},
-            "readings": {"proximity": {"name": "Proximity", "value": 5, "unit": "cm"}},
+            "info": {"app_version": "0.1.0", "webview": "106.0.5249.126", "os_version": "6.0.1"},
+            "readings": {"battery": {"name": "Battery", "value": 85, "unit": "%"}},
         }
     )
     hass.states.async_set(LIGHT, "on")
@@ -177,8 +235,13 @@ async def test_reports_become_sensors(hass, entry, open_socket):
     assert float(feedback.state) == 60
     assert feedback.attributes["slowest_5_percent"] == 500
     assert feedback.attributes["samples"] == 3
-    assert value("sensor", "webview").state == "44.0.2403.119"
-    assert value("sensor", "reading_proximity").state == "5"
+    assert feedback.attributes["theme"] == "comic"
+    assert feedback.attributes["layout_version"] == 2
+    assert float(value("sensor", "reconnect").state) == 1250
+    assert int(value("sensor", "slow_frames").state) == 3
+    assert float(value("sensor", "memory_mb").state) == 14.2
+    assert value("sensor", "webview").state == "106.0.5249.126"
+    assert value("sensor", "reading_battery").state == "85"
     await socket.close()
     await hass.async_block_till_done()
     assert value("binary_sensor", "connected").state == "off"

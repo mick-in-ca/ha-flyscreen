@@ -1,22 +1,75 @@
-# A small Home Assistant with fake lights, for `just dev`.
+# A small Home Assistant with fake entities for every Flyscreen tile type, used by `just dev`.
 frontend:
 config:
 
 input_boolean:
   sofa:
   bench:
+  coffee_maker:
+  heater:
+  blinds_open:
+
+input_number:
+  living_temp:
+    name: Living room temperature
+    initial: 21.5
+    min: 10
+    max: 35
+    step: 0.5
+  living_humidity:
+    name: Living room humidity
+    initial: 48
+    min: 0
+    max: 100
+    step: 1
+  blinds_position:
+    name: Blinds position
+    initial: 60
+    min: 0
+    max: 100
+    step: 10
+  sofa_brightness:
+    name: Sofa brightness
+    initial: 153
+    min: 0
+    max: 255
+    step: 1
+
+scene:
+  - name: Movie night
+    entities:
+      input_boolean.sofa: "on"
+      input_boolean.bench: "off"
+  - name: Bright
+    entities:
+      input_boolean.sofa: "on"
+      input_boolean.bench: "on"
+
+climate:
+  - platform: generic_thermostat
+    name: Living room
+    heater: input_boolean.heater
+    target_sensor: sensor.living_room_temperature
+    min_temp: 15
+    max_temp: 30
+    target_temp: 22
 
 template:
   - light:
       - name: Sofa lamp
         unique_id: sofa
         state: "{{ is_state('input_boolean.sofa', 'on') }}"
+        level: "{{ states('input_number.sofa_brightness') | int(153) }}"
         turn_on:
           - action: input_boolean.turn_on
             target: { entity_id: input_boolean.sofa }
         turn_off:
           - action: input_boolean.turn_off
             target: { entity_id: input_boolean.sofa }
+        set_level:
+          - action: input_number.set_value
+            target: { entity_id: input_number.sofa_brightness }
+            data: { value: "{{ brightness }}" }
       - name: Bench light
         unique_id: bench
         state: "{{ is_state('input_boolean.bench', 'on') }}"
@@ -26,3 +79,40 @@ template:
         turn_off:
           - action: input_boolean.turn_off
             target: { entity_id: input_boolean.bench }
+  - switch:
+      - name: Coffee maker
+        unique_id: coffee_maker
+        state: "{{ is_state('input_boolean.coffee_maker', 'on') }}"
+        turn_on:
+          - action: input_boolean.turn_on
+            target: { entity_id: input_boolean.coffee_maker }
+        turn_off:
+          - action: input_boolean.turn_off
+            target: { entity_id: input_boolean.coffee_maker }
+  - sensor:
+      - name: Living room temperature
+        unique_id: living_room_temperature
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.living_temp') | float(21.5) }}"
+      - name: Living room humidity
+        unique_id: living_room_humidity
+        unit_of_measurement: "%"
+        device_class: humidity
+        state: "{{ states('input_number.living_humidity') | int(48) }}"
+  - cover:
+      - name: Blinds
+        unique_id: blinds
+        state: "{{ 'open' if (states('input_number.blinds_position') | int(0)) > 0 else 'closed' }}"
+        position: "{{ states('input_number.blinds_position') | int(60) }}"
+        open_cover:
+          - action: input_number.set_value
+            target: { entity_id: input_number.blinds_position }
+            data: { value: 100 }
+        close_cover:
+          - action: input_number.set_value
+            target: { entity_id: input_number.blinds_position }
+            data: { value: 0 }
+        stop_cover:
+          - action: input_boolean.turn_on
+            target: { entity_id: input_boolean.blinds_open }

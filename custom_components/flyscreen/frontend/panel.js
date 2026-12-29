@@ -6,10 +6,15 @@
   var RETRY_MAX_MS = 30000;
   var SILENCE_MS = 5000;
   var CONFIRM_MS = 5000;
+  var METRICS_MS = 60000;
+  var SLOW_FRAME_MS = 50;
+  var MAX_FRAME_GAP_MS = 2000;
+  var ALLOWED_THEMES = { comic: true, minimal: true };
 
   var app = window.FlyscreenApp;
   var list = document.getElementById('tiles');
   var message = document.getElementById('message');
+  var statusDot = document.getElementById('status-dot');
   var tiles = {};
   var pending = {};
   var socket = null;
@@ -17,6 +22,40 @@
   var lastId = 0;
   var loaded = false;
   var stopped = false;
+  var disconnectedAt = 0;
+  var activeTheme = 'minimal';
+  var activeLayoutVersion = 1;
+  var slowFrames = 0;
+  var lastFrameTime = 0;
+  var frameWatchUntil = 0;
+  var frameWatching = false;
+  var metricsTimer = null;
+
+  /**
+   * Reads an optional ?theme=comic|minimal override for side-by-side comparison.
+   * @returns {string|null}
+   */
+  function queryTheme() {
+    var match = /[?&]theme=([a-z]+)/.exec(location.search);
+    return match && ALLOWED_THEMES[match[1]] ? match[1] : null;
+  }
+
+  /**
+   * @param {string} themeId
+   */
+  function applyTheme(themeId) {
+    var chosen = queryTheme() || (ALLOWED_THEMES[themeId] ? themeId : 'minimal');
+    activeTheme = chosen;
+    document.body.className = 'theme-' + chosen;
+  }
+
+  /**
+   * @param {string} status connecting, connected or error.
+   */
+  function setStatus(status) {
+    if (!statusDot) return;
+    statusDot.className = 'status-dot is-' + status;
+  }
 
   /**
    * @param {string} text Shown below the tiles; empty hides it.
@@ -37,13 +76,19 @@
 
   /**
    * Reports a timing once the changes made so far are on screen.
-   * @param {string} kind load, tap_feedback or tap_result.
+   * @param {string} kind load, tap_feedback, tap_result or reconnect.
    * @param {number} start In ms since the page was opened.
    */
   function timeUntilPainted(kind, start) {
     requestAnimationFrame(function () {
       setTimeout(function () {
-        send({ type: 'timing', kind: kind, ms: Math.max(0, performance.now() - start) });
+        send({
+          type: 'timing',
+          kind: kind,
+          ms: Math.max(0, performance.now() - start),
+          theme: activeTheme,
+          layout_version: activeLayoutVersion
+        });
       }, 0);
     });
   }
@@ -61,18 +106,94 @@
   }
 
   /**
+   * @returns {boolean}
+   */
+  function isOnline() {
+    return !!socket && socket.readyState === 1;
+  }
+
+  /**
+   * Updates tile controls disabled state based on connection and entity availability.
+   * @param {Object} tile
+   * @param {boolean} available
+   */
+  function setTileEnabled(tile, available) {
+    var enabled = isOnline() && available;
+    if (tile.node.tagName === 'BUTTON') tile.node.disabled = !enabled;
+    for (var i = 0; i < tile.controls.length; i += 1) {
+      tile.controls[i].disabled = !enabled;
+    }
+  }
+
+  /**
    * @param {string} entity
    * @param {Object} state
    */
   function draw(entity, state) {
     var tile = tiles[entity];
     if (!tile) return;
-    var on = state.state === 'on';
-    tile.on = on;
+    var kind = tile.spec.type;
+    var raw = state.state;
+    var unavailable = raw === 'unavailable' || raw === 'unknown';
+    var on = false;
+
+    tile.raw = state;
+    if (kind === 'light') {
+      on = raw === 'on';
+      tile.on = on;
+      tile.state.textContent = on && state.brightness ? state.brightness + '%' : raw;
+      tile.node.setAttribute('aria-pressed', String(on));
+      setTileEnabled(tile, raw === 'on' || raw === 'off');
+    } else if (kind === 'switch') {
+      on = raw === 'on';
+      tile.on = on;
+      tile.state.textContent = raw;
+      tile.node.setAttribute('aria-pressed', String(on));
+      setTileEnabled(tile, raw === 'on' || raw === 'off');
+    } else if (kind === 'scene') {
+      on = raw === 'active';
+      tile.state.textContent = unavailable ? raw : (on ? 'Activated' : 'Tap');
+      setTileEnabled(tile, !unavailable);
+    } else if (kind === 'climate') {
+      on = raw !== 'off' && !unavailable;
+      var target = typeof state.temperature === 'number' ? state.temperature.toFixed(1) + '\u00b0' : '\u2014';
+      var current = typeof state.current_temperature === 'number'
+        ? 'Now ' + state.current_temperature.toFixed(1) + '\u00b0'
+        : '';
+      tile.state.textContent = target;
+      tile.sub.textContent = unavailable ? raw : (raw + (current ? ' \u00b7 ' + current : ''));
+      setTileEnabled(tile, !unavailable);
+    } else if (kind === 'cover') {
+      on = raw === 'open' || raw === 'opening';
+      var pos = typeof state.position === 'number' ? ' ' + state.position + '%' : '';
+      tile.state.textContent = raw + pos;
+      setTileEnabled(tile, !unavailable);
+    } else if (kind === 'sensor') {
+      var unit = state.unit ? ' ' + state.unit : '';
+      tile.state.textContent = unavailable ? raw : raw + unit;
+    }
+
     tile.node.classList.toggle('is-on', on);
-    tile.node.setAttribute('aria-pressed', String(on));
-    tile.node.disabled = !socket || socket.readyState !== 1 || (state.state !== 'on' && state.state !== 'off');
-    tile.state.textContent = on && state.brightness ? state.brightness + '%' : state.state;
+  }
+
+  /**
+   * Sends a command with optimistic UI draw and automatic rollback on failure or timeout.
+   * @param {string} entity
+   * @param {Object} payload Fields to include in the set message.
+   * @param {Object|null} optimistic State to draw immediately.
+   * @param {number} start Touch timestamp in ms.
+   */
+  function sendCommand(entity, payload, optimistic, start) {
+    var tile = tiles[entity];
+    if (!tile) return;
+    var id = ++lastId;
+    var msg = { type: 'set', id: id, entity: entity };
+    Object.keys(payload).forEach(function (k) { msg[k] = payload[k]; });
+    if (!send(msg)) return;
+    startFrameWatch(1500);
+    pending[id] = { entity: entity, match: optimistic, start: start };
+    if (optimistic) draw(entity, optimistic);
+    setTimeout(function () { giveUp(id); }, CONFIRM_MS);
   }
 
   /**
@@ -81,25 +202,30 @@
    */
   function tap(entity) {
     var tile = tiles[entity];
-    var wanted = tile.on ? 'off' : 'on';
-    var id = ++lastId;
+    if (!tile) return;
     var start = tile.touched || performance.now();
     tile.touched = 0;
-    if (!send({ type: 'set', id: id, entity: entity, state: wanted })) return;
-    pending[id] = { entity: entity, state: wanted, start: start };
-    draw(entity, { state: wanted });
-    setTimeout(function () { giveUp(id); }, CONFIRM_MS);
+    var kind = tile.spec.type;
+    if (kind === 'scene') {
+      sendCommand(entity, { action: 'turn_on' }, { state: 'active' }, start);
+      setTimeout(function () {
+        if (tiles[entity]) draw(entity, tiles[entity].confirmed);
+      }, 900);
+      return;
+    }
+    var wanted = tile.on ? 'off' : 'on';
+    sendCommand(entity, { state: wanted }, { state: wanted, brightness: tile.raw.brightness }, start);
   }
 
   /**
-   * Goes back to the confirmed state when a tap failed or Home Assistant never showed the change.
+   * Goes back to the confirmed state when a command failed or Home Assistant never showed the change.
    * @param {number} id Command that is still waiting; anything else is ignored.
    */
   function giveUp(id) {
     var wait = pending[id];
     if (!wait) return;
     delete pending[id];
-    draw(wait.entity, tiles[wait.entity].confirmed);
+    if (tiles[wait.entity]) draw(wait.entity, tiles[wait.entity].confirmed);
   }
 
   /**
@@ -109,47 +235,181 @@
   function confirm(entity, state) {
     Object.keys(pending).forEach(function (id) {
       var wait = pending[id];
-      if (wait.entity !== entity || wait.state !== state.state) return;
+      if (wait.entity !== entity) return;
+      var matched = !wait.match ||
+        (wait.match.state && wait.match.state === state.state) ||
+        (typeof wait.match.temperature === 'number' && wait.match.temperature === state.temperature);
+      if (!matched) return;
       delete pending[id];
       timeUntilPainted('tap_result', wait.start);
     });
-    if (tiles[entity]) tiles[entity].confirmed = state;
-    draw(entity, state);
+    if (tiles[entity]) {
+      tiles[entity].confirmed = state;
+      draw(entity, state);
+    }
+  }
+
+  /**
+   * Attaches fast touch/mouse press feedback listeners to a button element.
+   * @param {HTMLElement} target
+   * @param {string} entity
+   * @param {Function} onClick
+   */
+  function bindPress(target, entity, onClick) {
+    function press(event) {
+      if (event.type === 'mousedown' && tiles[entity].touched) return;
+      tiles[entity].touched = eventTime(event);
+      target.classList.add('is-down');
+      timeUntilPainted('tap_feedback', tiles[entity].touched);
+    }
+    function release() { target.classList.remove('is-down'); }
+    function cancel() { tiles[entity].touched = 0; release(); }
+    target.addEventListener('touchstart', press);
+    target.addEventListener('mousedown', press);
+    target.addEventListener('touchend', release);
+    target.addEventListener('mouseup', release);
+    target.addEventListener('touchcancel', cancel);
+    target.addEventListener('mouseleave', cancel);
+    target.addEventListener('click', function (event) {
+      event.stopPropagation();
+      onClick();
+    });
+  }
+
+  /**
+   * Creates a small button for secondary controls inside a tile.
+   * @param {string} label
+   * @param {string} entity
+   * @param {Function} onClick
+   * @returns {HTMLButtonElement}
+   */
+  function makeControl(label, entity, onClick) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ctrl';
+    btn.textContent = label;
+    bindPress(btn, entity, onClick);
+    return btn;
   }
 
   /**
    * @param {Object} spec Tile from the layout.
    */
   function build(spec) {
-    var node = document.createElement('button');
+    var kind = spec.type;
+    var interactive = kind === 'light' || kind === 'switch' || kind === 'scene';
+    var node = document.createElement(interactive ? 'button' : 'div');
+    var header = document.createElement('div');
+    var typeLabel = document.createElement('span');
     var name = document.createElement('span');
+    var body = document.createElement('div');
     var state = document.createElement('span');
-    node.type = 'button';
-    node.className = 'tile';
+    var sub = document.createElement('span');
+    var controls = [];
+
+    if (interactive) node.type = 'button';
+    node.className = 'tile tile-' + kind + (spec.span === 2 ? ' is-wide' : '');
+    typeLabel.className = 'tile-type';
+    typeLabel.textContent = kind;
     name.className = 'name';
     name.textContent = spec.name;
     state.className = 'state';
-    node.appendChild(name);
-    node.appendChild(state);
+    sub.className = 'sub';
 
-    // Android delays :active while it checks for a scroll, so the press is drawn on touch.
-    function press(event) {
-      if (event.type === 'mousedown' && tiles[spec.entity].touched) return;
-      tiles[spec.entity].touched = eventTime(event);
-      node.classList.add('is-down');
-      timeUntilPainted('tap_feedback', tiles[spec.entity].touched);
+    header.appendChild(typeLabel);
+    header.appendChild(name);
+    body.appendChild(state);
+    if (kind === 'climate') body.appendChild(sub);
+    node.appendChild(header);
+    node.appendChild(body);
+
+    tiles[spec.entity] = {
+      spec: spec,
+      node: node,
+      state: state,
+      sub: sub,
+      controls: controls,
+      on: false,
+      raw: { state: 'unavailable' },
+      touched: 0,
+      confirmed: { state: 'unavailable' }
+    };
+
+    if (interactive) {
+      bindPress(node, spec.entity, function () { tap(spec.entity); });
     }
-    function release() { node.classList.remove('is-down'); }
-    function cancel() { tiles[spec.entity].touched = 0; release(); }
-    node.addEventListener('touchstart', press);
-    node.addEventListener('mousedown', press);
-    node.addEventListener('touchend', release);
-    node.addEventListener('mouseup', release);
-    node.addEventListener('touchcancel', cancel);
-    node.addEventListener('mouseleave', cancel);
-    node.addEventListener('click', function () { tap(spec.entity); });
 
-    tiles[spec.entity] = { node: node, state: state, on: false, touched: 0, confirmed: { state: 'unavailable' } };
+    if (kind === 'climate') {
+      var step = typeof spec.step === 'number' ? spec.step : 0.5;
+      var climateRow = document.createElement('div');
+      climateRow.className = 'controls';
+      var downBtn = makeControl('\u2212', spec.entity, function () {
+        var tile = tiles[spec.entity];
+        var start = tile.touched || performance.now();
+        tile.touched = 0;
+        if (typeof tile.raw.temperature !== 'number') return;
+        var next = Math.round((tile.raw.temperature - step) * 10) / 10;
+        sendCommand(
+          spec.entity,
+          { action: 'set_temperature', temperature: next },
+          {
+            state: tile.raw.state,
+            current_temperature: tile.raw.current_temperature,
+            temperature: next,
+            min_temp: tile.raw.min_temp,
+            max_temp: tile.raw.max_temp
+          },
+          start
+        );
+      });
+      var upBtn = makeControl('+', spec.entity, function () {
+        var tile = tiles[spec.entity];
+        var start = tile.touched || performance.now();
+        tile.touched = 0;
+        if (typeof tile.raw.temperature !== 'number') return;
+        var next = Math.round((tile.raw.temperature + step) * 10) / 10;
+        sendCommand(
+          spec.entity,
+          { action: 'set_temperature', temperature: next },
+          {
+            state: tile.raw.state,
+            current_temperature: tile.raw.current_temperature,
+            temperature: next,
+            min_temp: tile.raw.min_temp,
+            max_temp: tile.raw.max_temp
+          },
+          start
+        );
+      });
+      controls.push(downBtn, upBtn);
+      climateRow.appendChild(downBtn);
+      climateRow.appendChild(upBtn);
+      node.appendChild(climateRow);
+    } else if (kind === 'cover') {
+      var coverRow = document.createElement('div');
+      coverRow.className = 'controls';
+      var openBtn = makeControl('Open', spec.entity, function () {
+        var start = tiles[spec.entity].touched || performance.now();
+        tiles[spec.entity].touched = 0;
+        sendCommand(spec.entity, { action: 'open_cover' }, { state: 'opening' }, start);
+      });
+      var stopBtn = makeControl('Stop', spec.entity, function () {
+        var start = tiles[spec.entity].touched || performance.now();
+        tiles[spec.entity].touched = 0;
+        sendCommand(spec.entity, { action: 'stop_cover' }, null, start);
+      });
+      var closeBtn = makeControl('Close', spec.entity, function () {
+        var start = tiles[spec.entity].touched || performance.now();
+        tiles[spec.entity].touched = 0;
+        sendCommand(spec.entity, { action: 'close_cover' }, { state: 'closing' }, start);
+      });
+      controls.push(openBtn, stopBtn, closeBtn);
+      coverRow.appendChild(openBtn);
+      coverRow.appendChild(stopBtn);
+      coverRow.appendChild(closeBtn);
+      node.appendChild(coverRow);
+    }
+
     list.appendChild(node);
   }
 
@@ -160,20 +420,79 @@
   }
   window.flyscreenDevice = sendDevice;
 
+  /** Tracks slow animation frames (> 50 ms) during active UI windows so idle tablets stay quiet. */
+  function watchFrames(now) {
+    if (!document.hidden && lastFrameTime > 0) {
+      var delta = now - lastFrameTime;
+      if (delta > SLOW_FRAME_MS && delta < MAX_FRAME_GAP_MS) {
+        slowFrames += 1;
+      }
+    }
+    lastFrameTime = now;
+    if (now < frameWatchUntil) {
+      requestAnimationFrame(watchFrames);
+    } else {
+      frameWatching = false;
+      lastFrameTime = 0;
+    }
+  }
+
+  /**
+   * Starts or extends the slow-frame sampling window.
+   * @param {number} durationMs
+   */
+  function startFrameWatch(durationMs) {
+    var target = performance.now() + durationMs;
+    if (target > frameWatchUntil) frameWatchUntil = target;
+    if (!frameWatching) {
+      frameWatching = true;
+      requestAnimationFrame(watchFrames);
+    }
+  }
+
+  /** Sends accumulated slow frames and JS heap memory usage periodically. */
+  function reportMetrics() {
+    if (!isOnline()) return;
+    var payload = { type: 'metrics' };
+    var hasData = false;
+    if (slowFrames > 0) {
+      payload.slow_frames = slowFrames;
+      slowFrames = 0;
+      hasData = true;
+    }
+    if (window.performance && window.performance.memory &&
+        typeof window.performance.memory.usedJSHeapSize === 'number') {
+      payload.memory_mb = Math.round(window.performance.memory.usedJSHeapSize / 104857.6) / 10;
+      hasData = true;
+    }
+    if (hasData) send(payload);
+  }
+
   /**
    * @param {Object} data Message from Home Assistant.
    */
   function receive(data) {
     if (data.type === 'welcome') {
       retry = RETRY_MIN_MS;
+      activeLayoutVersion = data.layout.version || 1;
+      applyTheme(data.theme ? data.theme.id : data.layout.theme);
+      setStatus('connected');
       list.innerHTML = '';
       tiles = {};
       pending = {};
       data.layout.tiles.forEach(build);
       Object.keys(data.states).forEach(function (entity) { confirm(entity, data.states[entity]); });
       say('');
-      if (!loaded) timeUntilPainted('load', 0);
-      loaded = true;
+      if (!loaded) {
+        timeUntilPainted('load', 0);
+        loaded = true;
+        if (!metricsTimer) metricsTimer = setInterval(reportMetrics, METRICS_MS);
+        startFrameWatch(2000);
+      } else if (disconnectedAt > 0) {
+        timeUntilPainted('reconnect', disconnectedAt);
+        disconnectedAt = 0;
+        startFrameWatch(1500);
+      }
       sendDevice();
     } else if (data.type === 'state') {
       confirm(data.entity, data.state);
@@ -181,14 +500,17 @@
       giveUp(data.id);
     } else if (data.type === 'error' && data.error === 'unauthorized') {
       stopped = true;
+      setStatus('error');
       app.unpaired();
     } else if (data.type === 'error' && data.error === 'unsupported_protocol') {
+      setStatus('error');
       say('This app and Home Assistant do not match. Update the app on this tablet.');
     }
   }
 
   /** Connects, and keeps trying with growing pauses when the connection is lost. */
   function connect() {
+    setStatus('connecting');
     var current = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api/flyscreen/ws');
     socket = current;
     // Android can take minutes to give up on an address that does not answer.
@@ -203,13 +525,20 @@
     current.onclose = function () {
       clearTimeout(silence);
       if (stopped) return;
+      if (loaded && disconnectedAt === 0) disconnectedAt = performance.now();
+      setStatus('connecting');
       if (!message.textContent) say('Reconnecting to Home Assistant');
-      Object.keys(tiles).forEach(function (entity) { tiles[entity].node.disabled = true; });
+      Object.keys(tiles).forEach(function (entity) {
+        setTileEnabled(tiles[entity], false);
+      });
       setTimeout(connect, retry);
       retry = Math.min(retry * 2, RETRY_MAX_MS);
     };
   }
 
   if (app) connect();
-  else say('Open this page in the Flyscreen app.');
+  else {
+    setStatus('error');
+    say('Open this page in the Flyscreen app.');
+  }
 })();
