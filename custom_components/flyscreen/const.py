@@ -14,4 +14,8 @@ CONF_LIGHT: Final = "light"
 # Hashes of keys handed out by a pairing that Home Assistant has not finished saving.
 DATA_PAIRING: HassKey[set[str]] = HassKey("flyscreen_pairing")
 
-TIMING_KINDS: Final = ("load", "tap_feedback", "tap_result")
+TIMING_KINDS: Final = ("load", "tap_feedback", "tap_result", "reconnect")
+TILE_TYPES: Final = ("light", "switch", "scene", "climate", "sensor", "cover")
+THEMES: Final = ("comic", "minimal")
+DEFAULT_THEME: Final = "minimal"
+MAX_TILES: Final = 64

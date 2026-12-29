@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,7 +17,7 @@ from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
 from homeassistant.loader import async_get_integration
 from homeassistant.util.hass_dict import HassKey
 
-from .const import CONF_KEY_HASH, DATA_PAIRING, DOMAIN, PROTOCOL, TIMING_KINDS
+from .const import CONF_KEY_HASH, DATA_PAIRING, DOMAIN, PROTOCOL, THEMES, TIMING_KINDS
 from .pairing import hash_key
 from .panel import Connection, Panel
 
@@ -29,6 +30,7 @@ HELLO_TIMEOUT = 10
 HEARTBEAT = 30
 MAX_MESSAGE_BYTES = 16 * 1024
 _SERVE_LOCK: HassKey[asyncio.Lock] = HassKey("flyscreen_serve_lock")
+ALLOWED_ACTIONS = ("turn_on", "turn_off", "open_cover", "close_cover", "stop_cover", "set_temperature", "set_hvac_mode")
 
 
 def _int(value: Any) -> int:
@@ -45,6 +47,18 @@ def _number(value: Any) -> float:
     return value
 
 
+def _validate_set(message: dict[str, Any]) -> dict[str, Any]:
+    if "state" not in message and "action" not in message:
+        raise vol.Invalid("expected state or action")
+    return message
+
+
+def _validate_metrics(message: dict[str, Any]) -> dict[str, Any]:
+    if "slow_frames" not in message and "memory_mb" not in message:
+        raise vol.Invalid("expected at least one metric")
+    return message
+
+
 _TEXT = vol.All(str, vol.Length(max=100))
 _NUMBER = vol.All(_number, vol.Range(min=-1e9, max=1e9))
 _HELLO = vol.Schema(
@@ -55,20 +69,39 @@ _HELLO = vol.Schema(
     },
     extra=vol.REMOVE_EXTRA,
 )
-_SET = vol.Schema(
-    {
-        vol.Required("type"): "set",
-        vol.Required("id"): _int,
-        vol.Required("entity"): str,
-        vol.Required("state"): vol.In((STATE_ON, STATE_OFF)),
-    }
+_SET = vol.All(
+    vol.Schema(
+        {
+            vol.Required("type"): "set",
+            vol.Required("id"): _int,
+            vol.Required("entity"): str,
+            vol.Optional("state"): vol.In((STATE_ON, STATE_OFF)),
+            vol.Optional("action"): vol.In(ALLOWED_ACTIONS),
+            vol.Optional("brightness_pct"): vol.All(_int, vol.Range(min=1, max=100)),
+            vol.Optional("temperature"): vol.All(_number, vol.Range(min=-50, max=150)),
+            vol.Optional("hvac_mode"): _TEXT,
+        }
+    ),
+    _validate_set,
 )
 _TIMING = vol.Schema(
     {
         vol.Required("type"): "timing",
         vol.Required("kind"): vol.In(TIMING_KINDS),
         vol.Required("ms"): vol.All(_number, vol.Range(min=0, max=600_000)),
+        vol.Optional("theme"): vol.In(THEMES),
+        vol.Optional("layout_version"): vol.All(_int, vol.Range(min=1, max=10_000)),
     }
+)
+_METRICS = vol.All(
+    vol.Schema(
+        {
+            vol.Required("type"): "metrics",
+            vol.Optional("slow_frames"): vol.All(_int, vol.Range(min=0, max=100_000)),
+            vol.Optional("memory_mb"): vol.All(_number, vol.Range(min=0, max=16_384)),
+        }
+    ),
+    _validate_metrics,
 )
 _DEVICE = vol.Schema(
     {
@@ -117,10 +150,14 @@ async def async_serve_page(hass: HomeAssistant) -> None:
         version = str((await async_get_integration(hass, DOMAIN)).version)
         frontend = Path(__file__).parent / "frontend"
         page = await hass.async_add_executor_job((frontend / "index.html").read_text)
+        asset_hash = await hass.async_add_executor_job(
+            lambda: sha256((frontend / "panel.css").read_bytes() + (frontend / "panel.js").read_bytes()).hexdigest()[:8]
+        )
         await hass.http.async_register_static_paths(
             [StaticPathConfig(f"/flyscreen/static/{version}", str(frontend), True)]
         )
-        hass.http.register_view(PageView(page.replace("{{version}}", version)))
+        rendered = page.replace("{{version}}", version).replace("{{asset_hash}}", asset_hash)
+        hass.http.register_view(PageView(rendered))
         hass.http.register_view(PanelSocketView())
         hass.data[DATA_PAIRING] = set()
 
@@ -197,13 +234,31 @@ def _handle(hass: HomeAssistant, panel: Panel, connection: Connection, message: 
         command = _SET(message)
 
         async def run() -> None:
-            ok = await panel.async_set(command["entity"], command["state"])
+            ok = await panel.async_set(
+                command["entity"],
+                command.get("state"),
+                action=command.get("action"),
+                brightness_pct=command.get("brightness_pct"),
+                temperature=command.get("temperature"),
+                hvac_mode=command.get("hvac_mode"),
+            )
             connection.send({"type": "result", "id": command["id"], "ok": ok})
 
         hass.async_create_task(run(), "flyscreen command")
     elif kind == "timing":
         timing = _TIMING(message)
-        panel.async_add_timing(timing["kind"], timing["ms"])
+        panel.async_add_timing(
+            timing["kind"],
+            timing["ms"],
+            theme=timing.get("theme"),
+            layout_version=timing.get("layout_version"),
+        )
+    elif kind == "metrics":
+        metrics = _METRICS(message)
+        panel.async_add_metrics(
+            slow_frames=metrics.get("slow_frames"),
+            memory_mb=metrics.get("memory_mb"),
+        )
     elif kind == "device":
         device = _DEVICE(message)
         panel.async_set_device(device["info"], device["readings"])

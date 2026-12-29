@@ -5,9 +5,11 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 
 from .const import DOMAIN
 from .http import async_serve_page
+from .layout import async_load_layout
 from .panel import Panel
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -24,7 +26,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) -> bool:
     """Start one paired panel."""
-    panel = Panel(hass, entry)
+    layout, theme = await async_load_layout(hass, entry)
+    version = str((await async_get_integration(hass, DOMAIN)).version)
+    panel = Panel(hass, entry, layout=layout, theme=theme, page_version=version)
     entry.runtime_data = panel
     entry.async_on_unload(panel.async_start())
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

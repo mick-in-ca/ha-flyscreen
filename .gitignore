@@ -6,6 +6,9 @@ __pycache__/
 .ruff_cache/
 dev/config/*
 !dev/config/configuration.yaml
+!dev/config/flyscreen/
+dev/config/flyscreen/*
+!dev/config/flyscreen/layout.json
 apps/android/.gradle/
 apps/android/build/
 apps/android/app/build/

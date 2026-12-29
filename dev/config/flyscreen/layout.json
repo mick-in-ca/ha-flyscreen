@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "theme": "comic",
+  "tiles": [
+    { "entity": "light.sofa_lamp", "type": "light", "name": "Sofa lamp" },
+    { "entity": "light.bench_light", "type": "light", "name": "Bench light" },
+    { "entity": "switch.coffee_maker", "type": "switch", "name": "Coffee maker" },
+    { "entity": "scene.movie_night", "type": "scene", "name": "Movie night" },
+    { "entity": "scene.bright", "type": "scene", "name": "Bright" },
+    { "entity": "sensor.living_room_temperature", "type": "sensor", "name": "Inside temp" },
+    { "entity": "sensor.living_room_humidity", "type": "sensor", "name": "Humidity" },
+    { "entity": "climate.living_room", "type": "climate", "name": "Living room", "step": 0.5, "span": 2 },
+    { "entity": "cover.blinds", "type": "cover", "name": "Blinds", "span": 2 }
+  ]
+}

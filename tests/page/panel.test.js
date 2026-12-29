@@ -9,12 +9,14 @@ const { JSDOM } = require('jsdom');
 
 const root = path.join(__dirname, '../../custom_components/flyscreen/frontend');
 const source = fs.readFileSync(path.join(root, 'panel.js'), 'utf8');
+const measureSource = fs.readFileSync(path.join(__dirname, '../../tools/measure-dashboard.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
   .replace(/<script.*<\/script>/, '').replace(/<link.*>/, '');
 const LIGHT = 'light.sofa';
 const WELCOME = {
   type: 'welcome',
-  layout: { version: 1, tiles: [{ entity: LIGHT, type: 'light', name: 'Sofa' }] },
+  layout: { version: 1, theme: 'minimal', tiles: [{ entity: LIGHT, type: 'light', name: 'Sofa' }] },
+  theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
   states: { [LIGHT]: { state: 'off' } },
 };
 
@@ -35,45 +37,156 @@ class FakeSocket {
 /** Resolves after ms, for the page's own timers. */
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-/** Opens a page that is connected and showing one light. */
-function connected() {
-  const socket = sockets[sockets.length - 1];
-  socket.open();
-  socket.receive(WELCOME);
-  return { socket, tile: window.document.querySelector('.tile') };
-}
-
-beforeEach(() => {
+function boot(url = 'http://192.0.2.10:8123/flyscreen/') {
+  if (window) window.close();
   sockets = [];
   unpaired = 0;
-  window = new JSDOM(html, { url: 'http://192.0.2.10:8123/flyscreen/', runScripts: 'outside-only', pretendToBeVisual: true }).window;
+  window = new JSDOM(html, { url, runScripts: 'outside-only', pretendToBeVisual: true }).window;
   window.WebSocket = FakeSocket;
   // jsdom stamps events with the time since 1970, as Chrome before 49 does, but lacks this.
   window.performance.timing = { navigationStart: Date.now() - window.performance.now() };
   window.FlyscreenApp = {
     key: () => 'secret',
     unpaired: () => { unpaired += 1; },
-    device: () => JSON.stringify({ info: { webview: '44' }, readings: {} }),
+    device: () => JSON.stringify({ info: { webview: '106' }, readings: {} }),
   };
   window.eval(source);
-});
+}
 
+/** Opens a page that is connected and showing the provided welcome payload. */
+function connected(welcome = WELCOME) {
+  const socket = sockets[sockets.length - 1];
+  socket.open();
+  socket.receive(welcome);
+  return { socket, tile: window.document.querySelector('.tile') };
+}
+
+beforeEach(() => boot());
 afterEach(() => window.close());
 
-test('script is ES5, which every Android 6 WebView can run', () => {
+test('scripts are ES5, which every Android 6 WebView can run', () => {
   acorn.parse(source, { ecmaVersion: 5 });
+  acorn.parse(measureSource, { ecmaVersion: 5 });
 });
 
-test('says hello with the key and draws the light', async () => {
+test('says hello with the key and draws the light with drawer status', async () => {
   const { socket, tile } = connected();
   assert.equal(socket.url, 'ws://192.0.2.10:8123/api/flyscreen/ws');
   assert.deepEqual(socket.sent[0], { type: 'hello', protocol: 1, key: 'secret' });
   assert.equal(tile.querySelector('.name').textContent, 'Sofa');
   assert.equal(tile.querySelector('.state').textContent, 'off');
+  assert.equal(window.document.body.className, 'theme-minimal');
+  assert.ok(window.document.getElementById('drawer-status').classList.contains('is-connected'));
+  assert.equal(window.document.getElementById('drawer-status-text').textContent, 'Connected');
   assert.equal(window.document.getElementById('message').textContent, '');
-  assert.deepEqual(socket.last('device').info, { webview: '44' });
+  assert.deepEqual(socket.last('device').info, { webview: '106' });
   await wait(60);
-  assert.equal(socket.last('timing').kind, 'load');
+  const load = socket.last('timing');
+  assert.equal(load.kind, 'load');
+  assert.equal(load.theme, 'minimal');
+  assert.equal(load.layout_version, 1);
+});
+
+test('drawer opens on right-edge swipe, keeps theme in URL and closes on scrim', () => {
+  connected();
+  const drawer = window.document.getElementById('drawer');
+  const start = new window.Event('touchstart');
+  start.touches = [{ clientX: window.innerWidth - 10, clientY: 200 }];
+  const move = new window.Event('touchmove');
+  move.touches = [{ clientX: window.innerWidth - 80, clientY: 205 }];
+  window.document.dispatchEvent(start);
+  window.document.dispatchEvent(move);
+  assert.ok(drawer.classList.contains('is-open'));
+  window.document.getElementById('theme-comic-btn').click();
+  assert.equal(window.document.body.className, 'theme-comic');
+  assert.equal(window.location.search, '?theme=comic');
+  assert.ok(window.document.getElementById('drawer-meta').textContent.includes('comic'));
+  window.document.getElementById('drawer-scrim').click();
+  assert.ok(!drawer.classList.contains('is-open'));
+});
+
+test('renders all six tile types in comic theme and sends typed commands', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 2,
+      theme: 'comic',
+      tiles: [
+        { entity: LIGHT, type: 'light', name: 'Sofa' },
+        { entity: 'switch.coffee', type: 'switch', name: 'Coffee' },
+        { entity: 'scene.movie', type: 'scene', name: 'Movie' },
+        { entity: 'climate.room', type: 'climate', name: 'Room', step: 0.5, span: 2 },
+        { entity: 'sensor.temp', type: 'sensor', name: 'Temp' },
+        { entity: 'cover.blinds', type: 'cover', name: 'Blinds', span: 2 },
+      ],
+    },
+    theme: { id: 'comic', name: 'Comic', version: 1 },
+    states: {
+      [LIGHT]: { state: 'off' },
+      'switch.coffee': { state: 'on' },
+      'scene.movie': { state: 'ready' },
+      'climate.room': { state: 'heat', current_temperature: 21.0, temperature: 22.0 },
+      'sensor.temp': { state: '21.5', unit: '°C' },
+      'cover.blinds': { state: 'open', position: 60 },
+    },
+  });
+  assert.equal(window.document.body.className, 'theme-comic');
+  assert.equal(window.document.querySelectorAll('.tile').length, 6);
+  assert.equal(window.document.querySelector('.tile-sensor .state').textContent, '21.5 °C');
+  assert.equal(window.document.querySelector('.tile-climate .state').textContent, '22.0°');
+  assert.equal(window.document.querySelector('.tile-cover .state').textContent, 'open 60%');
+
+  window.document.querySelector('.tile-scene').click();
+  assert.equal(socket.last('set').action, 'turn_on');
+  assert.equal(socket.last('set').entity, 'scene.movie');
+  socket.receive({ type: 'result', id: socket.last('set').id, ok: true });
+
+  const climateBtns = window.document.querySelectorAll('.tile-climate .ctrl');
+  climateBtns[1].click();
+  assert.equal(socket.last('set').action, 'set_temperature');
+  assert.equal(socket.last('set').temperature, 22.5);
+  // An unrelated HVAC update without the target temperature must not confirm early.
+  socket.receive({ type: 'state', entity: 'climate.room', state: { state: 'heat', temperature: 22.0 } });
+  assert.equal(window.document.querySelector('.tile-climate .state').textContent, '22.0°');
+
+  const coverBtns = window.document.querySelectorAll('.tile-cover .ctrl');
+  coverBtns[2].click();
+  assert.equal(socket.last('set').action, 'close_cover');
+});
+
+test('climate confirms tap_result only when target temperature matches', async () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: { version: 1, theme: 'minimal', tiles: [{ entity: 'climate.room', type: 'climate', name: 'Room' }] },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { 'climate.room': { state: 'heat', current_temperature: 21.0, temperature: 22.0 } },
+  });
+  window.document.querySelectorAll('.tile-climate .ctrl')[1].click();
+  socket.receive({ type: 'state', entity: 'climate.room', state: { state: 'heat', temperature: 22.0 } });
+  await wait(60);
+  assert.equal(socket.sent.filter((item) => item.type === 'timing' && item.kind === 'tap_result').length, 0);
+  socket.receive({ type: 'state', entity: 'climate.room', state: { state: 'heat', temperature: 22.5 } });
+  await wait(60);
+  assert.equal(socket.sent.filter((item) => item.type === 'timing' && item.kind === 'tap_result').length, 1);
+});
+
+test('scene records tap_result on ok result message', async () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: { version: 1, theme: 'minimal', tiles: [{ entity: 'scene.movie', type: 'scene', name: 'Movie' }] },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { 'scene.movie': { state: 'ready' } },
+  });
+  window.document.querySelector('.tile-scene').click();
+  socket.receive({ type: 'result', id: socket.last('set').id, ok: true });
+  await wait(60);
+  assert.equal(socket.sent.filter((item) => item.type === 'timing' && item.kind === 'tap_result').length, 1);
+});
+
+test('query param can override theme for side-by-side testing', () => {
+  boot('http://192.0.2.10:8123/flyscreen/?theme=comic');
+  connected();
+  assert.equal(window.document.body.className, 'theme-comic');
 });
 
 test('a tap shows at once, then reports both timings', async () => {
@@ -107,15 +220,19 @@ test('an unavailable light cannot be tapped', () => {
   assert.equal(socket.last('set'), undefined);
 });
 
-test('reconnects after losing Home Assistant, without unpairing', async () => {
+test('reconnects after losing Home Assistant and reports reconnect timing', async () => {
   const { socket, tile } = connected();
   socket.close();
   assert.ok(tile.disabled);
+  assert.ok(window.document.getElementById('drawer-status').classList.contains('is-connecting'));
   await wait(1100);
   assert.equal(sockets.length, 2);
   sockets[1].open();
   sockets[1].receive({ type: 'error', error: 'not_ready' });
   assert.equal(unpaired, 0);
+  sockets[1].receive(WELCOME);
+  await wait(60);
+  assert.equal(sockets[1].last('timing').kind, 'reconnect');
 });
 
 test('unpairs only when the key was revoked', async () => {
@@ -123,6 +240,7 @@ test('unpairs only when the key was revoked', async () => {
   sockets[0].receive({ type: 'error', error: 'unauthorized' });
   sockets[0].close();
   assert.equal(unpaired, 1);
+  assert.ok(window.document.getElementById('drawer-status').classList.contains('is-error'));
   await wait(1100);
   assert.equal(sockets.length, 1);
 });

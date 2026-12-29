@@ -1,0 +1,78 @@
+"""Versioned layout and theme loading."""
+
+import json
+from pathlib import Path
+
+import pytest
+import voluptuous as vol
+
+from custom_components.flyscreen.layout import LAYOUT_SCHEMA, async_load_layout, resolve_tile_names
+
+
+async def test_falls_back_to_single_light_without_layout_file(hass, entry):
+    """Existing step 1 entries keep working when no layout JSON is present."""
+    layout, theme = await async_load_layout(hass, entry)
+    assert layout["version"] == 1
+    assert layout["theme"] == "minimal"
+    assert layout["tiles"] == [{"entity": "light.sofa", "type": "light"}]
+    assert theme == {"id": "minimal", "name": "Minimal dark", "version": 1}
+
+
+async def test_loads_layout_file_and_theme(hass, entry, tmp_path):
+    """A layout file overrides the default light and picks the comic theme."""
+    hass.config.config_dir = str(tmp_path)
+    folder = tmp_path / "flyscreen"
+    folder.mkdir()
+    (folder / "layout.json").write_text(
+        json.dumps(
+            {
+                "version": 3,
+                "theme": "comic",
+                "tiles": [
+                    {"entity": "light.sofa", "type": "light"},
+                    {"entity": "switch.fan", "type": "switch", "name": "Desk fan"},
+                    {"entity": "climate.room", "type": "climate", "step": 1, "span": 2},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    hass.states.async_set("light.sofa", "off", {"friendly_name": "Sofa lamp"})
+    layout, theme = await async_load_layout(hass, entry)
+    assert layout["version"] == 3
+    assert theme == {"id": "comic", "name": "Comic", "version": 1}
+    resolved = resolve_tile_names(hass, layout)
+    assert resolved["tiles"][0]["name"] == "Sofa lamp"
+    assert resolved["tiles"][1]["name"] == "Desk fan"
+
+
+async def test_invalid_layout_falls_back_safely(hass, entry, tmp_path):
+    """Broken JSON does not stop Home Assistant from loading the panel."""
+    hass.config.config_dir = str(tmp_path)
+    folder = tmp_path / "flyscreen"
+    folder.mkdir()
+    (folder / "layout.json").write_text("{not valid json", encoding="utf-8")
+    layout, _ = await async_load_layout(hass, entry)
+    assert layout["tiles"] == [{"entity": "light.sofa", "type": "light"}]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"version": True, "tiles": [{"entity": "light.sofa", "type": "light"}]},
+        {"version": 1, "theme": "neon", "tiles": [{"entity": "light.sofa", "type": "light"}]},
+        {"version": 1, "tiles": [{"entity": "switch.fan", "type": "light"}]},
+        {"version": 1, "tiles": []},
+    ],
+)
+def test_layout_schema_rejects_bad_definitions(bad):
+    """Mismatched domains, unknown themes, empty tiles and boolean versions are rejected."""
+    with pytest.raises(vol.Invalid):
+        LAYOUT_SCHEMA(bad)
+
+
+def test_bundled_layout_example_is_valid():
+    """The checked-in dev showcase layout matches the schema."""
+    path = Path(__file__).parents[2] / "dev/config/flyscreen/layout.json"
+    data = LAYOUT_SCHEMA(json.loads(path.read_text(encoding="utf-8")))
+    assert {tile["type"] for tile in data["tiles"]} == {"light", "switch", "scene", "climate", "sensor", "cover"}

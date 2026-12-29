@@ -8,9 +8,19 @@ from collections.abc import Callable
 from typing import Any
 
 from aiohttp import web
+from homeassistant.components.climate import ATTR_CURRENT_TEMPERATURE, ATTR_HVAC_MODES, ATTR_MAX_TEMP, ATTR_MIN_TEMP
+from homeassistant.components.cover import ATTR_CURRENT_POSITION
 from homeassistant.components.light import ATTR_BRIGHTNESS
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    ATTR_TEMPERATURE,
+    ATTR_UNIT_OF_MEASUREMENT,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
 from homeassistant.core import (
     CALLBACK_TYPE,
     Context,
@@ -23,13 +33,17 @@ from homeassistant.core import (
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .const import CONF_LIGHT, TIMING_KINDS
+from .const import TIMING_KINDS
+from .layout import default_layout, resolve_tile_names
 
 _LOGGER = logging.getLogger(__name__)
 
 MAX_SAMPLES = 200
 MAX_READINGS = 32
 MAX_QUEUED = 100
+DEFAULT_MIN_TEMP = 5.0
+DEFAULT_MAX_TEMP = 40.0
+COVER_ACTIONS = ("open_cover", "close_cover", "stop_cover")
 
 
 def percentile(samples: list[float], percent: int) -> float:
@@ -37,13 +51,36 @@ def percentile(samples: list[float], percent: int) -> float:
     return sorted(samples)[max(0, math.ceil(len(samples) * percent / 100) - 1)]
 
 
-def describe(state: State | None) -> dict[str, Any]:
-    """Return what the page needs to draw a state."""
+def describe(state: State | None, tile: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return what the page needs to draw an entity state."""
     if state is None:
         return {"state": STATE_UNAVAILABLE}
+    domain = state.domain
+    attrs = state.attributes
+    if domain == "scene":
+        return {"state": state.state if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) else "ready"}
     drawn: dict[str, Any] = {"state": state.state}
-    if (brightness := state.attributes.get(ATTR_BRIGHTNESS)) is not None:
-        drawn["brightness"] = max(1, round(brightness / 255 * 100))
+    if domain == "light":
+        if (brightness := attrs.get(ATTR_BRIGHTNESS)) is not None:
+            drawn["brightness"] = max(1, round(brightness / 255 * 100))
+    elif domain == "cover":
+        if (position := attrs.get(ATTR_CURRENT_POSITION)) is not None:
+            drawn["position"] = position
+    elif domain == "climate":
+        for src, dst in (
+            (ATTR_CURRENT_TEMPERATURE, "current_temperature"),
+            (ATTR_TEMPERATURE, "temperature"),
+            (ATTR_MIN_TEMP, "min_temp"),
+            (ATTR_MAX_TEMP, "max_temp"),
+        ):
+            if type(value := attrs.get(src)) in (int, float) and math.isfinite(value):
+                drawn[dst] = value
+        if isinstance(modes := attrs.get(ATTR_HVAC_MODES), list):
+            drawn["hvac_modes"] = modes
+    elif domain == "sensor":
+        unit = tile.get("unit") if tile and "unit" in tile else attrs.get(ATTR_UNIT_OF_MEASUREMENT)
+        if unit:
+            drawn["unit"] = str(unit)
     return drawn
 
 
@@ -83,15 +120,28 @@ class Connection:
 class Panel:
     """What one panel may see and do, and its latest measurements."""
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
-        """Prepare the panel described by a config entry."""
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        layout: dict[str, Any] | None = None,
+        theme: dict[str, Any] | None = None,
+        page_version: str = "0.2.0",
+    ) -> None:
+        """Prepare the panel described by a config entry and layout."""
         self.hass = hass
         self.entry = entry
-        light = entry.data[CONF_LIGHT]
-        self.entities = [light]
+        self.layout = layout if layout is not None else default_layout(entry)
+        self.theme = theme if theme is not None else {"id": self.layout["theme"], "name": "Minimal dark", "version": 1}
+        self.page_version = page_version
+        self._tiles_by_entity = {tile["entity"]: tile for tile in self.layout["tiles"]}
+        self.entities = list(self._tiles_by_entity.keys())
         self.info: dict[str, str] = {}
         self.readings: dict[str, dict[str, Any]] = {}
         self.timings: dict[str, deque[float]] = {kind: deque(maxlen=MAX_SAMPLES) for kind in TIMING_KINDS}
+        self.timing_meta: dict[str, dict[str, Any]] = {}
+        self.slow_frames: int = 0
+        self.memory_mb: float | None = None
         self._connections: set[Connection] = set()
         self._listeners: set[CALLBACK_TYPE] = set()
 
@@ -118,10 +168,11 @@ class Panel:
 
     @callback
     def _async_state_changed(self, event: Event[EventStateChangedData]) -> None:
+        entity_id = event.data["entity_id"]
         message = {
             "type": "state",
-            "entity": event.data["entity_id"],
-            "state": describe(event.data["new_state"]),
+            "entity": entity_id,
+            "state": describe(event.data["new_state"], self._tiles_by_entity.get(entity_id)),
         }
         for connection in self._connections:
             connection.send(message)
@@ -129,7 +180,15 @@ class Panel:
     @callback
     def async_connect(self, connection: Connection) -> None:
         """Add a page and send it everything it needs to draw."""
-        connection.send({"type": "welcome", "layout": self._layout(), "states": self._states()})
+        connection.send(
+            {
+                "type": "welcome",
+                "layout": resolve_tile_names(self.hass, self.layout),
+                "theme": self.theme,
+                "page_version": self.page_version,
+                "states": self._states(),
+            }
+        )
         self._connections.add(connection)
         self._async_notify()
 
@@ -145,42 +204,139 @@ class Panel:
         for connection in self._connections:
             connection.close()
 
-    def _layout(self) -> dict[str, Any]:
-        tiles = []
-        for entity in self.entities:
-            state = self.hass.states.get(entity)
-            name = state.name if state else entity
-            tiles.append({"entity": entity, "type": "light", "name": name})
-        return {"version": 1, "tiles": tiles}
-
     def _states(self) -> dict[str, Any]:
-        return {entity: describe(self.hass.states.get(entity)) for entity in self.entities}
+        return {
+            entity: describe(self.hass.states.get(entity), self._tiles_by_entity.get(entity))
+            for entity in self.entities
+        }
 
-    async def async_set(self, entity: str, state: str) -> bool:
-        """Switch one of this panel's entities on or off. Returns whether it worked.
+    def _build_service_call(
+        self,
+        entity: str,
+        *,
+        state: str | None = None,
+        action: str | None = None,
+        brightness_pct: int | None = None,
+        temperature: float | None = None,
+        hvac_mode: str | None = None,
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Return (service, service_data) if permitted for this entity's domain."""
+        domain = entity.partition(".")[0]
+        data: dict[str, Any] = {ATTR_ENTITY_ID: entity}
+        resolved_action = action
+        if resolved_action is None and state in (STATE_ON, STATE_OFF):
+            resolved_action = f"turn_{state}"
 
-        Entities outside the panel are refused, because the panel key is weaker
-        than a login.
+        if domain == "light":
+            if resolved_action == "turn_off":
+                return ("turn_off", data)
+            if resolved_action == "turn_on":
+                if brightness_pct is not None:
+                    if type(brightness_pct) is not int or not (1 <= brightness_pct <= 100):
+                        return None
+                    data["brightness_pct"] = brightness_pct
+                return ("turn_on", data)
+            return None
+
+        if domain == "switch":
+            if resolved_action in ("turn_on", "turn_off"):
+                return (resolved_action, data)
+            return None
+
+        if domain == "scene":
+            return ("turn_on", data) if resolved_action == "turn_on" else None
+
+        if domain == "cover":
+            return (resolved_action, data) if resolved_action in COVER_ACTIONS else None
+
+        if domain == "climate":
+            current = self.hass.states.get(entity)
+            attrs = current.attributes if current else {}
+            if resolved_action == "set_temperature" and temperature is not None:
+                if type(temperature) not in (int, float) or not math.isfinite(temperature):
+                    return None
+                min_temp = attrs.get(ATTR_MIN_TEMP, DEFAULT_MIN_TEMP)
+                max_temp = attrs.get(ATTR_MAX_TEMP, DEFAULT_MAX_TEMP)
+                if not (float(min_temp) <= float(temperature) <= float(max_temp)):
+                    return None
+                data[ATTR_TEMPERATURE] = float(temperature)
+                return ("set_temperature", data)
+            if resolved_action == "set_hvac_mode" and hvac_mode is not None:
+                modes = attrs.get(ATTR_HVAC_MODES)
+                if not isinstance(modes, list) or hvac_mode not in modes:
+                    return None
+                data["hvac_mode"] = hvac_mode
+                return ("set_hvac_mode", data)
+            return None
+
+        return None
+
+    async def async_set(
+        self,
+        entity: str,
+        state: str | None = None,
+        *,
+        action: str | None = None,
+        brightness_pct: int | None = None,
+        temperature: float | None = None,
+        hvac_mode: str | None = None,
+    ) -> bool:
+        """Run an allowed action on one of this panel's entities. Returns whether it worked.
+
+        Entities and actions outside the panel's allowlist are refused, because
+        the panel key is weaker than a login.
         """
-        if entity not in self.entities or state not in (STATE_ON, STATE_OFF):
+        if entity not in self._tiles_by_entity:
             return False
+        call = self._build_service_call(
+            entity,
+            state=state,
+            action=action,
+            brightness_pct=brightness_pct,
+            temperature=temperature,
+            hvac_mode=hvac_mode,
+        )
+        if call is None:
+            return False
+        service, data = call
         try:
             await self.hass.services.async_call(
                 entity.partition(".")[0],
-                f"turn_{state}",
-                {ATTR_ENTITY_ID: entity},
+                service,
+                data,
                 blocking=True,
                 context=Context(),
             )
         except HomeAssistantError as err:
-            _LOGGER.warning("Panel %s could not set %s: %s", self.entry.title, entity, err)
+            _LOGGER.warning("Panel %s could not set %s (%s): %s", self.entry.title, entity, service, err)
             return False
         return True
 
     @callback
-    def async_add_timing(self, kind: str, ms: float) -> None:
-        """Keep a speed measurement."""
+    def async_add_timing(
+        self,
+        kind: str,
+        ms: float,
+        *,
+        theme: str | None = None,
+        layout_version: int | None = None,
+    ) -> None:
+        """Keep a speed measurement, tagged with the active theme and layout version."""
         self.timings[kind].append(ms)
+        self.timing_meta[kind] = {
+            "page_version": self.page_version,
+            "theme": theme or self.theme["id"],
+            "layout_version": layout_version or self.layout["version"],
+        }
+        self._async_notify()
+
+    @callback
+    def async_add_metrics(self, *, slow_frames: int | None = None, memory_mb: float | None = None) -> None:
+        """Keep page health measurements (slow frames and JS heap memory)."""
+        if slow_frames is not None:
+            self.slow_frames += slow_frames
+        if memory_mb is not None:
+            self.memory_mb = round(memory_mb, 1)
         self._async_notify()
 
     @callback
