@@ -461,12 +461,7 @@ body.theme-comic.mode-dark .pull-indicator {
   color: #141414;
 }
 
-/* Seasonal overlays: inline SVG data URIs, transform/opacity only, zero external assets. */
-body.season-xmas,
-body.season-easter,
-body.season-halloween {
-  padding-top: 22px;
-}
+/* Seasonal overlays: inline SVG data URIs, transform/opacity only, zero external assets or layout reflow. */
 body.season-xmas::before,
 body.season-easter::before,
 body.season-halloween::before {
@@ -475,7 +470,7 @@ body.season-halloween::before {
   top: 0;
   left: 0;
   right: 0;
-  height: 18px;
+  height: 16px;
   z-index: 25;
   pointer-events: none;
   background-repeat: repeat-x;
@@ -494,6 +489,8 @@ body.season-xmas.effects-on::after {
   z-index: 20;
   pointer-events: none;
   opacity: 0.5;
+  will-change: transform;
+  transform: translateZ(0);
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 220 220'%3E%3Cg fill='%23ffffff' stroke='%239fb5c8' stroke-width='.7'%3E%3Ccircle cx='18' cy='26' r='2.4'/%3E%3Ccircle cx='120' cy='72' r='2'/%3E%3Ccircle cx='70' cy='144' r='2.6'/%3E%3Ccircle cx='184' cy='38' r='2'/%3E%3Ccircle cx='196' cy='180' r='2.4'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 220px 220px;
   animation: flyscreen-snow 14s linear infinite;
 }

@@ -52,10 +52,28 @@
       "os_version": { "name": "Android version" }
     },
     "select": {
-      "theme": { "name": "Theme" },
-      "color_mode": { "name": "Color mode" },
-      "season": { "name": "Season" },
-      "effects": { "name": "Seasonal effects" }
+      "theme": {
+        "name": "Theme",
+        "state": { "comic": "Comic", "minimal": "Minimal" }
+      },
+      "color_mode": {
+        "name": "Color mode",
+        "state": { "auto": "Auto (sun)", "light": "Light", "dark": "Dark" }
+      },
+      "season": {
+        "name": "Season",
+        "state": {
+          "auto": "Auto (date)",
+          "off": "Off",
+          "xmas": "Christmas",
+          "easter": "Easter",
+          "halloween": "Halloween"
+        }
+      },
+      "effects": {
+        "name": "Seasonal effects",
+        "state": { "on": "On", "off": "Off" }
+      }
     },
     "number": {
       "brightness": { "name": "Brightness" },

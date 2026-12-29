@@ -32,7 +32,8 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
+from homeassistant.util import dt as dt_util
 
 from .const import (
     COLOR_MODES,
@@ -81,10 +82,10 @@ def _safe_int(value: Any, default: int) -> int:
 
 
 def resolve_season(setting: str, today: date | None = None) -> str:
-    """Resolve `auto` season setting from the calendar date."""
+    """Resolve `auto` season setting from Home Assistant's local date."""
     if setting != "auto":
         return setting if setting in SEASONS else "off"
-    current = today or date.today()
+    current = today or dt_util.now().date()
     if current.month == 12:
         return "xmas"
     if current.month == 10 and current.day >= 15:
@@ -95,13 +96,17 @@ def resolve_season(setting: str, today: date | None = None) -> str:
 
 
 def resolve_color_mode(hass: HomeAssistant, setting: str) -> str:
-    """Resolve `auto` color mode from Home Assistant's sun.sun entity."""
+    """Resolve `auto` color mode from Home Assistant's sun.sun entity.
+
+    Defaults to `dark` when sun.sun is missing or unavailable so a wall panel
+    does not flash bright at night during startup or without the sun integration.
+    """
     if setting in ("light", "dark"):
         return setting
     sun = hass.states.get("sun.sun")
-    if sun is not None and sun.state == "below_horizon":
-        return "dark"
-    return "light"
+    if sun is not None and sun.state == "above_horizon":
+        return "light"
+    return "dark"
 
 
 def percentile(samples: list[float], percent: int) -> float:
@@ -216,6 +221,8 @@ class Panel:
         self._unsub_states: CALLBACK_TYPE | None = None
         self._unsub_wake: CALLBACK_TYPE | None = None
         self._unsub_sun: CALLBACK_TYPE | None = None
+        self._unsub_season: CALLBACK_TYPE | None = None
+        self._last_season: str | None = None
 
     @property
     def connected(self) -> bool:
@@ -272,6 +279,22 @@ class Panel:
         if self.settings[CONF_COLOR_MODE] == "auto":
             self._unsub_sun = async_track_state_change_event(self.hass, ["sun.sun"], self._async_sun_changed)
 
+    def _subscribe_season(self) -> None:
+        if self._unsub_season:
+            self._unsub_season()
+            self._unsub_season = None
+        self._last_season = self.settings["effective_season"]
+        if self.settings[CONF_SEASON] == "auto":
+            self._unsub_season = async_track_time_change(self.hass, self._async_season_tick, hour=0, minute=0, second=5)
+
+    @callback
+    def _async_season_tick(self, _now: Any) -> None:
+        current = self.settings["effective_season"]
+        if current != self._last_season:
+            self._last_season = current
+            self._broadcast({"type": "settings", "settings": self.settings})
+            self._async_notify()
+
     @callback
     def _async_sun_changed(self, event: Event[EventStateChangedData]) -> None:
         new_state = event.data["new_state"]
@@ -282,10 +305,11 @@ class Panel:
 
     @callback
     def async_start(self) -> CALLBACK_TYPE:
-        """Follow the panel's entities, wake sensor and sun.sun. Returns a stop function."""
+        """Follow the panel's entities, wake sensor, sun.sun and date rollovers. Returns a stop function."""
         self._subscribe_states()
         self._subscribe_wake()
         self._subscribe_sun()
+        self._subscribe_season()
 
         def stop() -> None:
             if self._unsub_states:
@@ -297,6 +321,9 @@ class Panel:
             if self._unsub_sun:
                 self._unsub_sun()
                 self._unsub_sun = None
+            if self._unsub_season:
+                self._unsub_season()
+                self._unsub_season = None
 
         return stop
 
@@ -380,12 +407,17 @@ class Panel:
     @callback
     def async_update_settings(self, **changes: Any) -> None:
         """Persist setting changes into entry options and push live to connected panels."""
-        merged = {**self.entry.options, **changes}
+        effective_changes = {k: v for k, v in changes.items() if self.entry.options.get(k) != v}
+        if not effective_changes:
+            return
+        merged = {**self.entry.options, **effective_changes}
         self.hass.config_entries.async_update_entry(self.entry, options=merged)
-        if CONF_WAKE_SENSOR in changes:
+        if CONF_WAKE_SENSOR in effective_changes:
             self._subscribe_wake()
-        if CONF_COLOR_MODE in changes:
+        if CONF_COLOR_MODE in effective_changes:
             self._subscribe_sun()
+        if CONF_SEASON in effective_changes:
+            self._subscribe_season()
         self._broadcast({"type": "settings", "settings": self.settings})
         self._async_notify()
 

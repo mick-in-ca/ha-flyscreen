@@ -309,12 +309,16 @@ def test_resolve_season_dates_and_overrides():
 
 
 async def test_color_mode_follows_sun_and_appearance_ws(hass, entry, hass_ws_client, hass_client_no_auth):
-    """Auto color mode tracks sun.sun live; explicit settings override sun.sun."""
-    hass.states.async_set("sun.sun", "above_horizon")
+    """Auto color mode defaults dark when sun is missing/unavailable and tracks sun.sun live."""
     ws = await hass_ws_client(hass)
     socket, welcome = await _connect(hass_client_no_auth)
     assert welcome["settings"]["color_mode"] == "auto"
-    assert welcome["settings"]["effective_color_mode"] == "light"
+    assert welcome["settings"]["effective_color_mode"] == "dark"
+
+    hass.states.async_set("sun.sun", "above_horizon")
+    msg = await socket.receive_json()
+    assert msg["type"] == "settings"
+    assert msg["settings"]["effective_color_mode"] == "light"
 
     hass.states.async_set("sun.sun", "below_horizon")
     msg = await socket.receive_json()
@@ -349,3 +353,14 @@ async def test_color_mode_follows_sun_and_appearance_ws(hass, entry, hass_ws_cli
         blocking=True,
     )
     assert entry.options["season"] == "halloween"
+
+
+async def test_season_tick_broadcasts_on_change(hass, entry, hass_client_no_auth):
+    """Midnight season tick pushes updated settings when auto season flips."""
+    socket, _ = await _connect(hass_client_no_auth)
+    panel = entry.runtime_data
+    panel._last_season = "off" if panel.settings["effective_season"] != "off" else "xmas"
+    panel._async_season_tick(None)
+    msg = await socket.receive_json()
+    assert msg["type"] == "settings"
+    assert msg["settings"]["effective_season"] == panel.settings["effective_season"]

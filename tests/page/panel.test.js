@@ -389,4 +389,14 @@ test('appearance settings update color mode, season and effects classes', () => 
   assert.ok(window.document.body.classList.contains('mode-light'));
   assert.ok(window.document.body.classList.contains('season-xmas'));
   assert.ok(window.document.body.classList.contains('effects-off'));
+
+  // Missing effective_* leaves current resolved mode/season intact rather than flashing.
+  socket.receive({
+    type: 'settings',
+    settings: { theme: 'minimal', color_mode: 'auto', season: 'auto' },
+  });
+  assert.ok(window.document.body.classList.contains('theme-minimal'));
+  assert.ok(window.document.body.classList.contains('mode-light'));
+  assert.ok(window.document.body.classList.contains('season-xmas'));
+  assert.ok(window.document.body.classList.contains('effects-off'));
 });
