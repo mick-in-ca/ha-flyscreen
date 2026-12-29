@@ -237,6 +237,16 @@ body.theme-minimal .drawer-tab {
   border-right: 0;
   border-radius: 8px 0 0 8px;
 }
+body.theme-minimal .drawer-tab.is-connecting {
+  background: #f59e0b;
+  border-color: #f59e0b;
+  color: #111315;
+}
+body.theme-minimal .drawer-tab.is-error {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #ffffff;
+}
 body.theme-minimal .drawer {
   background: #171a1f;
   color: #f1efe8;
@@ -323,6 +333,14 @@ body.theme-comic .drawer-tab {
   border-right: 0;
   border-radius: 8px 0 0 8px;
   box-shadow: -3px 3px 0 #141414;
+}
+body.theme-comic .drawer-tab.is-connecting {
+  background: #ffd60a;
+  color: #141414;
+}
+body.theme-comic .drawer-tab.is-error {
+  background: #ef4444;
+  color: #ffffff;
 }
 body.theme-comic .drawer {
   background: #fff4d6;

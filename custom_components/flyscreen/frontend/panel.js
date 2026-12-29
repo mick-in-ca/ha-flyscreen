@@ -83,6 +83,7 @@
    */
   function setStatus(status) {
     if (drawerStatus) drawerStatus.className = 'drawer-status is-' + status;
+    if (drawerTab) drawerTab.className = 'drawer-tab is-' + status;
     if (drawerStatusText) {
       if (status === 'connected') drawerStatusText.textContent = 'Connected';
       else if (status === 'error') drawerStatusText.textContent = 'Error';
