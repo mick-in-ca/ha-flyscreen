@@ -67,6 +67,7 @@ LAYOUT_SCHEMA = vol.Schema(
         vol.Optional("theme", default=DEFAULT_THEME): vol.In(THEMES),
         vol.Optional("columns"): vol.All(_strict_int, vol.Range(min=1, max=6)),
         vol.Required("tiles"): vol.All([TILE_SCHEMA], vol.Length(min=1, max=MAX_TILES)),
+        vol.Optional("views"): [dict],
     }
 )
 

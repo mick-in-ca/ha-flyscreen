@@ -1,0 +1,680 @@
+"""Pure Home Assistant Lovelace Sections compiler and visibility evaluator."""
+
+import copy
+import logging
+import math
+from collections.abc import Callable
+from typing import Any
+
+import voluptuous as vol
+import yaml
+from homeassistant.components.lovelace import LOVELACE_DATA
+from homeassistant.core import HomeAssistant, State
+from homeassistant.helpers import config_validation as cv
+
+from .const import DEFAULT_THEME, MAX_TILES, THEMES, TILE_TYPES
+from .layout import LAYOUT_SCHEMA
+
+_LOGGER = logging.getLogger(__name__)
+_TILE_TYPE_SET = frozenset(TILE_TYPES)
+_CONTAINER_TYPES = frozenset({"vertical-stack", "horizontal-stack", "grid", "conditional", "heading"})
+_ALLOWED_ACTIONS = frozenset({"toggle", "perform-action", "call-service", "more-info", "none"})
+
+MAX_CARD_DEPTH = 16
+MAX_CONDITION_DEPTH = 16
+MAX_SKIPPED = 200
+MAX_VIEW_ITEMS = 256
+_USER_CONDITION_WARNING = "Ignored 'user' visibility condition (wall panels have no HA user session)"
+
+
+def _valid_entity_id(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return cv.entity_id(value.strip())
+    except vol.Invalid:
+        return None
+
+
+def _clean_text(value: Any, *, max_len: int = 80) -> str | None:
+    if not isinstance(value, str):
+        return None
+    trimmed = value.strip()
+    if 1 <= len(trimmed) <= max_len:
+        return trimmed
+    return None
+
+
+def _clean_span(raw_grid_options: Any, domain: str, *, include_default: bool = True) -> int | None:
+    """Derive tile span (1 or 2) from HA grid_options.columns."""
+    if isinstance(raw_grid_options, dict) and "columns" in raw_grid_options:
+        columns = raw_grid_options.get("columns")
+        if isinstance(columns, str) and columns.strip().lower() == "full":
+            return 2
+        if type(columns) is int and columns >= 1:
+            return 1 if columns <= 6 else 2
+    if include_default and domain == "climate":
+        return 2
+    return None
+
+
+def _sanitize_action(raw: Any) -> dict[str, Any] | None:
+    """Extract safe action fields from an HA tap_action or icon_tap_action dict."""
+    if not isinstance(raw, dict):
+        return None
+    action = raw.get("action")
+    if not isinstance(action, str):
+        return None
+    action = action.strip()
+    if action not in _ALLOWED_ACTIONS:
+        return None
+    sanitized: dict[str, Any] = {"action": action}
+    for key in ("perform_action", "service"):
+        value = _clean_text(raw.get(key), max_len=120)
+        if value is not None:
+            sanitized[key] = value
+    if raw.get("confirmation"):
+        sanitized["confirmation"] = True
+    elif "confirmation" in raw:
+        sanitized["confirmation"] = False
+    return sanitized
+
+
+def _parse_float(value: Any) -> float | None:
+    """Strictly parse a finite float, rejecting booleans and non-numeric states."""
+    if type(value) is bool or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+    elif isinstance(value, str):
+        stripped = value.strip()
+        if not stripped or stripped.lower() in ("unavailable", "unknown", "none", "nan", "inf", "-inf"):
+            return None
+        try:
+            num = float(stripped)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(num):
+        return None
+    return num
+
+
+def _to_state_values(raw: Any) -> list[str] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, list):
+        return [item if isinstance(item, str) else str(item) for item in raw]
+    return [raw if isinstance(raw, str) else str(raw)]
+
+
+def _add_warning(warnings: list[str], seen_warnings: set[str], message: str) -> None:
+    if message not in seen_warnings and len(warnings) < MAX_SKIPPED:
+        seen_warnings.add(message)
+        warnings.append(message)
+
+
+def _append_screen_condition(screen_conditions: list[dict[str, Any]], condition: dict[str, Any]) -> None:
+    copied = copy.deepcopy(condition)
+    if copied not in screen_conditions:
+        screen_conditions.append(copied)
+
+
+def _collect_condition_entities(
+    conditions: Any,
+    condition_entities: set[str],
+    warnings: list[str],
+    seen_warnings: set[str],
+    depth: int = 0,
+) -> None:
+    """Collect entity IDs referenced inside visibility conditions without evaluating state."""
+    if not isinstance(conditions, list) or depth > MAX_CONDITION_DEPTH:
+        return
+    for cond in conditions:
+        if not isinstance(cond, dict):
+            continue
+        entity_id = _valid_entity_id(cond.get("entity"))
+        if entity_id is not None:
+            condition_entities.add(entity_id)
+        cond_type = cond.get("condition")
+        if cond_type == "user":
+            _add_warning(warnings, seen_warnings, _USER_CONDITION_WARNING)
+        elif cond_type in ("and", "or"):
+            _collect_condition_entities(cond.get("conditions"), condition_entities, warnings, seen_warnings, depth + 1)
+        elif isinstance(cond_type, str) and cond_type not in ("state", "state_not", "numeric_state", "screen"):
+            _add_warning(warnings, seen_warnings, f"Ignored unsupported visibility condition {cond_type!r}")
+
+
+def _collect_subtree_condition_entities(
+    card: Any,
+    condition_entities: set[str],
+    warnings: list[str],
+    seen_warnings: set[str],
+    depth: int = 0,
+) -> None:
+    """Collect condition entities from a hidden card subtree so allowlists stay complete."""
+    if not isinstance(card, dict) or depth > MAX_CARD_DEPTH:
+        return
+    _collect_condition_entities(card.get("visibility"), condition_entities, warnings, seen_warnings)
+    if card.get("type") == "conditional":
+        _collect_condition_entities(card.get("conditions"), condition_entities, warnings, seen_warnings)
+    if isinstance(card.get("card"), dict):
+        _collect_subtree_condition_entities(card["card"], condition_entities, warnings, seen_warnings, depth + 1)
+    for key in ("cards", "elements"):
+        children = card.get(key)
+        if isinstance(children, list):
+            for child in children:
+                _collect_subtree_condition_entities(child, condition_entities, warnings, seen_warnings, depth + 1)
+
+
+def _evaluate_condition(
+    cond: Any,
+    state_getter: Callable[[str], State | None] | None,
+    condition_entities: set[str],
+    screen_conditions: list[dict[str, Any]],
+    warnings: list[str],
+    seen_warnings: set[str],
+    depth: int = 0,
+) -> bool:
+    """Evaluate one HA visibility condition and collect metadata."""
+    if not isinstance(cond, dict):
+        _add_warning(warnings, seen_warnings, "Ignored non-object visibility condition")
+        return True
+
+    raw_entity = cond.get("entity")
+    entity_id = _valid_entity_id(raw_entity)
+    if entity_id is not None:
+        condition_entities.add(entity_id)
+
+    cond_type = cond.get("condition")
+    if not isinstance(cond_type, str):
+        _add_warning(warnings, seen_warnings, "Ignored visibility condition missing 'condition' type")
+        return True
+
+    if cond_type == "screen":
+        _append_screen_condition(screen_conditions, cond)
+        return True
+
+    if cond_type == "user":
+        _add_warning(warnings, seen_warnings, _USER_CONDITION_WARNING)
+        return True
+
+    if cond_type in ("and", "or"):
+        if depth >= MAX_CONDITION_DEPTH:
+            _add_warning(warnings, seen_warnings, f"Visibility condition nesting exceeded depth {MAX_CONDITION_DEPTH}")
+            return False
+        sub = cond.get("conditions")
+        if not isinstance(sub, list):
+            _add_warning(warnings, seen_warnings, f"Ignored malformed '{cond_type}' visibility condition")
+            return False
+        results = [
+            _evaluate_condition(
+                child, state_getter, condition_entities, screen_conditions, warnings, seen_warnings, depth + 1
+            )
+            for child in sub
+        ]
+        return all(results) if cond_type == "and" else any(results)
+
+    if cond_type == "state":
+        if state_getter is None:
+            return True
+        if entity_id is None:
+            _add_warning(warnings, seen_warnings, "Visibility 'state' condition missing valid entity ID")
+            return False
+        state_obj = state_getter(entity_id)
+        if state_obj is None:
+            return False
+        has_state = "state" in cond
+        has_state_not = "state_not" in cond
+        if not has_state and not has_state_not:
+            _add_warning(warnings, seen_warnings, f"Visibility 'state' condition for {entity_id} missing state value")
+            return False
+        if has_state:
+            expected = _to_state_values(cond.get("state"))
+            if expected is None or state_obj.state not in expected:
+                return False
+        if has_state_not:
+            disallowed = _to_state_values(cond.get("state_not"))
+            if disallowed is None or state_obj.state in disallowed:
+                return False
+        return True
+
+    if cond_type == "state_not":
+        if state_getter is None:
+            return True
+        if entity_id is None:
+            _add_warning(warnings, seen_warnings, "Visibility 'state_not' condition missing valid entity ID")
+            return False
+        state_obj = state_getter(entity_id)
+        if state_obj is None:
+            return False
+        disallowed = _to_state_values(cond.get("state_not", cond.get("state")))
+        if disallowed is None:
+            _add_warning(warnings, seen_warnings, f"Visibility 'state_not' condition for {entity_id} missing value")
+            return False
+        return state_obj.state not in disallowed
+
+    if cond_type == "numeric_state":
+        if state_getter is None:
+            return True
+        if entity_id is None:
+            _add_warning(warnings, seen_warnings, "Visibility 'numeric_state' condition missing valid entity ID")
+            return False
+        state_obj = state_getter(entity_id)
+        if state_obj is None:
+            return False
+        numeric_value = _parse_float(state_obj.state)
+        if numeric_value is None:
+            return False
+        has_above = "above" in cond and cond.get("above") is not None
+        has_below = "below" in cond and cond.get("below") is not None
+        if not has_above and not has_below:
+            _add_warning(
+                warnings, seen_warnings, f"Visibility 'numeric_state' condition for {entity_id} missing above/below"
+            )
+            return False
+        if has_above:
+            above = _parse_float(cond.get("above"))
+            if above is None:
+                _add_warning(warnings, seen_warnings, f"Invalid 'above' value in numeric_state for {entity_id}")
+                return False
+            if not (numeric_value > above):
+                return False
+        if has_below:
+            below = _parse_float(cond.get("below"))
+            if below is None:
+                _add_warning(warnings, seen_warnings, f"Invalid 'below' value in numeric_state for {entity_id}")
+                return False
+            if not (numeric_value < below):
+                return False
+        return True
+
+    _add_warning(warnings, seen_warnings, f"Ignored unsupported visibility condition {cond_type!r}")
+    return True
+
+
+def _evaluate_conditions(
+    conditions: list[dict[str, Any]],
+    state_getter: Callable[[str], State | None] | None,
+    condition_entities: set[str],
+    warnings: list[str],
+    seen_warnings: set[str],
+) -> tuple[bool, list[dict[str, Any]]]:
+    """Evaluate a list of HA visibility conditions with logical AND without short-circuiting."""
+    screen_conditions: list[dict[str, Any]] = []
+    visible = True
+    for cond in conditions:
+        if not _evaluate_condition(cond, state_getter, condition_entities, screen_conditions, warnings, seen_warnings):
+            visible = False
+    return visible, screen_conditions
+
+
+class _SectionAccumulator:
+    """Group compiled items into subsections started by section titles or heading cards."""
+
+    def __init__(self, initial_heading: str = "", initial_icon: str | None = None) -> None:
+        self.sections: list[dict[str, Any]] = []
+        self._current_heading = initial_heading
+        self._current_icon = initial_icon
+        self._current_items: list[dict[str, Any]] = []
+
+    def start_heading(self, heading: str, icon: str | None = None) -> None:
+        self.flush()
+        self._current_heading = heading
+        self._current_icon = icon
+
+    def add_item(self, item: dict[str, Any]) -> None:
+        self._current_items.append(item)
+
+    def flush(self) -> None:
+        if not self._current_items:
+            return
+        section: dict[str, Any] = {"heading": self._current_heading, "items": self._current_items}
+        if self._current_icon is not None:
+            section["icon"] = self._current_icon
+        self.sections.append(section)
+        self._current_items = []
+
+
+def _extract_card_conditions(card: dict[str, Any]) -> list[dict[str, Any]]:
+    combined: list[dict[str, Any]] = []
+    raw_visibility = card.get("visibility")
+    if isinstance(raw_visibility, list):
+        combined.extend(raw_visibility)
+    if card.get("type") == "conditional":
+        raw_conditions = card.get("conditions")
+        if isinstance(raw_conditions, list):
+            combined.extend(raw_conditions)
+    return combined
+
+
+def _compile_view_groups(
+    view: dict[str, Any],
+    *,
+    state_getter: Callable[[str], State | None] | None,
+    max_tiles: int,
+    kept_entity_ids: set[str],
+    kept_flat_tiles: list[dict[str, Any]],
+    condition_entities: set[str],
+    skipped_entities: list[str],
+    seen_skipped_entities: set[str],
+    skipped_cards: list[str],
+    warnings: list[str],
+    seen_warnings: set[str],
+    state_counters: dict[str, int],
+) -> list[dict[str, Any]]:
+    """Compile one view's sections and legacy cards into flat subsection dicts."""
+    compiled_sections: list[dict[str, Any]] = []
+
+    def walk_card(
+        card: Any,
+        accumulator: _SectionAccumulator,
+        inherited_conditions: list[dict[str, Any]],
+        depth: int = 0,
+    ) -> bool:
+        if not isinstance(card, dict) or depth > MAX_CARD_DEPTH:
+            return False
+
+        card_type = str(card.get("type", "unknown"))
+        local_conditions = _extract_card_conditions(card)
+        merged_conditions = inherited_conditions + local_conditions
+
+        visible, _ = _evaluate_conditions(local_conditions, state_getter, condition_entities, warnings, seen_warnings)
+        if not visible:
+            if isinstance(card.get("card"), dict):
+                _collect_subtree_condition_entities(
+                    card["card"], condition_entities, warnings, seen_warnings, depth + 1
+                )
+            for key in ("cards", "elements"):
+                children = card.get(key)
+                if isinstance(children, list):
+                    for child in children:
+                        _collect_subtree_condition_entities(
+                            child, condition_entities, warnings, seen_warnings, depth + 1
+                        )
+            return False
+
+        if card_type == "heading":
+            heading = _clean_text(card.get("heading")) or _clean_text(card.get("title")) or ""
+            icon = _clean_text(card.get("icon"), max_len=64)
+            accumulator.start_heading(heading, icon)
+            return True
+
+        card_screen_conditions = _collect_inherited_screen_conditions(merged_conditions)
+
+        added_any = False
+        saw_unsupported_entity = False
+        card_grid_options = card.get("grid_options")
+        card_tap_action = _sanitize_action(card.get("tap_action"))
+        card_icon_tap_action = _sanitize_action(card.get("icon_tap_action"))
+        card_icon = _clean_text(card.get("icon"), max_len=64)
+
+        def record_entity(
+            raw_entity: Any,
+            raw_name: Any = None,
+            raw_icon: Any = None,
+            raw_grid_options: Any = None,
+            raw_tap_action: Any = None,
+            raw_icon_tap_action: Any = None,
+        ) -> None:
+            nonlocal added_any, saw_unsupported_entity
+            entity_id = _valid_entity_id(raw_entity)
+            if entity_id is None:
+                return
+            domain = entity_id.partition(".")[0]
+            if domain not in _TILE_TYPE_SET:
+                saw_unsupported_entity = True
+                if entity_id not in seen_skipped_entities and len(skipped_entities) < MAX_SKIPPED:
+                    seen_skipped_entities.add(entity_id)
+                    skipped_entities.append(entity_id)
+                return
+
+            name = _clean_text(raw_name, max_len=80)
+            icon = _clean_text(raw_icon, max_len=64) if raw_icon is not None else card_icon
+            grid_options = raw_grid_options if raw_grid_options is not None else card_grid_options
+            span = _clean_span(grid_options, domain)
+            tap_action = _sanitize_action(raw_tap_action) if raw_tap_action is not None else card_tap_action
+            icon_tap_action = (
+                _sanitize_action(raw_icon_tap_action) if raw_icon_tap_action is not None else card_icon_tap_action
+            )
+
+            if entity_id not in kept_entity_ids:
+                if len(kept_flat_tiles) >= max_tiles:
+                    state_counters["truncated"] += 1
+                    added_any = True
+                    return
+                kept_entity_ids.add(entity_id)
+                flat_tile: dict[str, Any] = {"entity": entity_id, "type": domain}
+                if name is not None:
+                    flat_tile["name"] = name
+                if span is not None:
+                    flat_tile["span"] = span
+                kept_flat_tiles.append(flat_tile)
+
+            if state_counters["view_items"] < MAX_VIEW_ITEMS:
+                item: dict[str, Any] = {"entity": entity_id, "type": domain}
+                if name is not None:
+                    item["name"] = name
+                if icon is not None:
+                    item["icon"] = icon
+                if span is not None:
+                    item["span"] = span
+                if tap_action is not None:
+                    item["tap_action"] = tap_action
+                if icon_tap_action is not None:
+                    item["icon_tap_action"] = icon_tap_action
+                if card_screen_conditions:
+                    item["screen_conditions"] = copy.deepcopy(card_screen_conditions)
+                accumulator.add_item(item)
+                state_counters["view_items"] += 1
+            added_any = True
+
+        if "entity" in card:
+            record_entity(card.get("entity"), card.get("name"))
+
+        raw_entities = card.get("entities")
+        if isinstance(raw_entities, list):
+            for entry in raw_entities:
+                if isinstance(entry, str):
+                    record_entity(entry)
+                elif isinstance(entry, dict):
+                    record_entity(
+                        entry.get("entity"),
+                        entry.get("name"),
+                        entry.get("icon"),
+                        entry.get("grid_options"),
+                        entry.get("tap_action"),
+                        entry.get("icon_tap_action"),
+                    )
+
+        if isinstance(card.get("card"), dict):
+            if walk_card(card["card"], accumulator, merged_conditions, depth + 1):
+                added_any = True
+
+        for key in ("cards", "elements"):
+            children = card.get(key)
+            if isinstance(children, list):
+                for child in children:
+                    if walk_card(child, accumulator, merged_conditions, depth + 1):
+                        added_any = True
+
+        if (
+            not added_any
+            and not saw_unsupported_entity
+            and card_type not in _CONTAINER_TYPES
+            and len(skipped_cards) < MAX_SKIPPED
+        ):
+            skipped_cards.append(card_type)
+        return added_any
+
+    sections = view.get("sections")
+    if isinstance(sections, list):
+        for section in sections:
+            if not isinstance(section, dict):
+                continue
+            raw_section_vis = section.get("visibility")
+            section_conditions = raw_section_vis if isinstance(raw_section_vis, list) else []
+            section_visible, _ = _evaluate_conditions(
+                section_conditions, state_getter, condition_entities, warnings, seen_warnings
+            )
+            section_cards = section.get("cards")
+            if not section_visible:
+                if isinstance(section_cards, list):
+                    for card in section_cards:
+                        _collect_subtree_condition_entities(card, condition_entities, warnings, seen_warnings)
+                continue
+            section_title = _clean_text(section.get("title")) or ""
+            accumulator = _SectionAccumulator(section_title)
+            if isinstance(section_cards, list):
+                for card in section_cards:
+                    walk_card(card, accumulator, section_conditions)
+            accumulator.flush()
+            compiled_sections.extend(accumulator.sections)
+
+    legacy_cards = view.get("cards")
+    if isinstance(legacy_cards, list):
+        accumulator = _SectionAccumulator("")
+        for card in legacy_cards:
+            walk_card(card, accumulator, [])
+        accumulator.flush()
+        compiled_sections.extend(accumulator.sections)
+
+    return compiled_sections
+
+
+def _collect_inherited_screen_conditions(conditions: list[dict[str, Any]], depth: int = 0) -> list[dict[str, Any]]:
+    """Collect any screen conditions present in a condition list (including nested and/or)."""
+    if depth > MAX_CONDITION_DEPTH:
+        return []
+    found: list[dict[str, Any]] = []
+    for cond in conditions:
+        if not isinstance(cond, dict):
+            continue
+        cond_type = cond.get("condition")
+        if cond_type == "screen":
+            _append_screen_condition(found, cond)
+        elif cond_type in ("and", "or") and isinstance(cond.get("conditions"), list):
+            for nested in _collect_inherited_screen_conditions(cond["conditions"], depth + 1):
+                _append_screen_condition(found, nested)
+    return found
+
+
+def compile_lovelace_dashboard(
+    config: dict[str, Any],
+    *,
+    state_getter: Callable[[str], State | None] | None = None,
+    theme: str = DEFAULT_THEME,
+    max_tiles: int = MAX_TILES,
+) -> dict[str, Any]:
+    """Compile an HA Lovelace Sections config into a Flyscreen layout, views and allowlist."""
+    kept_entity_ids: set[str] = set()
+    kept_flat_tiles: list[dict[str, Any]] = []
+    condition_entities: set[str] = set()
+    skipped_entities: list[str] = []
+    seen_skipped_entities: set[str] = set()
+    skipped_cards: list[str] = []
+    warnings: list[str] = []
+    seen_warnings: set[str] = set()
+    compiled_views: list[dict[str, Any]] = []
+    state_counters = {"truncated": 0, "view_items": 0}
+
+    views = config.get("views") if isinstance(config, dict) else None
+    if isinstance(views, list):
+        for view in views:
+            if not isinstance(view, dict):
+                continue
+            compiled_sections = _compile_view_groups(
+                view,
+                state_getter=state_getter,
+                max_tiles=max_tiles,
+                kept_entity_ids=kept_entity_ids,
+                kept_flat_tiles=kept_flat_tiles,
+                condition_entities=condition_entities,
+                skipped_entities=skipped_entities,
+                seen_skipped_entities=seen_skipped_entities,
+                skipped_cards=skipped_cards,
+                warnings=warnings,
+                seen_warnings=seen_warnings,
+                state_counters=state_counters,
+            )
+            if not compiled_sections:
+                continue
+            view_entry: dict[str, Any] = {
+                "path": _clean_text(view.get("path")) or "",
+                "title": _clean_text(view.get("title")) or "",
+                "sections": compiled_sections,
+            }
+            raw_max_columns = view.get("max_columns")
+            if type(raw_max_columns) is int and 1 <= raw_max_columns <= 12:
+                view_entry["max_columns"] = raw_max_columns
+            compiled_views.append(view_entry)
+
+    resolved_theme = theme if theme in THEMES else DEFAULT_THEME
+    layout = (
+        LAYOUT_SCHEMA(
+            {
+                "version": 1,
+                "theme": resolved_theme,
+                "tiles": kept_flat_tiles,
+                "views": compiled_views,
+            }
+        )
+        if kept_flat_tiles
+        else None
+    )
+
+    return {
+        "layout": layout,
+        "views": compiled_views,
+        "tiles": kept_flat_tiles,
+        "condition_entities": sorted(condition_entities),
+        "allowed_entities": sorted(kept_entity_ids),
+        "diagnostics": {
+            "imported_count": len(kept_flat_tiles),
+            "truncated_count": state_counters["truncated"],
+            "skipped_cards": skipped_cards,
+            "skipped_entities": skipped_entities,
+            "warnings": warnings,
+        },
+    }
+
+
+def format_compiled_yaml(compiled: dict[str, Any], *, dashboard_label: str = "") -> str:
+    """Format a compiled Lovelace dashboard result as readable YAML for inspection."""
+    doc: dict[str, Any] = {}
+    layout = compiled.get("layout")
+    if isinstance(layout, dict):
+        doc["version"] = layout.get("version", 1)
+        doc["theme"] = layout.get("theme", DEFAULT_THEME)
+    doc["views"] = compiled.get("views", [])
+    doc["allowed_entities"] = compiled.get("allowed_entities", [])
+    doc["condition_entities"] = compiled.get("condition_entities", [])
+    doc["diagnostics"] = compiled.get("diagnostics", {})
+
+    body = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+    clean_label = " ".join(dashboard_label.splitlines()).strip()
+    if clean_label:
+        return f"# Compiled from: {clean_label}\n{body}"
+    return body
+
+
+async def async_load_lovelace_dashboard(
+    hass: HomeAssistant,
+    url_path: str | None,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Load raw config for one Home Assistant Lovelace dashboard."""
+    lovelace = hass.data.get(LOVELACE_DATA)
+    if lovelace is None or url_path not in lovelace.dashboards:
+        raise ValueError("dashboard_not_found")
+    dashboard = lovelace.dashboards[url_path]
+    try:
+        config = await dashboard.async_load(force=force)
+    except Exception as err:
+        _LOGGER.warning("Could not load Lovelace dashboard %r: %s", url_path, err)
+        raise ValueError("dashboard_load_failed") from err
+    if not isinstance(config, dict):
+        raise ValueError("dashboard_load_failed")
+    return config

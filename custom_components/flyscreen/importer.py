@@ -1,112 +1,29 @@
 """Read-only Lovelace dashboard inspection and import into Flyscreen layouts."""
 
-import logging
 from typing import Any
 
-import voluptuous as vol
 from homeassistant.components.lovelace import LOVELACE_DATA
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv
 
-from .const import DEFAULT_THEME, MAX_TILES, THEMES, TILE_TYPES
-from .layout import LAYOUT_SCHEMA
+from .compiler import (
+    MAX_CARD_DEPTH,
+    MAX_SKIPPED,
+    async_load_lovelace_dashboard,
+    compile_lovelace_dashboard,
+    format_compiled_yaml,
+)
+from .const import DEFAULT_THEME, MAX_TILES
 
-_LOGGER = logging.getLogger(__name__)
-_TILE_TYPE_SET = set(TILE_TYPES)
-MAX_CARD_DEPTH = 16
-MAX_SKIPPED = 200
-
-
-def _valid_entity_id(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return cv.entity_id(value.strip())
-    except vol.Invalid:
-        return None
-
-
-def _clean_name(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    trimmed = value.strip()
-    if 1 <= len(trimmed) <= 80:
-        return trimmed
-    return None
-
-
-def _walk_card(
-    card: Any,
-    seen: set[str],
-    tiles: list[dict[str, Any]],
-    skipped_entities: list[str],
-    skipped_cards: list[str],
-    depth: int = 0,
-) -> bool:
-    """Extract entities recursively from one Lovelace card.
-
-    Returns True if any supported tile was added. For `conditional` cards, only
-    the displayed `card` is inspected (`conditions[].entity` is not imported).
-    """
-    if not isinstance(card, dict) or depth > MAX_CARD_DEPTH:
-        return False
-
-    card_type = str(card.get("type", "unknown"))
-    added_any = False
-
-    def record(raw_entity: Any, raw_name: Any = None) -> None:
-        nonlocal added_any
-        entity_id = _valid_entity_id(raw_entity)
-        if entity_id is None:
-            return
-        if entity_id in seen:
-            if entity_id.partition(".")[0] in _TILE_TYPE_SET:
-                added_any = True
-            return
-        seen.add(entity_id)
-        domain = entity_id.partition(".")[0]
-        if domain not in _TILE_TYPE_SET:
-            if len(skipped_entities) < MAX_SKIPPED:
-                skipped_entities.append(entity_id)
-            return
-        tile: dict[str, Any] = {"entity": entity_id, "type": domain}
-        name = _clean_name(raw_name)
-        if name is not None:
-            tile["name"] = name
-        if domain == "climate":
-            tile["span"] = 2
-        tiles.append(tile)
-        added_any = True
-
-    if "entity" in card:
-        record(card.get("entity"), card.get("name"))
-
-    raw_entities = card.get("entities")
-    if isinstance(raw_entities, list):
-        for item in raw_entities:
-            if isinstance(item, str):
-                record(item)
-            elif isinstance(item, dict):
-                record(item.get("entity"), item.get("name"))
-
-    if isinstance(card.get("card"), dict):
-        if _walk_card(card["card"], seen, tiles, skipped_entities, skipped_cards, depth + 1):
-            added_any = True
-
-    for key in ("cards", "elements"):
-        children = card.get(key)
-        if isinstance(children, list):
-            for child in children:
-                if _walk_card(child, seen, tiles, skipped_entities, skipped_cards, depth + 1):
-                    added_any = True
-
-    if (
-        not added_any
-        and card_type not in ("vertical-stack", "horizontal-stack", "grid", "conditional")
-        and len(skipped_cards) < MAX_SKIPPED
-    ):
-        skipped_cards.append(card_type)
-    return added_any
+__all__ = [
+    "MAX_CARD_DEPTH",
+    "MAX_SKIPPED",
+    "async_import_dashboard",
+    "async_load_lovelace_dashboard",
+    "compile_lovelace_dashboard",
+    "extract_tiles_from_lovelace",
+    "format_compiled_yaml",
+    "list_dashboards",
+]
 
 
 def extract_tiles_from_lovelace(
@@ -116,37 +33,24 @@ def extract_tiles_from_lovelace(
     max_tiles: int = MAX_TILES,
 ) -> dict[str, Any]:
     """Convert a Lovelace dashboard config dict into a Flyscreen layout candidate."""
-    seen: set[str] = set()
-    tiles: list[dict[str, Any]] = []
-    skipped_entities: list[str] = []
-    skipped_cards: list[str] = []
-
-    views = config.get("views")
-    if isinstance(views, list):
-        for view in views:
-            if not isinstance(view, dict):
-                continue
-            sections = view.get("sections")
-            if isinstance(sections, list):
-                for section in sections:
-                    if isinstance(section, dict) and isinstance(section.get("cards"), list):
-                        for card in section["cards"]:
-                            _walk_card(card, seen, tiles, skipped_entities, skipped_cards)
-            cards = view.get("cards")
-            if isinstance(cards, list):
-                for card in cards:
-                    _walk_card(card, seen, tiles, skipped_entities, skipped_cards)
-
-    truncated = max(0, len(tiles) - max_tiles)
-    kept = tiles[:max_tiles]
-    resolved_theme = theme if theme in THEMES else DEFAULT_THEME
-    layout = LAYOUT_SCHEMA({"version": 1, "theme": resolved_theme, "tiles": kept}) if kept else None
+    compiled = compile_lovelace_dashboard(config, theme=theme, max_tiles=max_tiles)
+    raw_layout = compiled["layout"]
+    layout = (
+        {
+            "version": raw_layout["version"],
+            "theme": raw_layout["theme"],
+            "tiles": raw_layout["tiles"],
+        }
+        if raw_layout is not None
+        else None
+    )
+    diagnostics = compiled["diagnostics"]
     return {
         "layout": layout,
-        "imported_count": len(kept),
-        "skipped_entities": skipped_entities,
-        "skipped_cards": skipped_cards,
-        "truncated_count": truncated,
+        "imported_count": diagnostics["imported_count"],
+        "skipped_entities": diagnostics["skipped_entities"],
+        "skipped_cards": diagnostics["skipped_cards"],
+        "truncated_count": diagnostics["truncated_count"],
     }
 
 
@@ -179,15 +83,5 @@ async def async_import_dashboard(
     theme: str = DEFAULT_THEME,
 ) -> dict[str, Any]:
     """Load one Lovelace dashboard and convert supported entities to a Flyscreen layout."""
-    lovelace = hass.data.get(LOVELACE_DATA)
-    if lovelace is None or url_path not in lovelace.dashboards:
-        raise ValueError("dashboard_not_found")
-    dashboard = lovelace.dashboards[url_path]
-    try:
-        config = await dashboard.async_load(force=False)
-    except Exception as err:
-        _LOGGER.warning("Could not load Lovelace dashboard %r: %s", url_path, err)
-        raise ValueError("dashboard_load_failed") from err
-    if not isinstance(config, dict):
-        raise ValueError("dashboard_load_failed")
+    config = await async_load_lovelace_dashboard(hass, url_path, force=False)
     return extract_tiles_from_lovelace(config, theme=theme)
