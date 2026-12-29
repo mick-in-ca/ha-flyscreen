@@ -45,7 +45,12 @@ serve-apk run_id="" port="8000":
     gh run download "$id" --name flyscreen-debug-apk --dir "$dir"
     ip="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || echo '<your-ip>')"
     echo "Open on your tablet: http://${ip}:{{port}}/app-debug.apk (Ctrl-C to stop)"
-    python3 -m http.server "{{port}}" --bind 0.0.0.0 --directory "$dir"
+    # Prefer macOS system python3 so the Application Firewall allows LAN connections.
+    py=python3
+    if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/python3 ]; then
+        py=/usr/bin/python3
+    fi
+    "$py" -m http.server "{{port}}" --bind 0.0.0.0 --directory "$dir"
 
 # Checks style and that the page only uses JavaScript old tablets understand.
 lint:
