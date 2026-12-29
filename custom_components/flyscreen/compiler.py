@@ -24,7 +24,10 @@ MAX_CARD_DEPTH = 16
 MAX_CONDITION_DEPTH = 16
 MAX_SKIPPED = 200
 MAX_VIEW_ITEMS = 256
-_USER_CONDITION_WARNING = "Ignored 'user' visibility condition (wall panels have no HA user session)"
+_USER_CONDITION_WARNING = "Hidden card with 'user' visibility condition (wall panels have no HA user session)"
+_SCREEN_IN_OR_WARNING = (
+    "Ignored 'screen' visibility condition inside 'or' (cannot preserve OR semantics as a flat AND list)"
+)
 
 
 def _valid_entity_id(value: Any) -> str | None:
@@ -129,7 +132,10 @@ def _collect_condition_entities(
     depth: int = 0,
 ) -> None:
     """Collect entity IDs referenced inside visibility conditions without evaluating state."""
-    if not isinstance(conditions, list) or depth > MAX_CONDITION_DEPTH:
+    if not isinstance(conditions, list):
+        return
+    if depth > MAX_CONDITION_DEPTH:
+        _add_warning(warnings, seen_warnings, f"Visibility condition nesting exceeded depth {MAX_CONDITION_DEPTH}")
         return
     for cond in conditions:
         if not isinstance(cond, dict):
@@ -143,7 +149,7 @@ def _collect_condition_entities(
         elif cond_type in ("and", "or"):
             _collect_condition_entities(cond.get("conditions"), condition_entities, warnings, seen_warnings, depth + 1)
         elif isinstance(cond_type, str) and cond_type not in ("state", "state_not", "numeric_state", "screen"):
-            _add_warning(warnings, seen_warnings, f"Ignored unsupported visibility condition {cond_type!r}")
+            _add_warning(warnings, seen_warnings, f"Hidden card with unsupported visibility condition {cond_type!r}")
 
 
 def _collect_subtree_condition_entities(
@@ -154,7 +160,11 @@ def _collect_subtree_condition_entities(
     depth: int = 0,
 ) -> None:
     """Collect condition entities from a hidden card subtree so allowlists stay complete."""
-    if not isinstance(card, dict) or depth > MAX_CARD_DEPTH:
+    if not isinstance(card, dict):
+        _add_warning(warnings, seen_warnings, "Skipped non-object card entry")
+        return
+    if depth > MAX_CARD_DEPTH:
+        _add_warning(warnings, seen_warnings, f"Skipped card nesting deeper than {MAX_CARD_DEPTH}")
         return
     _collect_condition_entities(card.get("visibility"), condition_entities, warnings, seen_warnings)
     if card.get("type") == "conditional":
@@ -179,8 +189,8 @@ def _evaluate_condition(
 ) -> bool:
     """Evaluate one HA visibility condition and collect metadata."""
     if not isinstance(cond, dict):
-        _add_warning(warnings, seen_warnings, "Ignored non-object visibility condition")
-        return True
+        _add_warning(warnings, seen_warnings, "Hidden card with non-object visibility condition")
+        return False
 
     raw_entity = cond.get("entity")
     entity_id = _valid_entity_id(raw_entity)
@@ -189,8 +199,8 @@ def _evaluate_condition(
 
     cond_type = cond.get("condition")
     if not isinstance(cond_type, str):
-        _add_warning(warnings, seen_warnings, "Ignored visibility condition missing 'condition' type")
-        return True
+        _add_warning(warnings, seen_warnings, "Hidden card with visibility condition missing 'condition' type")
+        return False
 
     if cond_type == "screen":
         _append_screen_condition(screen_conditions, cond)
@@ -198,7 +208,7 @@ def _evaluate_condition(
 
     if cond_type == "user":
         _add_warning(warnings, seen_warnings, _USER_CONDITION_WARNING)
-        return True
+        return False
 
     if cond_type in ("and", "or"):
         if depth >= MAX_CONDITION_DEPTH:
@@ -290,8 +300,8 @@ def _evaluate_condition(
                 return False
         return True
 
-    _add_warning(warnings, seen_warnings, f"Ignored unsupported visibility condition {cond_type!r}")
-    return True
+    _add_warning(warnings, seen_warnings, f"Hidden card with unsupported visibility condition {cond_type!r}")
+    return False
 
 
 def _evaluate_conditions(
@@ -373,7 +383,11 @@ def _compile_view_groups(
         inherited_conditions: list[dict[str, Any]],
         depth: int = 0,
     ) -> bool:
-        if not isinstance(card, dict) or depth > MAX_CARD_DEPTH:
+        if not isinstance(card, dict):
+            _add_warning(warnings, seen_warnings, "Skipped non-object card entry")
+            return False
+        if depth > MAX_CARD_DEPTH:
+            _add_warning(warnings, seen_warnings, f"Skipped card nesting deeper than {MAX_CARD_DEPTH}")
             return False
 
         card_type = str(card.get("type", "unknown"))
@@ -401,7 +415,9 @@ def _compile_view_groups(
             accumulator.start_heading(heading, icon)
             return True
 
-        card_screen_conditions = _collect_inherited_screen_conditions(merged_conditions)
+        card_screen_conditions = _collect_inherited_screen_conditions(
+            merged_conditions, warnings=warnings, seen_warnings=seen_warnings
+        )
 
         added_any = False
         saw_unsupported_entity = False
@@ -543,8 +559,15 @@ def _compile_view_groups(
     return compiled_sections
 
 
-def _collect_inherited_screen_conditions(conditions: list[dict[str, Any]], depth: int = 0) -> list[dict[str, Any]]:
-    """Collect any screen conditions present in a condition list (including nested and/or)."""
+def _collect_inherited_screen_conditions(
+    conditions: list[dict[str, Any]],
+    *,
+    warnings: list[str],
+    seen_warnings: set[str],
+    inside_or: bool = False,
+    depth: int = 0,
+) -> list[dict[str, Any]]:
+    """Collect screen conditions from top-level and 'and' branches; warn if nested under 'or'."""
     if depth > MAX_CONDITION_DEPTH:
         return []
     found: list[dict[str, Any]] = []
@@ -553,10 +576,19 @@ def _collect_inherited_screen_conditions(conditions: list[dict[str, Any]], depth
             continue
         cond_type = cond.get("condition")
         if cond_type == "screen":
-            _append_screen_condition(found, cond)
-        elif cond_type in ("and", "or") and isinstance(cond.get("conditions"), list):
-            for nested in _collect_inherited_screen_conditions(cond["conditions"], depth + 1):
+            if inside_or:
+                _add_warning(warnings, seen_warnings, _SCREEN_IN_OR_WARNING)
+            else:
+                _append_screen_condition(found, cond)
+        elif cond_type == "and" and isinstance(cond.get("conditions"), list):
+            for nested in _collect_inherited_screen_conditions(
+                cond["conditions"], warnings=warnings, seen_warnings=seen_warnings, inside_or=inside_or, depth=depth + 1
+            ):
                 _append_screen_condition(found, nested)
+        elif cond_type == "or" and isinstance(cond.get("conditions"), list):
+            _collect_inherited_screen_conditions(
+                cond["conditions"], warnings=warnings, seen_warnings=seen_warnings, inside_or=True, depth=depth + 1
+            )
     return found
 
 
@@ -611,18 +643,19 @@ def compile_lovelace_dashboard(
             compiled_views.append(view_entry)
 
     resolved_theme = theme if theme in THEMES else DEFAULT_THEME
-    layout = (
-        LAYOUT_SCHEMA(
-            {
-                "version": 1,
-                "theme": resolved_theme,
-                "tiles": kept_flat_tiles,
-                "views": compiled_views,
-            }
-        )
-        if kept_flat_tiles
-        else None
-    )
+    layout: dict[str, Any] | None = None
+    if kept_flat_tiles:
+        candidate = {
+            "version": 1,
+            "theme": resolved_theme,
+            "tiles": kept_flat_tiles,
+            "views": compiled_views,
+        }
+        try:
+            layout = LAYOUT_SCHEMA(candidate)
+        except vol.Invalid as err:
+            _add_warning(warnings, seen_warnings, f"Compiled layout failed validation: {err}")
+            layout = None
 
     return {
         "layout": layout,

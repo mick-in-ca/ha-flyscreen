@@ -61,13 +61,46 @@ TILE_SCHEMA = vol.All(
     _validate_tile_domain,
 )
 
+VIEW_ITEM_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Required("entity"): cv.entity_id,
+            vol.Required("type"): vol.In(TILE_TYPES),
+            vol.Optional("name"): vol.All(str, vol.Length(min=1, max=80)),
+            vol.Optional("icon"): vol.All(str, vol.Length(min=1, max=64)),
+            vol.Optional("span"): vol.All(_strict_int, vol.Range(min=1, max=2)),
+            vol.Optional("tap_action"): dict,
+            vol.Optional("icon_tap_action"): dict,
+            vol.Optional("screen_conditions"): [dict],
+        }
+    ),
+    _validate_tile_domain,
+)
+
+VIEW_SECTION_SCHEMA = vol.Schema(
+    {
+        vol.Required("heading"): str,
+        vol.Optional("icon"): vol.All(str, vol.Length(min=1, max=64)),
+        vol.Required("items"): [VIEW_ITEM_SCHEMA],
+    }
+)
+
+VIEW_SCHEMA = vol.Schema(
+    {
+        vol.Required("path"): str,
+        vol.Required("title"): str,
+        vol.Optional("max_columns"): vol.All(_strict_int, vol.Range(min=1, max=12)),
+        vol.Required("sections"): [VIEW_SECTION_SCHEMA],
+    }
+)
+
 LAYOUT_SCHEMA = vol.Schema(
     {
         vol.Required("version"): vol.All(_strict_int, vol.Range(min=1, max=10_000)),
         vol.Optional("theme", default=DEFAULT_THEME): vol.In(THEMES),
         vol.Optional("columns"): vol.All(_strict_int, vol.Range(min=1, max=6)),
         vol.Required("tiles"): vol.All([TILE_SCHEMA], vol.Length(min=1, max=MAX_TILES)),
-        vol.Optional("views"): [dict],
+        vol.Optional("views"): [VIEW_SCHEMA],
     }
 )
 

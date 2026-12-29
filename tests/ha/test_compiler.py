@@ -323,7 +323,7 @@ def test_compile_visibility_conditions_and_allowlist_isolation():
                                     ],
                                 },
                             },
-                            # Visible conditional with screen passthrough and user warning
+                            # Visible conditional with screen passthrough
                             {
                                 "type": "conditional",
                                 "conditions": [
@@ -332,12 +332,20 @@ def test_compile_visibility_conditions_and_allowlist_isolation():
                                 "card": {
                                     "type": "tile",
                                     "entity": "cover.blinds",
-                                    "visibility": [
-                                        screen_cond,
-                                        {"condition": "user", "users": ["abc123"]},
-                                        {"condition": "future_custom", "foo": "bar"},
-                                    ],
+                                    "visibility": [screen_cond],
                                 },
+                            },
+                            # Hidden: user condition fails closed on anonymous wall panels
+                            {
+                                "type": "tile",
+                                "entity": "switch.admin_only",
+                                "visibility": [{"condition": "user", "users": ["abc123"]}],
+                            },
+                            # Hidden: unknown condition type fails closed
+                            {
+                                "type": "tile",
+                                "entity": "switch.unknown_cond",
+                                "visibility": [{"condition": "future_custom", "foo": "bar"}],
                             },
                         ],
                     }
@@ -547,3 +555,77 @@ async def test_async_load_lovelace_dashboard_handles_force_and_errors(hass):
 
     with pytest.raises(ValueError, match="dashboard_load_failed"):
         await async_load_lovelace_dashboard(hass, "broken")
+
+
+def test_compile_screen_inside_or_not_flattened_and_warns():
+    """Screen conditions under 'or' must not be flattened as AND conditions."""
+    config = {
+        "views": [
+            {
+                "title": "Home",
+                "cards": [
+                    {
+                        "type": "tile",
+                        "entity": "light.sofa",
+                        "visibility": [
+                            {
+                                "condition": "or",
+                                "conditions": [
+                                    {"condition": "state", "entity": "binary_sensor.guest", "state": "on"},
+                                    {"condition": "screen", "media_query": "(min-width: 768px)"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    result = compile_lovelace_dashboard(config, state_getter=_make_state_getter({"binary_sensor.guest": "off"}))
+    assert result["allowed_entities"] == ["light.sofa"]
+    assert result["condition_entities"] == ["binary_sensor.guest"]
+    item = result["views"][0]["sections"][0]["items"][0]
+    assert "screen_conditions" not in item
+    assert any("screen" in w and "or" in w for w in result["diagnostics"]["warnings"])
+
+
+def test_compile_warns_on_deep_nesting_and_non_dict_cards():
+    """Deeply nested and non-object cards emit warnings instead of dropping silently."""
+    deep = {"type": "tile", "entity": "light.deep"}
+    for _ in range(20):
+        deep = {"type": "vertical-stack", "cards": [deep]}
+    result = compile_lovelace_dashboard({"views": [{"cards": ["not-a-dict", deep]}]})
+    assert result["layout"] is None
+    warnings = result["diagnostics"]["warnings"]
+    assert any("non-object card" in w for w in warnings)
+    assert any("nesting deeper" in w for w in warnings)
+
+
+def test_compile_catches_layout_schema_errors(monkeypatch):
+    """If LAYOUT_SCHEMA raises vol.Invalid, compiler returns layout None with a warning."""
+    import voluptuous as vol
+
+    import custom_components.flyscreen.compiler as compiler_mod
+
+    def fail_schema(_data):
+        raise vol.Invalid("boom")
+
+    monkeypatch.setattr(compiler_mod, "LAYOUT_SCHEMA", fail_schema)
+    result = compile_lovelace_dashboard({"views": [{"cards": [{"type": "tile", "entity": "light.sofa"}]}]})
+    assert result["layout"] is None
+    assert any("failed validation" in w for w in result["diagnostics"]["warnings"])
+
+
+def test_layout_schema_validates_views_shape():
+    """LAYOUT_SCHEMA rejects malformed views entries."""
+    import voluptuous as vol
+
+    with pytest.raises(vol.Invalid):
+        LAYOUT_SCHEMA(
+            {
+                "version": 1,
+                "theme": "minimal",
+                "tiles": [{"entity": "light.sofa", "type": "light"}],
+                "views": [{"path": "home"}],
+            }
+        )
