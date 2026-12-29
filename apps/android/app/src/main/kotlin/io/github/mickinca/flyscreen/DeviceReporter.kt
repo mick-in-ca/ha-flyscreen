@@ -118,7 +118,7 @@ class DeviceReporter(
 
         when (event.sensor.type) {
             Sensor.TYPE_PROXIMITY -> {
-                val count = synchronized(this) {
+                synchronized(this) {
                     proximityEvents += 1
                     readings["proximity_events"] = PairingProtocol.DeviceReading(
                         "Proximity events",
@@ -127,9 +127,8 @@ class DeviceReporter(
                     if (value.isFinite()) {
                         readings["proximity"] = PairingProtocol.DeviceReading("Proximity", value, "cm")
                     }
-                    proximityEvents
                 }
-                if (count > 0) scheduleNotify(PROXIMITY_MIN_INTERVAL_MS)
+                scheduleNotify(PROXIMITY_MIN_INTERVAL_MS)
             }
             Sensor.TYPE_LIGHT -> {
                 synchronized(this) {
