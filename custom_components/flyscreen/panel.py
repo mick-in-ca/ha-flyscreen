@@ -166,7 +166,17 @@ class Panel:
         self.timing_meta: dict[str, dict[str, Any]] = {}
         self.slow_frames: int = 0
         self.memory_mb: float | None = None
-        self.viewport: dict[str, int] = {"width": DEFAULT_VIEWPORT_WIDTH, "height": DEFAULT_VIEWPORT_HEIGHT}
+        saved_vp = entry.options.get("viewport")
+        if (
+            isinstance(saved_vp, dict)
+            and type(saved_vp.get("width")) is int
+            and type(saved_vp.get("height")) is int
+            and 100 <= saved_vp["width"] <= 10_000
+            and 100 <= saved_vp["height"] <= 10_000
+        ):
+            self.viewport: dict[str, int] = {"width": saved_vp["width"], "height": saved_vp["height"]}
+        else:
+            self.viewport = {"width": DEFAULT_VIEWPORT_WIDTH, "height": DEFAULT_VIEWPORT_HEIGHT}
         self._connections: set[Connection] = set()
         self._listeners: set[CALLBACK_TYPE] = set()
         self._unsub_states: CALLBACK_TYPE | None = None
@@ -454,7 +464,12 @@ class Panel:
         if memory_mb is not None:
             self.memory_mb = round(memory_mb, 1)
         if viewport is not None:
-            self.viewport = {"width": viewport["width"], "height": viewport["height"]}
+            new_vp = {"width": viewport["width"], "height": viewport["height"]}
+            if new_vp != self.viewport:
+                self.viewport = new_vp
+                self.hass.config_entries.async_update_entry(
+                    self.entry, options={**self.entry.options, "viewport": new_vp}
+                )
         self._async_notify()
 
     @callback

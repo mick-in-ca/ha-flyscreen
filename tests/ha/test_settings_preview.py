@@ -144,6 +144,7 @@ async def test_viewport_metric_stored(hass, entry, hass_client_no_auth):
     hass.states.async_set("light.sofa", "on")
     await socket.receive_json()
     assert entry.runtime_data.viewport == {"width": 1024, "height": 600}
+    assert entry.options["viewport"] == {"width": 1024, "height": 600}
 
 
 async def test_preview_ws_commands(hass, entry, hass_ws_client):

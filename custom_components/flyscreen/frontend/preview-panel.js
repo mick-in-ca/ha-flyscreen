@@ -187,6 +187,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           color: var(--primary-text-color, #f1efe8);
           font-family: var(--paper-font-body1_-_font-family, sans-serif);
         }
+        [hidden] { display: none !important; }
         .bar {
           display: flex;
           flex-wrap: wrap;
