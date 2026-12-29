@@ -35,10 +35,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
 from homeassistant.util import dt as dt_util
 
+from .compiler import async_load_lovelace_dashboard, compile_lovelace_dashboard, format_compiled_yaml
 from .const import (
     COLOR_MODES,
     CONF_BRIGHTNESS,
     CONF_COLOR_MODE,
+    CONF_DASHBOARD,
     CONF_EFFECTS,
     CONF_IDLE_TIMEOUT,
     CONF_RETURN_AFTER,
@@ -46,12 +48,14 @@ from .const import (
     CONF_SHORTCUT_PACKAGE,
     CONF_THEME,
     CONF_WAKE_SENSOR,
+    DASHBOARD_DEFAULT,
     DEFAULT_BRIGHTNESS,
     DEFAULT_COLOR_MODE,
     DEFAULT_EFFECTS,
     DEFAULT_IDLE_TIMEOUT,
     DEFAULT_RETURN_AFTER,
     DEFAULT_SEASON,
+    DEFAULT_THEME,
     DEFAULT_VIEWPORT_HEIGHT,
     DEFAULT_VIEWPORT_WIDTH,
     EFFECT_MODES,
@@ -59,7 +63,7 @@ from .const import (
     THEMES,
     TIMING_KINDS,
 )
-from .layout import async_load_layout, async_save_layout, default_layout, resolve_tile_names
+from .layout import async_load_layout, async_load_theme, async_save_layout, default_layout, resolve_tile_names
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,6 +73,45 @@ MAX_QUEUED = 100
 DEFAULT_MIN_TEMP = 5.0
 DEFAULT_MAX_TEMP = 40.0
 COVER_ACTIONS = ("open_cover", "close_cover", "stop_cover")
+EVENT_LOVELACE_UPDATED = "lovelace_updated"
+
+
+def dashboard_url_path(dashboard_id: str) -> str | None:
+    """Convert a stored dashboard ID into Lovelace's url_path key."""
+    return None if dashboard_id == DASHBOARD_DEFAULT else dashboard_id
+
+
+def _empty_diagnostics() -> dict[str, Any]:
+    return {
+        "skipped_cards": [],
+        "skipped_entities": [],
+        "warnings": [],
+        "imported_count": 0,
+        "truncated_count": 0,
+    }
+
+
+def _copy_diagnostics(diagnostics: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "skipped_cards": list(diagnostics.get("skipped_cards", ())),
+        "skipped_entities": list(diagnostics.get("skipped_entities", ())),
+        "warnings": list(diagnostics.get("warnings", ())),
+        "imported_count": int(diagnostics.get("imported_count", 0)),
+        "truncated_count": int(diagnostics.get("truncated_count", 0)),
+    }
+
+
+def compiled_layout_or_empty(compiled: dict[str, Any], theme_id: str) -> dict[str, Any]:
+    """Return the validated compiled layout or an empty bound layout when all cards are hidden."""
+    raw_layout = compiled.get("layout")
+    if isinstance(raw_layout, dict):
+        return raw_layout
+    return {
+        "version": 1,
+        "theme": theme_id if theme_id in THEMES else DEFAULT_THEME,
+        "tiles": [],
+        "views": compiled.get("views", []),
+    }
 
 
 def _safe_int(value: Any, default: int) -> int:
@@ -190,10 +233,27 @@ class Panel:
         layout: dict[str, Any] | None = None,
         theme: dict[str, Any] | None = None,
         page_version: str = "0.3.0",
+        *,
+        dashboard: str | None = None,
+        compiled: dict[str, Any] | None = None,
+        raw_dashboard_config: dict[str, Any] | None = None,
     ) -> None:
         """Prepare the panel described by a config entry and layout."""
         self.hass = hass
         self.entry = entry
+        if dashboard is not None:
+            self.dashboard = dashboard
+        else:
+            raw_dashboard = entry.options.get(CONF_DASHBOARD, "")
+            self.dashboard = raw_dashboard if isinstance(raw_dashboard, str) else ""
+        self._compiled_views: list[dict[str, Any]] = list(compiled.get("views", ())) if compiled is not None else []
+        self._diagnostics: dict[str, Any] = (
+            _copy_diagnostics(compiled.get("diagnostics", {})) if compiled is not None else _empty_diagnostics()
+        )
+        self._condition_entities: list[str] = (
+            list(compiled.get("condition_entities", ())) if compiled is not None else []
+        )
+        self._raw_dashboard_config: dict[str, Any] | None = raw_dashboard_config
         self.layout = layout if layout is not None else default_layout(entry)
         self.theme = theme if theme is not None else {"id": self.layout["theme"], "name": "Minimal dark", "version": 1}
         self.page_version = page_version
@@ -219,10 +279,13 @@ class Panel:
         self._connections: set[Connection] = set()
         self._listeners: set[CALLBACK_TYPE] = set()
         self._unsub_states: CALLBACK_TYPE | None = None
+        self._unsub_condition_states: CALLBACK_TYPE | None = None
+        self._unsub_lovelace: CALLBACK_TYPE | None = None
         self._unsub_wake: CALLBACK_TYPE | None = None
         self._unsub_sun: CALLBACK_TYPE | None = None
         self._unsub_season: CALLBACK_TYPE | None = None
         self._last_season: str | None = None
+        self._dashboard_generation: int = 0
 
     @property
     def connected(self) -> bool:
@@ -262,7 +325,25 @@ class Panel:
     def _subscribe_states(self) -> None:
         if self._unsub_states:
             self._unsub_states()
-        self._unsub_states = async_track_state_change_event(self.hass, self.entities, self._async_state_changed)
+            self._unsub_states = None
+        if self.entities:
+            self._unsub_states = async_track_state_change_event(self.hass, self.entities, self._async_state_changed)
+
+    def _subscribe_condition_states(self) -> None:
+        if self._unsub_condition_states:
+            self._unsub_condition_states()
+            self._unsub_condition_states = None
+        if self._condition_entities:
+            self._unsub_condition_states = async_track_state_change_event(
+                self.hass, self._condition_entities, self._async_condition_state_changed
+            )
+
+    def _subscribe_lovelace(self) -> None:
+        if self._unsub_lovelace:
+            self._unsub_lovelace()
+            self._unsub_lovelace = None
+        if self.dashboard:
+            self._unsub_lovelace = self.hass.bus.async_listen(EVENT_LOVELACE_UPDATED, self._async_lovelace_updated)
 
     def _subscribe_wake(self) -> None:
         if self._unsub_wake:
@@ -305,16 +386,25 @@ class Panel:
 
     @callback
     def async_start(self) -> CALLBACK_TYPE:
-        """Follow the panel's entities, wake sensor, sun.sun and date rollovers. Returns a stop function."""
+        """Follow the panel's entities, dashboard updates, wake sensor, sun.sun and date rollovers."""
         self._subscribe_states()
+        self._subscribe_condition_states()
+        self._subscribe_lovelace()
         self._subscribe_wake()
         self._subscribe_sun()
         self._subscribe_season()
 
         def stop() -> None:
+            self._dashboard_generation += 1
             if self._unsub_states:
                 self._unsub_states()
                 self._unsub_states = None
+            if self._unsub_condition_states:
+                self._unsub_condition_states()
+                self._unsub_condition_states = None
+            if self._unsub_lovelace:
+                self._unsub_lovelace()
+                self._unsub_lovelace = None
             if self._unsub_wake:
                 self._unsub_wake()
                 self._unsub_wake = None
@@ -346,13 +436,44 @@ class Panel:
     @callback
     def _async_state_changed(self, event: Event[EventStateChangedData]) -> None:
         entity_id = event.data["entity_id"]
+        if entity_id not in self._tiles_by_entity:
+            return
         self._broadcast(
             {
                 "type": "state",
                 "entity": entity_id,
-                "state": describe(event.data["new_state"], self._tiles_by_entity.get(entity_id)),
+                "state": describe(event.data["new_state"], self._tiles_by_entity[entity_id]),
             }
         )
+
+    @callback
+    def _async_condition_state_changed(self, _event: Event[EventStateChangedData]) -> None:
+        if not self.dashboard or self._raw_dashboard_config is None:
+            return
+        theme_id = self.settings[CONF_THEME]
+        compiled = compile_lovelace_dashboard(
+            self._raw_dashboard_config, state_getter=self.hass.states.get, theme=theme_id
+        )
+        new_layout = compiled_layout_or_empty(compiled, theme_id)
+        new_views = list(compiled.get("views", ()))
+        new_condition_entities = list(compiled.get("condition_entities", ()))
+        self._diagnostics = _copy_diagnostics(compiled.get("diagnostics", {}))
+        condition_entities_changed = new_condition_entities != self._condition_entities
+        if condition_entities_changed:
+            self._condition_entities = new_condition_entities
+            self._subscribe_condition_states()
+        if new_layout["tiles"] == self.layout.get("tiles") and new_views == self._compiled_views:
+            return
+        self._compiled_views = new_views
+        self._async_apply_layout(new_layout, self.theme)
+
+    async def _async_lovelace_updated(self, event: Event[dict[str, Any]]) -> None:
+        if not self.dashboard:
+            return
+        bound_url_path = dashboard_url_path(self.dashboard)
+        if "url_path" not in event.data or event.data["url_path"] != bound_url_path:
+            return
+        await self._async_reload_bound_dashboard(self.dashboard, expected_gen=self._dashboard_generation)
 
     @callback
     def _async_wake_changed(self, event: Event[EventStateChangedData]) -> None:
@@ -370,9 +491,12 @@ class Panel:
         """Build the full state/layout/settings payload sent on connect or reload."""
         effective_settings = self.settings
         theme_payload = {**self.theme, "id": effective_settings[CONF_THEME]}
+        layout_payload = resolve_tile_names(self.hass, self.layout)
+        if self._compiled_views and "views" not in layout_payload:
+            layout_payload["views"] = self._compiled_views
         return {
             "type": "welcome",
-            "layout": resolve_tile_names(self.hass, self.layout),
+            "layout": layout_payload,
             "theme": theme_payload,
             "settings": effective_settings,
             "page_version": self.page_version,
@@ -441,11 +565,115 @@ class Panel:
         self._async_apply_layout(layout, theme)
         return layout
 
-    async def async_reload_layout(self) -> bool:
-        """Re-read the panel's layout file from disk and push it live to connected panels.
+    @callback
+    def _async_apply_compiled(
+        self,
+        raw_config: dict[str, Any],
+        compiled: dict[str, Any],
+        theme: dict[str, Any],
+    ) -> None:
+        theme_id = theme["id"]
+        self._raw_dashboard_config = raw_config
+        self._compiled_views = list(compiled.get("views", ()))
+        self._diagnostics = _copy_diagnostics(compiled.get("diagnostics", {}))
+        self._condition_entities = list(compiled.get("condition_entities", ()))
+        layout = compiled_layout_or_empty(compiled, theme_id)
+        self._subscribe_condition_states()
+        self._async_apply_layout(layout, theme)
 
-        Keeps the current layout and returns False if the file is missing or invalid.
+    async def _async_reload_bound_dashboard(self, dashboard_id: str, *, expected_gen: int) -> bool:
+        url_path = dashboard_url_path(dashboard_id)
+        try:
+            raw_config = await async_load_lovelace_dashboard(self.hass, url_path, force=True)
+        except ValueError as err:
+            _LOGGER.warning(
+                "Keeping existing layout for %s after dashboard %r reload failed: %s",
+                self.entry.title,
+                dashboard_id,
+                err,
+            )
+            return False
+        if self._dashboard_generation != expected_gen or self.dashboard != dashboard_id:
+            return False
+        theme_id = self.settings[CONF_THEME]
+        compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=theme_id)
+        theme = await async_load_theme(self.hass, theme_id)
+        if self._dashboard_generation != expected_gen or self.dashboard != dashboard_id:
+            return False
+        self._async_apply_compiled(raw_config, compiled, theme)
+        return True
+
+    async def async_bind_dashboard(self, dashboard_id: str) -> bool:
+        """Bind this panel live to a Lovelace dashboard, or pass '' to unbind to disk/area fallback."""
+        if not isinstance(dashboard_id, str):
+            raise ValueError("invalid_dashboard")
+
+        if dashboard_id == "":
+            layout, theme = await async_load_layout(self.hass, self.entry)
+            self.hass.config_entries.async_update_entry(self.entry, options={**self.entry.options, CONF_DASHBOARD: ""})
+            self._dashboard_generation += 1
+            self.dashboard = ""
+            self._raw_dashboard_config = None
+            self._compiled_views = []
+            self._condition_entities = []
+            self._diagnostics = _empty_diagnostics()
+            self._subscribe_lovelace()
+            self._subscribe_condition_states()
+            self._async_apply_layout(layout, theme)
+            return True
+
+        url_path = dashboard_url_path(dashboard_id)
+        raw_config = await async_load_lovelace_dashboard(self.hass, url_path, force=True)
+        theme_id = self.settings[CONF_THEME]
+        compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=theme_id)
+        theme = await async_load_theme(self.hass, theme_id)
+
+        self.hass.config_entries.async_update_entry(
+            self.entry, options={**self.entry.options, CONF_DASHBOARD: dashboard_id}
+        )
+        self._dashboard_generation += 1
+        self.dashboard = dashboard_id
+        self._subscribe_lovelace()
+        self._async_apply_compiled(raw_config, compiled, theme)
+        return True
+
+    def _dashboard_label(self) -> str:
+        if not self.dashboard:
+            return "unbound (disk/area layout)"
+        if self.dashboard == DASHBOARD_DEFAULT:
+            return "Overview (__default__)"
+        return self.dashboard
+
+    def inspect_data(self) -> dict[str, Any]:
+        """Return compiled layout YAML, allowlist, condition entities and diagnostics."""
+        compiled = {
+            "layout": {
+                "version": self.layout.get("version", 1),
+                "theme": self.settings[CONF_THEME],
+                "tiles": self.layout.get("tiles", []),
+                "views": self._compiled_views,
+            },
+            "views": self._compiled_views,
+            "tiles": self.layout.get("tiles", []),
+            "allowed_entities": list(self.entities),
+            "condition_entities": list(self._condition_entities),
+            "diagnostics": _copy_diagnostics(self._diagnostics),
+        }
+        return {
+            "dashboard": self.dashboard,
+            "yaml": format_compiled_yaml(compiled, dashboard_label=self._dashboard_label()),
+            "allowed_entities": list(self.entities),
+            "condition_entities": list(self._condition_entities),
+            "diagnostics": _copy_diagnostics(self._diagnostics),
+        }
+
+    async def async_reload_layout(self) -> bool:
+        """Reload the bound Lovelace dashboard (force=True) or disk layout and push live.
+
+        Keeps the current layout and returns False if the source is missing or invalid.
         """
+        if self.dashboard:
+            return await self._async_reload_bound_dashboard(self.dashboard, expected_gen=self._dashboard_generation)
         loaded = await async_load_layout(self.hass, self.entry, fallback=False)
         if loaded is None:
             _LOGGER.warning("Keeping existing layout for %s after reload failed", self.entry.title)

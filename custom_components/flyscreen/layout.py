@@ -232,6 +232,12 @@ def _load_theme_sync(theme_id: str) -> dict[str, Any]:
     return THEME_SCHEMA(raw)
 
 
+async def async_load_theme(hass: HomeAssistant, theme_id: str) -> dict[str, Any]:
+    """Load theme metadata for a theme ID, defaulting when unknown."""
+    resolved = theme_id if theme_id in THEMES else DEFAULT_THEME
+    return await hass.async_add_executor_job(_load_theme_sync, resolved)
+
+
 async def async_load_layout(
     hass: HomeAssistant, entry: ConfigEntry, *, fallback: bool = True
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:

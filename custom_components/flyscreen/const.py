@@ -10,6 +10,8 @@ PANEL_PORT: Final = 8126
 
 CONF_KEY_HASH: Final = "key_hash"
 CONF_LIGHT: Final = "light"
+CONF_DASHBOARD: Final = "dashboard"
+DASHBOARD_DEFAULT: Final = "__default__"
 
 CONF_THEME: Final = "theme"
 CONF_COLOR_MODE: Final = "color_mode"
