@@ -7,16 +7,22 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_LIGHT, DEFAULT_THEME, MAX_TILES, THEMES, TILE_TYPES
+from .const import CONF_LIGHT, DEFAULT_THEME, DOMAIN, MAX_TILES, THEMES, TILE_TYPES
 
 _LOGGER = logging.getLogger(__name__)
 
 LAYOUT_DIR = "flyscreen"
 DEFAULT_LAYOUT_FILE = "layout.json"
 THEMES_DIR = Path(__file__).parent / "frontend" / "themes"
+_DOMAIN_ORDER = {domain: idx for idx, domain in enumerate(("climate", "light", "cover", "switch", "scene", "sensor"))}
+_SENSOR_CLASSES = {"temperature", "humidity", "power", "energy", "battery", "illuminance", "carbon_dioxide", "pressure"}
 
 
 def _strict_int(value: Any) -> int:
@@ -74,13 +80,74 @@ THEME_SCHEMA = vol.Schema(
 
 
 def default_layout(entry: ConfigEntry) -> dict[str, Any]:
-    """Return the step 1 single-light layout when no layout file exists."""
-    light = entry.data[CONF_LIGHT]
+    """Return the step 1 single-light layout when a light is configured."""
+    light = entry.data.get(CONF_LIGHT)
+    if not light:
+        return {"version": 1, "theme": DEFAULT_THEME, "tiles": []}
     return {
         "version": 1,
         "theme": DEFAULT_THEME,
         "tiles": [{"entity": light, "type": "light"}],
     }
+
+
+def _sensor_is_useful(state: Any) -> bool:
+    """Keep sensors with measurements/device classes so auto-layout skips noise."""
+    if state is None:
+        return False
+    attrs = state.attributes
+    if attrs.get(ATTR_UNIT_OF_MEASUREMENT):
+        return True
+    device_class = attrs.get(ATTR_DEVICE_CLASS)
+    return isinstance(device_class, str) and device_class in _SENSOR_CLASSES
+
+
+def build_area_layout(
+    hass: HomeAssistant, *, theme: str = DEFAULT_THEME, max_tiles: int = MAX_TILES
+) -> dict[str, Any] | None:
+    """Build a valid first layout ordered by Home Assistant area and domain."""
+    area_reg = ar.async_get(hass)
+    device_reg = dr.async_get(hass)
+    entity_reg = er.async_get(hass)
+
+    candidates: list[tuple[int, str, int, str, dict[str, Any]]] = []
+    for entity_entry in entity_reg.entities.values():
+        if (
+            entity_entry.disabled_by is not None
+            or entity_entry.hidden_by is not None
+            or entity_entry.entity_category is not None
+            or entity_entry.platform == DOMAIN
+        ):
+            continue
+        domain = entity_entry.domain
+        if domain not in _DOMAIN_ORDER:
+            continue
+        state = hass.states.get(entity_entry.entity_id)
+        if state is None or state.state == STATE_UNAVAILABLE:
+            continue
+        if domain == "sensor" and not _sensor_is_useful(state):
+            continue
+
+        area_id = entity_entry.area_id
+        if area_id is None and entity_entry.device_id is not None:
+            device = device_reg.async_get(entity_entry.device_id)
+            if device is not None:
+                area_id = device.area_id
+        area = area_reg.async_get_area(area_id) if area_id is not None else None
+        area_key = area.name.lower() if area is not None else ""
+        unassigned = 1 if area is None else 0
+
+        tile: dict[str, Any] = {"entity": entity_entry.entity_id, "type": domain}
+        if domain == "climate":
+            tile["span"] = 2
+        display_name = state.name or entity_entry.entity_id
+        candidates.append((unassigned, area_key, _DOMAIN_ORDER[domain], display_name.lower(), tile))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[:4])
+    tiles = [item[4] for item in candidates[:max_tiles]]
+    return LAYOUT_SCHEMA({"version": 1, "theme": theme if theme in THEMES else DEFAULT_THEME, "tiles": tiles})
 
 
 def _candidate_paths(hass: HomeAssistant, entry: ConfigEntry) -> list[Path]:
@@ -114,12 +181,15 @@ def _load_theme_sync(theme_id: str) -> dict[str, Any]:
 async def async_load_layout(
     hass: HomeAssistant, entry: ConfigEntry, *, fallback: bool = True
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """Load the panel's layout and theme metadata, optionally falling back to the single configured light."""
+    """Load the panel's layout and theme metadata, falling back to single light or HA areas."""
     layout = await hass.async_add_executor_job(_load_layout_sync, _candidate_paths(hass, entry))
     if layout is None:
         if not fallback:
             return None
-        layout = default_layout(entry)
+        if entry.data.get(CONF_LIGHT):
+            layout = default_layout(entry)
+        else:
+            layout = build_area_layout(hass) or default_layout(entry)
     theme = await hass.async_add_executor_job(_load_theme_sync, layout["theme"])
     return layout, theme
 

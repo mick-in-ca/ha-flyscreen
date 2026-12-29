@@ -11,7 +11,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.loader import async_get_integration
 from homeassistant.util.hass_dict import HassKey
 
-from .const import CONF_THEME, DOMAIN, THEMES
+from .const import CONF_THEME, DEFAULT_THEME, DOMAIN, THEMES
+from .importer import async_import_dashboard, list_dashboards
+from .layout import build_area_layout
 
 DATA_PREVIEW: HassKey[bool] = HassKey("flyscreen_preview_setup")
 
@@ -96,6 +98,58 @@ def ws_set_theme(
     connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "flyscreen/dashboards"})
+@websocket_api.callback
+def ws_dashboards(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """List Lovelace dashboards available to import."""
+    connection.send_result(msg["id"], {"dashboards": list_dashboards(hass)})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/import_dashboard",
+        vol.Optional("url_path", default=None): vol.Any(str, None),
+        vol.Optional("theme", default=DEFAULT_THEME): vol.In(THEMES),
+    }
+)
+@websocket_api.async_response
+async def ws_import_dashboard(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Import supported tiles from a Lovelace dashboard without overwriting disk."""
+    try:
+        result = await async_import_dashboard(hass, msg["url_path"], theme=msg["theme"])
+    except ValueError as err:
+        connection.send_error(msg["id"], str(err), "Could not import dashboard.")
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/generate_layout",
+        vol.Optional("theme", default=DEFAULT_THEME): vol.In(THEMES),
+    }
+)
+@websocket_api.callback
+def ws_generate_layout(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Generate a candidate first layout from Home Assistant areas."""
+    connection.send_result(msg["id"], {"layout": build_area_layout(hass, theme=msg["theme"])})
+
+
 async def async_setup_preview(hass: HomeAssistant) -> None:
     """Register admin WebSocket commands and, when frontend is loaded, the sidebar panel."""
     if DATA_PREVIEW in hass.data:
@@ -103,6 +157,9 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_panels)
     websocket_api.async_register_command(hass, ws_reload)
     websocket_api.async_register_command(hass, ws_set_theme)
+    websocket_api.async_register_command(hass, ws_dashboards)
+    websocket_api.async_register_command(hass, ws_import_dashboard)
+    websocket_api.async_register_command(hass, ws_generate_layout)
 
     if "frontend" in hass.config.components:
         from homeassistant.components import panel_custom

@@ -7,7 +7,7 @@
         "data": {
           "host": "IP address",
           "code": "Code",
-          "light": "Light to show"
+          "light": "Light to show (optional)"
         }
       },
       "address": {
@@ -15,6 +15,14 @@
         "description": "The panel accepted the code but could not find Home Assistant. Enter the address you use at home, for example http://192.168.1.10:8123.",
         "data": {
           "url": "Address"
+        }
+      },
+      "zeroconf_confirm": {
+        "title": "Pair discovered panel",
+        "description": "Found {name} at {host}. Enter the code shown on the tablet.",
+        "data": {
+          "code": "Code",
+          "light": "Light to show (optional)"
         }
       }
     },
@@ -28,6 +36,7 @@
       "wrong_code": "That code is wrong or has expired. Enter the code now shown on the tablet."
     },
     "abort": {
+      "invalid_discovery_info": "The discovered panel announcement did not include a valid address.",
       "paired_again": "This panel was already added. It has been paired again and is ready to use."
     }
   },
