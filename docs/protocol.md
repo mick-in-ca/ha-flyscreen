@@ -34,6 +34,9 @@ The app opens `<url>/flyscreen/` full screen and gives the page an object named 
 - `key()` returns the panel key
 - `unpaired()` is called when Home Assistant no longer accepts the key; the app forgets the key and shows a new code
 - `device()` returns JSON: `{"info": {"app_version": "1.0", "webview": "44.0", "os_version": "6.0.1"}, "readings": {"proximity": {"name": "Proximity", "value": 5, "unit": "cm"}}}`
+- `settings(json)` (optional) receives per-panel settings JSON from Home Assistant (`brightness`, `idle_timeout`, `shortcut_package`, `return_after`)
+- `wake()` (optional) wakes the dimmed screen when Home Assistant triggers a wake
+- `shortcutPackage()` / `openShortcut()` (optional) expose and launch the configured shortcut app, returning to Flyscreen after `return_after` seconds
 
 The app calls `window.flyscreenDevice()` when a reading changes, and the page then reads `device()` again. The app must only offer this object to pages from the paired address.
 
