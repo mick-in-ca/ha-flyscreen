@@ -14,7 +14,17 @@
   var app = window.FlyscreenApp;
   var list = document.getElementById('tiles');
   var message = document.getElementById('message');
-  var statusDot = document.getElementById('status-dot');
+  var drawer = document.getElementById('drawer');
+  var drawerScrim = document.getElementById('drawer-scrim');
+  var drawerTab = document.getElementById('drawer-tab');
+  var drawerClose = document.getElementById('drawer-close');
+  var drawerStatus = document.getElementById('drawer-status');
+  var drawerStatusText = document.getElementById('drawer-status-text');
+  var drawerReload = document.getElementById('drawer-reload');
+  var drawerMeta = document.getElementById('drawer-meta');
+  var comicBtn = document.getElementById('theme-comic-btn');
+  var minimalBtn = document.getElementById('theme-minimal-btn');
+  var pullIndicator = document.getElementById('pull-indicator');
   var tiles = {};
   var pending = {};
   var socket = null;
@@ -25,6 +35,9 @@
   var disconnectedAt = 0;
   var activeTheme = 'minimal';
   var activeLayoutVersion = 1;
+  var activePageVersion = '';
+  var drawerOpen = false;
+  var themeOverride = null;
   var slowFrames = 0;
   var lastFrameTime = 0;
   var frameWatchUntil = 0;
@@ -41,20 +54,147 @@
   }
 
   /**
+   * Updates the drawer footer with versions and the tablet's real viewport size.
+   */
+  function updateMeta() {
+    if (!drawerMeta) return;
+    var parts = [];
+    if (activePageVersion) parts.push('v' + activePageVersion);
+    parts.push('layout v' + activeLayoutVersion);
+    parts.push(activeTheme);
+    parts.push(window.innerWidth + '\u00d7' + window.innerHeight);
+    drawerMeta.textContent = parts.join(' \u00b7 ');
+  }
+
+  /**
    * @param {string} themeId
    */
   function applyTheme(themeId) {
-    var chosen = queryTheme() || (ALLOWED_THEMES[themeId] ? themeId : 'minimal');
+    var chosen = themeOverride || queryTheme() || (ALLOWED_THEMES[themeId] ? themeId : 'minimal');
     activeTheme = chosen;
     document.body.className = 'theme-' + chosen;
+    if (comicBtn) comicBtn.classList.toggle('is-active', chosen === 'comic');
+    if (minimalBtn) minimalBtn.classList.toggle('is-active', chosen === 'minimal');
+    updateMeta();
   }
 
   /**
    * @param {string} status connecting, connected or error.
    */
   function setStatus(status) {
-    if (!statusDot) return;
-    statusDot.className = 'status-dot is-' + status;
+    if (drawerStatus) drawerStatus.className = 'drawer-status is-' + status;
+    if (drawerStatusText) {
+      if (status === 'connected') drawerStatusText.textContent = 'Connected';
+      else if (status === 'error') drawerStatusText.textContent = 'Error';
+      else drawerStatusText.textContent = 'Reconnecting\u2026';
+    }
+  }
+
+  /**
+   * @param {boolean} open
+   */
+  function setDrawerOpen(open) {
+    drawerOpen = !!open;
+    if (drawer) {
+      drawer.classList.toggle('is-open', drawerOpen);
+      drawer.setAttribute('aria-hidden', String(!drawerOpen));
+    }
+    if (drawerScrim) {
+      drawerScrim.classList.toggle('is-open', drawerOpen);
+      drawerScrim.setAttribute('aria-hidden', String(!drawerOpen));
+    }
+    if (drawerTab) drawerTab.setAttribute('aria-expanded', String(drawerOpen));
+    if (drawerOpen) updateMeta();
+  }
+
+  /**
+   * Wires drawer buttons, right-edge swipe, and pull-down-to-reload touch gestures.
+   */
+  function setupGestures() {
+    if (drawerTab) drawerTab.addEventListener('click', function () { setDrawerOpen(!drawerOpen); });
+    if (drawerClose) drawerClose.addEventListener('click', function () { setDrawerOpen(false); });
+    if (drawerScrim) drawerScrim.addEventListener('click', function () { setDrawerOpen(false); });
+    if (drawerReload) drawerReload.addEventListener('click', function () { location.reload(); });
+    if (comicBtn) {
+      comicBtn.addEventListener('click', function () {
+        themeOverride = 'comic';
+        applyTheme('comic');
+      });
+    }
+    if (minimalBtn) {
+      minimalBtn.addEventListener('click', function () {
+        themeOverride = 'minimal';
+        applyTheme('minimal');
+      });
+    }
+    window.addEventListener('resize', updateMeta);
+
+    var startX = 0;
+    var startY = 0;
+    var tracking = false;
+    var pullReady = false;
+    var edgeSwipe = false;
+
+    function hidePull() {
+      pullReady = false;
+      if (!pullIndicator) return;
+      pullIndicator.classList.remove('is-visible');
+      pullIndicator.style.transform = 'translateY(-60px)';
+    }
+
+    document.addEventListener('touchstart', function (event) {
+      if (event.touches.length !== 1) return;
+      var touch = event.touches[0];
+      startX = touch.clientX;
+      startY = touch.clientY;
+      tracking = true;
+      pullReady = false;
+      edgeSwipe = !drawerOpen && startX >= window.innerWidth - 36;
+    });
+
+    document.addEventListener('touchmove', function (event) {
+      if (!tracking || event.touches.length !== 1) return;
+      var touch = event.touches[0];
+      var dx = touch.clientX - startX;
+      var dy = touch.clientY - startY;
+
+      if (edgeSwipe && dx < -45 && Math.abs(dx) > Math.abs(dy)) {
+        tracking = false;
+        setDrawerOpen(true);
+        return;
+      }
+      if (drawerOpen && dx > 45 && Math.abs(dx) > Math.abs(dy)) {
+        tracking = false;
+        setDrawerOpen(false);
+        return;
+      }
+      if (!drawerOpen && window.scrollY <= 0 && dy > 20 && dy > Math.abs(dx)) {
+        if (pullIndicator) {
+          var offset = Math.min(dy * 0.6 - 50, 24);
+          pullIndicator.classList.add('is-visible');
+          pullIndicator.style.transform = 'translateY(' + Math.round(offset) + 'px)';
+          pullReady = dy >= 90;
+          pullIndicator.textContent = pullReady ? 'Release to reload' : 'Pull to reload';
+        }
+      }
+    });
+
+    document.addEventListener('touchend', function () {
+      if (pullReady) {
+        hidePull();
+        location.reload();
+      } else {
+        hidePull();
+      }
+      tracking = false;
+      edgeSwipe = false;
+    });
+
+    document.addEventListener('touchcancel', function () {
+      hidePull();
+      tracking = false;
+      edgeSwipe = false;
+    });
   }
 
   /**
@@ -489,6 +629,7 @@
     if (data.type === 'welcome') {
       retry = RETRY_MIN_MS;
       activeLayoutVersion = data.layout.version || 1;
+      activePageVersion = data.page_version || '';
       applyTheme(data.theme ? data.theme.id : data.layout.theme);
       setStatus('connected');
       list.innerHTML = '';
@@ -556,6 +697,7 @@
     };
   }
 
+  setupGestures();
   if (app) connect();
   else {
     setStatus('error');

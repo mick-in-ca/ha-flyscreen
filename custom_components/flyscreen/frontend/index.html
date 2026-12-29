@@ -4,12 +4,36 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Flyscreen</title>
-<link rel="stylesheet" href="/flyscreen/static/{{version}}/panel.css">
+<link rel="stylesheet" href="/flyscreen/static/{{version}}/panel.css?v={{asset_hash}}">
 </head>
 <body class="theme-minimal">
-<span id="status-dot" class="status-dot is-connecting" aria-hidden="true"></span>
+<div id="pull-indicator" class="pull-indicator" aria-hidden="true">Pull to reload</div>
 <main id="tiles"></main>
 <p id="message" role="status">Connecting to Home Assistant</p>
-<script src="/flyscreen/static/{{version}}/panel.js"></script>
+<button id="drawer-tab" class="drawer-tab" type="button" aria-label="Open panel menu" aria-expanded="false">&#9776;</button>
+<div id="drawer-scrim" class="drawer-scrim" aria-hidden="true"></div>
+<aside id="drawer" class="drawer" aria-label="Panel menu" aria-hidden="true">
+  <div class="drawer-head">
+    <span class="drawer-title">Flyscreen</span>
+    <button id="drawer-close" class="drawer-close" type="button" aria-label="Close panel menu">&times;</button>
+  </div>
+  <div id="drawer-status" class="drawer-status is-connecting">
+    <span class="drawer-status-dot"></span>
+    <span id="drawer-status-text">Connecting&#8230;</span>
+  </div>
+  <div class="drawer-section">
+    <span class="drawer-label">Actions</span>
+    <button id="drawer-reload" class="drawer-btn" type="button">Reload page</button>
+  </div>
+  <div class="drawer-section">
+    <span class="drawer-label">Theme</span>
+    <div class="drawer-row">
+      <button id="theme-comic-btn" class="drawer-btn drawer-theme-btn" type="button">Comic</button>
+      <button id="theme-minimal-btn" class="drawer-btn drawer-theme-btn" type="button">Minimal</button>
+    </div>
+  </div>
+  <div id="drawer-meta" class="drawer-meta"></div>
+</aside>
+<script src="/flyscreen/static/{{version}}/panel.js?v={{asset_hash}}"></script>
 </body>
 </html>

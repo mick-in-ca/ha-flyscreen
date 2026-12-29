@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -149,10 +150,14 @@ async def async_serve_page(hass: HomeAssistant) -> None:
         version = str((await async_get_integration(hass, DOMAIN)).version)
         frontend = Path(__file__).parent / "frontend"
         page = await hass.async_add_executor_job((frontend / "index.html").read_text)
+        asset_hash = await hass.async_add_executor_job(
+            lambda: sha256((frontend / "panel.css").read_bytes() + (frontend / "panel.js").read_bytes()).hexdigest()[:8]
+        )
         await hass.http.async_register_static_paths(
             [StaticPathConfig(f"/flyscreen/static/{version}", str(frontend), True)]
         )
-        hass.http.register_view(PageView(page.replace("{{version}}", version)))
+        rendered = page.replace("{{version}}", version).replace("{{asset_hash}}", asset_hash)
+        hass.http.register_view(PageView(rendered))
         hass.http.register_view(PanelSocketView())
         hass.data[DATA_PAIRING] = set()
 

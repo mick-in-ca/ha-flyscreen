@@ -69,14 +69,15 @@ test('scripts are ES5, which every Android 6 WebView can run', () => {
   acorn.parse(measureSource, { ecmaVersion: 5 });
 });
 
-test('says hello with the key and draws the light with connected dot', async () => {
+test('says hello with the key and draws the light with drawer status', async () => {
   const { socket, tile } = connected();
   assert.equal(socket.url, 'ws://192.0.2.10:8123/api/flyscreen/ws');
   assert.deepEqual(socket.sent[0], { type: 'hello', protocol: 1, key: 'secret' });
   assert.equal(tile.querySelector('.name').textContent, 'Sofa');
   assert.equal(tile.querySelector('.state').textContent, 'off');
   assert.equal(window.document.body.className, 'theme-minimal');
-  assert.ok(window.document.getElementById('status-dot').classList.contains('is-connected'));
+  assert.ok(window.document.getElementById('drawer-status').classList.contains('is-connected'));
+  assert.equal(window.document.getElementById('drawer-status-text').textContent, 'Connected');
   assert.equal(window.document.getElementById('message').textContent, '');
   assert.deepEqual(socket.last('device').info, { webview: '106' });
   await wait(60);
@@ -84,6 +85,18 @@ test('says hello with the key and draws the light with connected dot', async () 
   assert.equal(load.kind, 'load');
   assert.equal(load.theme, 'minimal');
   assert.equal(load.layout_version, 1);
+});
+
+test('drawer opens from edge tab, switches theme live and closes on scrim', () => {
+  connected();
+  const drawer = window.document.getElementById('drawer');
+  window.document.getElementById('drawer-tab').click();
+  assert.ok(drawer.classList.contains('is-open'));
+  window.document.getElementById('theme-comic-btn').click();
+  assert.equal(window.document.body.className, 'theme-comic');
+  assert.ok(window.document.getElementById('drawer-meta').textContent.includes('comic'));
+  window.document.getElementById('drawer-scrim').click();
+  assert.ok(!drawer.classList.contains('is-open'));
 });
 
 test('renders all six tile types in comic theme and sends typed commands', () => {
@@ -205,7 +218,7 @@ test('reconnects after losing Home Assistant and reports reconnect timing', asyn
   const { socket, tile } = connected();
   socket.close();
   assert.ok(tile.disabled);
-  assert.ok(window.document.getElementById('status-dot').classList.contains('is-connecting'));
+  assert.ok(window.document.getElementById('drawer-status').classList.contains('is-connecting'));
   await wait(1100);
   assert.equal(sockets.length, 2);
   sockets[1].open();
@@ -221,7 +234,7 @@ test('unpairs only when the key was revoked', async () => {
   sockets[0].receive({ type: 'error', error: 'unauthorized' });
   sockets[0].close();
   assert.equal(unpaired, 1);
-  assert.ok(window.document.getElementById('status-dot').classList.contains('is-error'));
+  assert.ok(window.document.getElementById('drawer-status').classList.contains('is-error'));
   await wait(1100);
   assert.equal(sockets.length, 1);
 });
