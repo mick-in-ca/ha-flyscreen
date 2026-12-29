@@ -28,6 +28,25 @@ test-android:
 build-android:
     cd apps/android && ./gradlew --no-daemon lintDebug assembleDebug
 
+# Downloads the latest test-only debug APK from GitHub Actions and serves it over Wi-Fi. Needs `gh`.
+serve-apk run_id="" port="8000":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    id="{{run_id}}"
+    if [ -z "$id" ]; then
+        id="$(gh run list --workflow android.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+    fi
+    if [ -z "$id" ] || [ "$id" = "null" ]; then
+        echo "No successful Android build found. Pass a run ID or run the Android workflow first." >&2
+        exit 1
+    fi
+    dir="$(mktemp -d)"
+    trap 'rm -rf "$dir"' EXIT
+    gh run download "$id" --name flyscreen-debug-apk --dir "$dir"
+    ip="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || echo '<your-ip>')"
+    echo "Open on your tablet: http://${ip}:{{port}}/app-debug.apk (Ctrl-C to stop)"
+    python3 -m http.server "{{port}}" --bind 0.0.0.0 --directory "$dir"
+
 # Checks style and that the page only uses JavaScript old tablets understand.
 lint:
     uv run --locked ruff check .
