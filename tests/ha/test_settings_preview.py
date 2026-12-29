@@ -7,6 +7,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.flyscreen.const import DOMAIN
+from custom_components.flyscreen.panel import Panel
 
 from .conftest import KEY
 
@@ -145,6 +146,43 @@ async def test_viewport_metric_stored(hass, entry, hass_client_no_auth):
     await socket.receive_json()
     assert entry.runtime_data.viewport == {"width": 1024, "height": 600}
     assert entry.options["viewport"] == {"width": 1024, "height": 600}
+
+
+async def test_viewport_restore_and_invalid_fallback(hass, entry):
+    """Saved viewport restores on startup; bad stored values fall back to 1280x800."""
+    hass.config_entries.async_update_entry(entry, options={"viewport": {"width": 1024, "height": 600}})
+    assert Panel(hass, entry).viewport == {"width": 1024, "height": 600}
+
+    hass.config_entries.async_update_entry(entry, options={"viewport": {"width": True, "height": 600}})
+    assert Panel(hass, entry).viewport == {"width": 1280, "height": 800}
+
+
+async def test_reload_layout_keeps_existing_when_file_invalid(hass, entry, tmp_path):
+    """A typo in layout.json keeps the previous working layout instead of resetting it."""
+    hass.config.config_dir = str(tmp_path)
+    folder = tmp_path / "flyscreen"
+    folder.mkdir()
+    layout_path = folder / "layout.json"
+    layout_path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "theme": "comic",
+                "tiles": [
+                    {"entity": "light.sofa", "type": "light", "name": "Sofa"},
+                    {"entity": "switch.fan", "type": "switch", "name": "Fan"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    panel = entry.runtime_data
+    await panel.async_reload_layout()
+    assert len(panel.layout["tiles"]) == 2
+
+    layout_path.write_text("{broken json", encoding="utf-8")
+    await panel.async_reload_layout()
+    assert len(panel.layout["tiles"]) == 2
 
 
 async def test_preview_ws_commands(hass, entry, hass_ws_client):

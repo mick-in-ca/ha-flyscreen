@@ -320,8 +320,15 @@ class Panel:
         self._async_notify()
 
     async def async_reload_layout(self) -> None:
-        """Re-read the panel's layout file from disk and push it live to connected panels."""
-        layout, theme = await async_load_layout(self.hass, self.entry)
+        """Re-read the panel's layout file from disk and push it live to connected panels.
+
+        Keeps the current layout if the file is missing or invalid.
+        """
+        loaded = await async_load_layout(self.hass, self.entry, fallback=False)
+        if loaded is None:
+            _LOGGER.warning("Keeping existing layout for %s after reload failed", self.entry.title)
+            return
+        layout, theme = loaded
         self.layout = layout
         self.theme = theme
         self._tiles_by_entity = {tile["entity"]: tile for tile in self.layout["tiles"]}
