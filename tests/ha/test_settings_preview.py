@@ -273,3 +273,25 @@ async def test_editor_ws_entities_save_and_command(hass, entry, tmp_path, hass_w
     res = await ws.receive_json()
     assert res["success"] is False
     assert res["error"]["code"] == "invalid_command"
+
+
+async def test_save_layout_reports_write_errors(hass, entry, tmp_path, monkeypatch, hass_ws_client):
+    """Disk write failures return save_failed instead of falsely reporting success."""
+    hass.config.config_dir = str(tmp_path)
+
+    def fail_write(_path, _layout):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("custom_components.flyscreen.layout._write_layout_sync", fail_write)
+    ws = await hass_ws_client(hass)
+    await ws.send_json(
+        {
+            "id": 1,
+            "type": "flyscreen/save_layout",
+            "entry_id": entry.entry_id,
+            "layout": {"version": 2, "tiles": [{"entity": "light.sofa", "type": "light"}]},
+        }
+    )
+    res = await ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "save_failed"

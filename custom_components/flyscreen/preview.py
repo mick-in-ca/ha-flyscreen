@@ -13,7 +13,7 @@ from homeassistant.loader import async_get_integration
 from homeassistant.util.hass_dict import HassKey
 
 from .const import CONF_THEME, DEFAULT_THEME, DOMAIN, THEMES
-from .http import ALLOWED_ACTIONS, _int, _number
+from .http import ALLOWED_ACTIONS, strict_int, strict_number
 from .importer import async_import_dashboard, list_dashboards
 from .layout import build_area_layout, list_eligible_entities
 
@@ -189,6 +189,9 @@ async def ws_save_layout(
     except vol.Invalid as err:
         connection.send_error(msg["id"], "invalid_layout", str(err))
         return
+    except OSError as err:
+        connection.send_error(msg["id"], "save_failed", str(err))
+        return
     connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
 
 
@@ -200,8 +203,8 @@ async def ws_save_layout(
         vol.Required("entity"): str,
         vol.Optional("state"): vol.In((STATE_ON, STATE_OFF)),
         vol.Optional("action"): vol.In(ALLOWED_ACTIONS),
-        vol.Optional("brightness_pct"): vol.All(_int, vol.Range(min=1, max=100)),
-        vol.Optional("temperature"): vol.All(_number, vol.Range(min=-50, max=150)),
+        vol.Optional("brightness_pct"): vol.All(strict_int, vol.Range(min=1, max=100)),
+        vol.Optional("temperature"): vol.All(strict_number, vol.Range(min=-50, max=150)),
         vol.Optional("hvac_mode"): vol.All(str, vol.Length(max=100)),
     }
 )

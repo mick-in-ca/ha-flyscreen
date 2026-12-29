@@ -158,10 +158,14 @@ def build_area_layout(
     return LAYOUT_SCHEMA({"version": 1, "theme": theme if theme in THEMES else DEFAULT_THEME, "tiles": tiles})
 
 
+def _write_layout_sync(path: Path, layout: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(layout, indent=2) + "\n", encoding="utf-8")
+
+
 def _save_layout_sync(path: Path, layout: dict[str, Any]) -> None:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(layout, indent=2) + "\n", encoding="utf-8")
+        _write_layout_sync(path, layout)
     except OSError as err:
         _LOGGER.warning("Could not save generated Flyscreen layout %s: %s", path, err)
 
@@ -222,7 +226,7 @@ async def async_save_layout(
     """Validate and persist a panel layout to disk, returning (layout, theme)."""
     layout = LAYOUT_SCHEMA(raw_layout)
     target = _candidate_paths(hass, entry)[0]
-    await hass.async_add_executor_job(_save_layout_sync, target, layout)
+    await hass.async_add_executor_job(_write_layout_sync, target, layout)
     theme = await hass.async_add_executor_job(_load_theme_sync, layout["theme"])
     return layout, theme
 

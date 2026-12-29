@@ -33,14 +33,14 @@ _SERVE_LOCK: HassKey[asyncio.Lock] = HassKey("flyscreen_serve_lock")
 ALLOWED_ACTIONS = ("turn_on", "turn_off", "open_cover", "close_cover", "stop_cover", "set_temperature", "set_hvac_mode")
 
 
-def _int(value: Any) -> int:
+def strict_int(value: Any) -> int:
     """Return an integer unchanged. Raises vol.Invalid for anything else, including true and false."""
     if type(value) is not int:
         raise vol.Invalid("expected an integer")
     return value
 
 
-def _number(value: Any) -> float:
+def strict_number(value: Any) -> float:
     """Return a number unchanged. Raises vol.Invalid for anything else, including true and false."""
     if type(value) not in (int, float):
         raise vol.Invalid("expected a number")
@@ -60,11 +60,11 @@ def _validate_metrics(message: dict[str, Any]) -> dict[str, Any]:
 
 
 _TEXT = vol.All(str, vol.Length(max=100))
-_NUMBER = vol.All(_number, vol.Range(min=-1e9, max=1e9))
+_NUMBER = vol.All(strict_number, vol.Range(min=-1e9, max=1e9))
 _HELLO = vol.Schema(
     {
         vol.Required("type"): "hello",
-        vol.Required("protocol"): _int,
+        vol.Required("protocol"): strict_int,
         vol.Required("key"): vol.All(str, vol.Length(max=200)),
     },
     extra=vol.REMOVE_EXTRA,
@@ -73,12 +73,12 @@ _SET = vol.All(
     vol.Schema(
         {
             vol.Required("type"): "set",
-            vol.Required("id"): _int,
+            vol.Required("id"): strict_int,
             vol.Required("entity"): str,
             vol.Optional("state"): vol.In((STATE_ON, STATE_OFF)),
             vol.Optional("action"): vol.In(ALLOWED_ACTIONS),
-            vol.Optional("brightness_pct"): vol.All(_int, vol.Range(min=1, max=100)),
-            vol.Optional("temperature"): vol.All(_number, vol.Range(min=-50, max=150)),
+            vol.Optional("brightness_pct"): vol.All(strict_int, vol.Range(min=1, max=100)),
+            vol.Optional("temperature"): vol.All(strict_number, vol.Range(min=-50, max=150)),
             vol.Optional("hvac_mode"): _TEXT,
         }
     ),
@@ -88,21 +88,21 @@ _TIMING = vol.Schema(
     {
         vol.Required("type"): "timing",
         vol.Required("kind"): vol.In(TIMING_KINDS),
-        vol.Required("ms"): vol.All(_number, vol.Range(min=0, max=600_000)),
+        vol.Required("ms"): vol.All(strict_number, vol.Range(min=0, max=600_000)),
         vol.Optional("theme"): vol.In(THEMES),
-        vol.Optional("layout_version"): vol.All(_int, vol.Range(min=1, max=10_000)),
+        vol.Optional("layout_version"): vol.All(strict_int, vol.Range(min=1, max=10_000)),
     }
 )
 _METRICS = vol.All(
     vol.Schema(
         {
             vol.Required("type"): "metrics",
-            vol.Optional("slow_frames"): vol.All(_int, vol.Range(min=0, max=100_000)),
-            vol.Optional("memory_mb"): vol.All(_number, vol.Range(min=0, max=16_384)),
+            vol.Optional("slow_frames"): vol.All(strict_int, vol.Range(min=0, max=100_000)),
+            vol.Optional("memory_mb"): vol.All(strict_number, vol.Range(min=0, max=16_384)),
             vol.Optional("viewport"): vol.Schema(
                 {
-                    vol.Required("width"): vol.All(_int, vol.Range(min=100, max=10_000)),
-                    vol.Required("height"): vol.All(_int, vol.Range(min=100, max=10_000)),
+                    vol.Required("width"): vol.All(strict_int, vol.Range(min=100, max=10_000)),
+                    vol.Required("height"): vol.All(strict_int, vol.Range(min=100, max=10_000)),
                 }
             ),
         }
