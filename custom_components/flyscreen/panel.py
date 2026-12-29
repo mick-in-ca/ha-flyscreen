@@ -454,9 +454,18 @@ class Panel:
         if not self.dashboard or self._raw_dashboard_config is None:
             return
         theme_id = self.settings[CONF_THEME]
-        compiled = compile_lovelace_dashboard(
-            self._raw_dashboard_config, state_getter=self.hass.states.get, theme=theme_id
-        )
+        try:
+            compiled = compile_lovelace_dashboard(
+                self._raw_dashboard_config, state_getter=self.hass.states.get, theme=theme_id
+            )
+        except Exception as err:
+            _LOGGER.warning(
+                "Keeping existing layout for %s after visibility re-evaluation of %r failed: %s",
+                self.entry.title,
+                self.dashboard,
+                err,
+            )
+            return
         new_layout = compiled_layout_or_empty(compiled, theme_id)
         new_views = list(compiled.get("views", ()))
         new_condition_entities = list(compiled.get("condition_entities", ()))
@@ -599,8 +608,17 @@ class Panel:
         if self._dashboard_generation != expected_gen or self.dashboard != dashboard_id:
             return False
         theme_id = self.settings[CONF_THEME]
-        compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=theme_id)
-        theme = await async_load_theme(self.hass, theme_id)
+        try:
+            compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=theme_id)
+            theme = await async_load_theme(self.hass, theme_id)
+        except Exception as err:
+            _LOGGER.warning(
+                "Keeping existing layout for %s after dashboard %r compile failed: %s",
+                self.entry.title,
+                dashboard_id,
+                err,
+            )
+            return False
         if self._dashboard_generation != expected_gen or self.dashboard != dashboard_id:
             return False
         self._async_apply_compiled(raw_config, compiled, theme)
@@ -634,8 +652,12 @@ class Panel:
         if self._dashboard_generation != expected_gen:
             return False
         theme_id = self.settings[CONF_THEME]
-        compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=theme_id)
-        theme = await async_load_theme(self.hass, theme_id)
+        try:
+            compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=theme_id)
+            theme = await async_load_theme(self.hass, theme_id)
+        except Exception as err:
+            _LOGGER.warning("Could not compile dashboard %r for %s: %s", dashboard_id, self.entry.title, err)
+            raise ValueError("dashboard_compile_failed") from err
         if self._dashboard_generation != expected_gen:
             return False
 

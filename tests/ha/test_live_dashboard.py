@@ -753,3 +753,58 @@ async def test_self_conditioned_tile_emits_state_when_visible_and_hides_cleanly(
             assert event_msg["layout"]["tiles"] == []
     assert "welcome" in seen_types
     assert await panel.async_set("light.beacon", state="on") is False
+
+
+async def test_compile_errors_are_guarded_in_bind_reload_and_condition(hass, entry, monkeypatch):
+    """Compile failures keep the previous layout and raise ValueError on bind."""
+    good = FakeDashboard(
+        "Good",
+        "storage",
+        _sections_config(
+            "Good",
+            [
+                {
+                    "title": "Main",
+                    "cards": [
+                        {
+                            "type": "tile",
+                            "entity": "light.main",
+                            "visibility": [{"condition": "state", "entity": "binary_sensor.flag", "state": "on"}],
+                        }
+                    ],
+                }
+            ],
+        ),
+    )
+    bad = FakeDashboard(
+        "Bad",
+        "storage",
+        _sections_config("Bad", [{"title": "Main", "cards": [{"type": "tile", "entity": "light.bad"}]}]),
+    )
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={"good": good, "bad": bad})
+    hass.states.async_set("light.main", "off")
+    hass.states.async_set("binary_sensor.flag", "on")
+
+    panel = entry.runtime_data
+    assert await panel.async_bind_dashboard("good") is True
+    assert panel.entities == ["light.main"]
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("compiler bug")
+
+    monkeypatch.setattr("custom_components.flyscreen.panel.compile_lovelace_dashboard", boom)
+
+    # Bind converts compile failure to ValueError without clobbering existing state
+    with pytest.raises(ValueError, match="dashboard_compile_failed"):
+        await panel.async_bind_dashboard("bad")
+    assert panel.dashboard == "good"
+    assert panel.entities == ["light.main"]
+
+    # Reload returns False and keeps existing layout
+    assert await panel.async_reload_layout() is False
+    assert panel.entities == ["light.main"]
+
+    # Condition state change logs and keeps existing layout without crashing
+    hass.states.async_set("binary_sensor.flag", "off")
+    await hass.async_block_till_done()
+    assert panel.entities == ["light.main"]
