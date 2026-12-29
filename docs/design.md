@@ -5,7 +5,7 @@
 ## Three parts
 - **HA integration** (Python, installed through HACS): pairing, settings, layout editor, live data. Targets Home Assistant Container and Home Assistant OS: it needs no add-ons, so it should work on any supported install.
 - **Panel page** (plain HTML/CSS/JS, no framework): draws a layout in a theme. Served by the integration, so page updates need no tablet work.
-- **Android app** (Kotlin, minSdk 23): full-screen WebView, screen dimming and wake, sensors, start on boot. Never replaces the launcher.
+- **Android app** (Kotlin, minSdk 23): full-screen WebView, screen sleep/wake, sensors, start on boot. Never replaces the launcher.
 
 ## Repository
 One repository, because the integration and the apps share the pairing and data format in [protocol.md](protocol.md).
@@ -66,7 +66,9 @@ First real tablet run over Wi-Fi against local test Home Assistant (`just dev`) 
    - The sensor readings show whether proximity is useful before wake is designed around it.
 2. **Page and themes:** all first-release tiles (lights, switches, scenes, climate, sensors, covers), a comic theme, one contrasting theme, the remaining measurements and the standalone timing script. The layout is a hand-written file for now.
    - Compare looks and speed with an existing hand-built dashboard shown in the same client. Stop and rethink if it is slow.
-3. **Wall-ready client:** dim and wake (the waking touch never presses a tile), start on boot, app shortcut, recovery from crashes and Wi-Fi drops.
+3. **Wall-ready client:** real screen sleep and wake (no dim overlay or tap-to-wake), start on boot, app shortcut, recovery from crashes and Wi-Fi drops.
+   - `FLAG_KEEP_SCREEN_ON` stays set while the panel is active (or permanently when idle timeout is `0`). When the idle timeout expires, Flyscreen clears `FLAG_KEEP_SCREEN_ON` so Android turns the screen off cleanly using its own timeout instead of showing a fake dim overlay. Because it relies on the system timeout, actual screen-off occurs after `idle_timeout` plus the tablet's configured display sleep timeout (so keep the system timeout short, not "never").
+   - Once paired, the panel activity shows over the lock screen (`setShowWhenLocked` on API 27+, `FLAG_SHOW_WHEN_LOCKED` and `FLAG_DISMISS_KEYGUARD` on API 23–26) so waking from the power button or HA skips the swipe-to-unlock screen. These flags are cleared when returning to the pairing screen; on a device with a secure lock, the panel appears above the lock while access to the rest of the tablet stays locked.
    - Per-panel settings appear as ordinary controls on the tablet's device page in HA, so they can be changed from a phone before the editor exists.
    - Done when it has run on a real wall for a week with no manual restarts and has woken reliably.
 4. **Setup in HA:** automatic discovery, automatic first layout, sidebar editor, preview of unsaved edits (step 3a preview shows saved state only), HA dashboard view.
