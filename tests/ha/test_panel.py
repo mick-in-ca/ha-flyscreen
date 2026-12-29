@@ -95,9 +95,16 @@ async def test_refused_hello(hass, entry, open_socket, hello, error):
     assert (await socket.receive()).data in (1000, None)
 
 
-async def test_first_message_must_be_hello(hass, entry, open_socket):
-    """Nothing works before the key has been checked."""
-    socket = await open_socket({"type": "set", "id": 1, "entity": LIGHT, "state": "on"})
+@pytest.mark.parametrize(
+    "hello",
+    [
+        {"type": "set", "id": 1, "entity": LIGHT, "state": "on"},
+        {**HELLO, "protocol": True},
+    ],
+)
+async def test_first_message_must_be_hello(hass, entry, open_socket, hello):
+    """Nothing works before a valid hello has been checked."""
+    socket = await open_socket(hello)
     assert (await socket.receive()).data == 1000
 
 
@@ -133,6 +140,7 @@ async def test_bad_messages_are_ignored(hass, entry, open_socket):
         '{"type":"device","info":{},"readings":{"a":{"name":"x","value":NaN}}}',
         '{"type":"device","info":{},"readings":{"a":{"name":"x","value":true}}}',
         '{"type":"device","info":{},"readings":{"Bad Key":{"name":"x","value":1}}}',
+        f'{{"type":"set","id":true,"entity":"{LIGHT}","state":"on"}}',
     ):
         await socket.send_str(bad)
     hass.states.async_set(LIGHT, "on")

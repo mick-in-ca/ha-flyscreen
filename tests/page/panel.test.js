@@ -118,10 +118,24 @@ test('reconnects after losing Home Assistant, without unpairing', async () => {
   assert.equal(unpaired, 0);
 });
 
-test('unpairs only when the key was revoked', () => {
+test('unpairs only when the key was revoked', async () => {
   sockets[0].open();
   sockets[0].receive({ type: 'error', error: 'unauthorized' });
+  sockets[0].close();
   assert.equal(unpaired, 1);
+  await wait(1100);
+  assert.equal(sockets.length, 1);
+});
+
+test('a tap that fails after disconnecting leaves the tile disabled', () => {
+  const { socket, tile } = connected();
+  tile.click();
+  const id = socket.last('set').id;
+  socket.close();
+  assert.ok(tile.disabled);
+  socket.receive({ type: 'result', id, ok: false });
+  assert.ok(tile.disabled);
+  assert.ok(!tile.classList.contains('is-on'));
 });
 
 test('a tap that could not be sent does not distort the next timing', async () => {

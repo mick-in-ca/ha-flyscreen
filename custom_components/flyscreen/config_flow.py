@@ -87,7 +87,7 @@ class FlyscreenConfigFlow(ConfigFlow, domain=DOMAIN):
         pairing.add(hash_key(key))
         try:
             panel = await async_pair(self.hass, self._entered[CONF_HOST], self._entered[CONF_CODE], key, url)
-        except PairingError:
+        except BaseException:
             pairing.discard(hash_key(key))
             raise
         data = {

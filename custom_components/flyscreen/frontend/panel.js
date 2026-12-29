@@ -16,6 +16,7 @@
   var retry = RETRY_MIN_MS;
   var lastId = 0;
   var loaded = false;
+  var stopped = false;
 
   /**
    * @param {string} text Shown below the tiles; empty hides it.
@@ -70,7 +71,7 @@
     tile.on = on;
     tile.node.classList.toggle('is-on', on);
     tile.node.setAttribute('aria-pressed', String(on));
-    tile.node.disabled = state.state !== 'on' && state.state !== 'off';
+    tile.node.disabled = !socket || socket.readyState !== 1 || (state.state !== 'on' && state.state !== 'off');
     tile.state.textContent = on && state.brightness ? state.brightness + '%' : state.state;
   }
 
@@ -179,6 +180,7 @@
     } else if (data.type === 'result' && !data.ok) {
       giveUp(data.id);
     } else if (data.type === 'error' && data.error === 'unauthorized') {
+      stopped = true;
       app.unpaired();
     } else if (data.type === 'error' && data.error === 'unsupported_protocol') {
       say('This app and Home Assistant do not match. Update the app on this tablet.');
@@ -200,6 +202,7 @@
     };
     current.onclose = function () {
       clearTimeout(silence);
+      if (stopped) return;
       if (!message.textContent) say('Reconnecting to Home Assistant');
       Object.keys(tiles).forEach(function (entity) { tiles[entity].node.disabled = true; });
       setTimeout(connect, retry);

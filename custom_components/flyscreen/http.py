@@ -31,6 +31,13 @@ MAX_MESSAGE_BYTES = 16 * 1024
 _SERVE_LOCK: HassKey[asyncio.Lock] = HassKey("flyscreen_serve_lock")
 
 
+def _int(value: Any) -> int:
+    """Return an integer unchanged. Raises vol.Invalid for anything else, including true and false."""
+    if type(value) is not int:
+        raise vol.Invalid("expected an integer")
+    return value
+
+
 def _number(value: Any) -> float:
     """Return a number unchanged. Raises vol.Invalid for anything else, including true and false."""
     if type(value) not in (int, float):
@@ -43,7 +50,7 @@ _NUMBER = vol.All(_number, vol.Range(min=-1e9, max=1e9))
 _HELLO = vol.Schema(
     {
         vol.Required("type"): "hello",
-        vol.Required("protocol"): int,
+        vol.Required("protocol"): _int,
         vol.Required("key"): vol.All(str, vol.Length(max=200)),
     },
     extra=vol.REMOVE_EXTRA,
@@ -51,7 +58,7 @@ _HELLO = vol.Schema(
 _SET = vol.Schema(
     {
         vol.Required("type"): "set",
-        vol.Required("id"): int,
+        vol.Required("id"): _int,
         vol.Required("entity"): str,
         vol.Required("state"): vol.In((STATE_ON, STATE_OFF)),
     }

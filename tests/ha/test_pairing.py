@@ -100,8 +100,13 @@ async def test_asks_for_the_address_when_the_panel_cannot_find_home_assistant(ha
     assert sent["code"] == "123456"
 
 
-async def test_pairing_again_replaces_the_key(hass, entry, aioclient_mock):
+async def test_pairing_again_replaces_the_key(hass, entry, aioclient_mock, hass_client_no_auth):
     """A reinstalled app keeps its entry, and the old key stops working."""
+    client = await hass_client_no_auth()
+    socket = await client.ws_connect("/api/flyscreen/ws")
+    await socket.send_json({"type": "hello", "protocol": 1, "key": KEY})
+    assert (await socket.receive_json())["type"] == "welcome"
+
     aioclient_mock.post(PAIR_URL, json=PANEL)
     result = await submit(hass)
     await hass.async_block_till_done()
@@ -110,6 +115,11 @@ async def test_pairing_again_replaces_the_key(hass, entry, aioclient_mock):
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
     assert entry.data[CONF_KEY_HASH] != hash_key(KEY)
     assert entry.data[CONF_LIGHT] == "light.sofa"
+    assert (await socket.receive()).data == 1000
+
+    again = await client.ws_connect("/api/flyscreen/ws")
+    await again.send_json({"type": "hello", "protocol": 1, "key": KEY})
+    assert (await again.receive_json())["error"] == "unauthorized"
 
 
 async def test_first_panel_can_reach_the_page_while_pairing(hass, aioclient_mock, hass_client_no_auth):
