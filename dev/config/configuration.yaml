@@ -1,0 +1,28 @@
+# A small Home Assistant with fake lights, for `just dev`.
+frontend:
+config:
+
+input_boolean:
+  sofa:
+  bench:
+
+template:
+  - light:
+      - name: Sofa lamp
+        unique_id: sofa
+        state: "{{ is_state('input_boolean.sofa', 'on') }}"
+        turn_on:
+          - action: input_boolean.turn_on
+            target: { entity_id: input_boolean.sofa }
+        turn_off:
+          - action: input_boolean.turn_off
+            target: { entity_id: input_boolean.sofa }
+      - name: Bench light
+        unique_id: bench
+        state: "{{ is_state('input_boolean.bench', 'on') }}"
+        turn_on:
+          - action: input_boolean.turn_on
+            target: { entity_id: input_boolean.bench }
+        turn_off:
+          - action: input_boolean.turn_off
+            target: { entity_id: input_boolean.bench }

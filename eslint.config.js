@@ -1,0 +1,17 @@
+'use strict';
+
+const js = require('@eslint/js');
+const globals = require('globals');
+
+module.exports = [
+  { ignores: ['.venv/', 'dev/'] },
+  js.configs.recommended,
+  {
+    files: ['custom_components/flyscreen/frontend/*.js'],
+    languageOptions: { ecmaVersion: 5, sourceType: 'script', globals: globals.browser },
+  },
+  {
+    files: ['tests/page/*.js', 'eslint.config.js'],
+    languageOptions: { sourceType: 'commonjs', globals: globals.node },
+  },
+];

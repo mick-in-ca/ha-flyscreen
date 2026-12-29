@@ -1,0 +1,211 @@
+"""The page, and the connection it uses instead of a Home Assistant login."""
+
+import asyncio
+import logging
+from hmac import compare_digest
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import voluptuous as vol
+from aiohttp import WSMsgType, web
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import STATE_OFF, STATE_ON
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
+from homeassistant.loader import async_get_integration
+from homeassistant.util.hass_dict import HassKey
+
+from .const import CONF_KEY_HASH, DATA_PAIRING, DOMAIN, PROTOCOL, TIMING_KINDS
+from .pairing import hash_key
+from .panel import Connection, Panel
+
+if TYPE_CHECKING:
+    from . import FlyscreenConfigEntry
+
+_LOGGER = logging.getLogger(__name__)
+
+HELLO_TIMEOUT = 10
+HEARTBEAT = 30
+MAX_MESSAGE_BYTES = 16 * 1024
+_SERVE_LOCK: HassKey[asyncio.Lock] = HassKey("flyscreen_serve_lock")
+
+
+def _int(value: Any) -> int:
+    """Return an integer unchanged. Raises vol.Invalid for anything else, including true and false."""
+    if type(value) is not int:
+        raise vol.Invalid("expected an integer")
+    return value
+
+
+def _number(value: Any) -> float:
+    """Return a number unchanged. Raises vol.Invalid for anything else, including true and false."""
+    if type(value) not in (int, float):
+        raise vol.Invalid("expected a number")
+    return value
+
+
+_TEXT = vol.All(str, vol.Length(max=100))
+_NUMBER = vol.All(_number, vol.Range(min=-1e9, max=1e9))
+_HELLO = vol.Schema(
+    {
+        vol.Required("type"): "hello",
+        vol.Required("protocol"): _int,
+        vol.Required("key"): vol.All(str, vol.Length(max=200)),
+    },
+    extra=vol.REMOVE_EXTRA,
+)
+_SET = vol.Schema(
+    {
+        vol.Required("type"): "set",
+        vol.Required("id"): _int,
+        vol.Required("entity"): str,
+        vol.Required("state"): vol.In((STATE_ON, STATE_OFF)),
+    }
+)
+_TIMING = vol.Schema(
+    {
+        vol.Required("type"): "timing",
+        vol.Required("kind"): vol.In(TIMING_KINDS),
+        vol.Required("ms"): vol.All(_number, vol.Range(min=0, max=600_000)),
+    }
+)
+_DEVICE = vol.Schema(
+    {
+        vol.Required("type"): "device",
+        vol.Required("info"): vol.Schema({vol.In(("app_version", "webview", "os_version")): _TEXT}),
+        vol.Required("readings"): {
+            vol.All(str, vol.Match(r"^[a-z0-9_]{1,50}$")): {
+                vol.Required("name"): vol.All(_TEXT, vol.Length(min=1)),
+                vol.Required("value"): _NUMBER,
+                vol.Optional("unit"): vol.All(str, vol.Length(max=10)),
+            }
+        },
+    }
+)
+
+
+class PageView(HomeAssistantView):
+    """The page itself. It holds nothing private, so it needs no login."""
+
+    url = "/flyscreen/"
+    name = "flyscreen:page"
+    requires_auth = False
+
+    def __init__(self, page: str) -> None:
+        """Serve this HTML."""
+        self._page = page
+
+    async def get(self, request: web.Request) -> web.Response:
+        """Return the page, always checked for a newer version."""
+        return web.Response(
+            text=self._page,
+            content_type="text/html",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+
+async def async_serve_page(hass: HomeAssistant) -> None:
+    """Start serving the page and its connection, once.
+
+    Pairing calls this too, because Home Assistant only sets the integration up
+    after the first panel is added, and a panel opens the page before it accepts.
+    """
+    async with hass.data.setdefault(_SERVE_LOCK, asyncio.Lock()):
+        if DATA_PAIRING in hass.data:
+            return
+        version = str((await async_get_integration(hass, DOMAIN)).version)
+        frontend = Path(__file__).parent / "frontend"
+        page = await hass.async_add_executor_job((frontend / "index.html").read_text)
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(f"/flyscreen/static/{version}", str(frontend), True)]
+        )
+        hass.http.register_view(PageView(page.replace("{{version}}", version)))
+        hass.http.register_view(PanelSocketView())
+        hass.data[DATA_PAIRING] = set()
+
+
+def _find_entry(hass: HomeAssistant, key: str) -> FlyscreenConfigEntry | None:
+    """Return the panel this key belongs to, loaded or not."""
+    hashed = hash_key(key)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if compare_digest(entry.data[CONF_KEY_HASH], hashed):
+            return entry
+    return None
+
+
+class PanelSocketView(HomeAssistantView):
+    """Live states and commands for one panel, unlocked by its key."""
+
+    url = "/api/flyscreen/ws"
+    name = "api:flyscreen:ws"
+    requires_auth = False
+
+    async def get(self, request: web.Request) -> web.WebSocketResponse:
+        """Run one connection until either side closes it."""
+        hass = request.app[KEY_HASS]
+        socket = web.WebSocketResponse(heartbeat=HEARTBEAT, max_msg_size=MAX_MESSAGE_BYTES)
+        await socket.prepare(request)
+        try:
+            hello = _HELLO(await socket.receive_json(timeout=HELLO_TIMEOUT))
+        except TimeoutError, vol.Invalid, ValueError, TypeError:
+            await socket.close()
+            return socket
+
+        entry = _find_entry(hass, hello["key"])
+        pairing = hass.data[DATA_PAIRING]
+        error = None
+        if entry is None:
+            # A panel can connect before Home Assistant has saved its pairing.
+            error = "not_ready" if hash_key(hello["key"]) in pairing else "unauthorized"
+        elif hello["protocol"] != PROTOCOL:
+            error = "unsupported_protocol"
+        elif entry.state is not ConfigEntryState.LOADED:
+            error = "not_ready"
+        if error or entry is None:
+            await socket.send_json({"type": "error", "error": error})
+            await socket.close()
+            return socket
+
+        pairing.discard(hash_key(hello["key"]))
+        await _async_serve(hass, entry.runtime_data, socket)
+        return socket
+
+
+async def _async_serve(hass: HomeAssistant, panel: Panel, socket: web.WebSocketResponse) -> None:
+    """Exchange messages with a page whose key has been accepted."""
+    connection = Connection(socket)
+    panel.async_connect(connection)
+    writer = hass.async_create_background_task(connection.async_write(), "flyscreen panel writer")
+    try:
+        async for message in socket:
+            if message.type is not WSMsgType.TEXT:
+                break
+            try:
+                _handle(hass, panel, connection, message.json())
+            except (vol.Invalid, ValueError) as err:
+                _LOGGER.debug("Ignored a message from %s: %s", panel.entry.title, err)
+    finally:
+        panel.async_disconnect(connection)
+        writer.cancel()
+
+
+def _handle(hass: HomeAssistant, panel: Panel, connection: Connection, message: Any) -> None:
+    """Act on one message. Raises vol.Invalid when it is not one the page may send."""
+    kind = message.get("type") if isinstance(message, dict) else None
+    if kind == "set":
+        command = _SET(message)
+
+        async def run() -> None:
+            ok = await panel.async_set(command["entity"], command["state"])
+            connection.send({"type": "result", "id": command["id"], "ok": ok})
+
+        hass.async_create_task(run(), "flyscreen command")
+    elif kind == "timing":
+        timing = _TIMING(message)
+        panel.async_add_timing(timing["kind"], timing["ms"])
+    elif kind == "device":
+        device = _DEVICE(message)
+        panel.async_set_device(device["info"], device["readings"])
+    else:
+        raise vol.Invalid("unknown message type")
