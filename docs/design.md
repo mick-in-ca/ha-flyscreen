@@ -71,7 +71,10 @@ First real tablet run over Wi-Fi against local test Home Assistant (`just dev`) 
    - Once paired, the panel activity shows over the lock screen (`setShowWhenLocked` on API 27+, `FLAG_SHOW_WHEN_LOCKED` and `FLAG_DISMISS_KEYGUARD` on API 23–26) so waking from the power button or HA skips the swipe-to-unlock screen. These flags are cleared when returning to the pairing screen; on a device with a secure lock, the panel appears above the lock while access to the rest of the tablet stays locked.
    - Per-panel settings appear as ordinary controls on the tablet's device page in HA, so they can be changed from a phone before the editor exists.
    - Done when it has run on a real wall for a week with no manual restarts and has woken reliably.
-4. **Setup in HA:** automatic discovery, automatic first layout, sidebar editor, preview of unsaved edits (step 3a preview shows saved state only), HA dashboard view.
+4. **Setup in HA:** broken into three small parts so both non-LLM and LLM workflows share the same layout/preview pipeline:
+   - **4a — Discovery, auto layout & dashboard import:** Zeroconf LAN discovery (keeping manual IP entry for Docker bridge networks), automatic first layout from HA areas (spans all areas, saved to disk on first use when no layout file or explicit light is set so tile positions stay stable across restarts), and read-only import from an existing HA Lovelace dashboard (extracting supported domains and reporting skipped cards/entities).
+   - **4b — Sidebar editor, unsaved preview & dashboard view:** full Flyscreen sidebar editor (sections/areas, reorder, spans, theme, Import button, live unsaved preview at the tablet's real viewport) and interactive HA dashboard view.
+   - **4c — Custom themes & LLM workflow:** custom theme JSON tokens under `config/flyscreen/themes/`, **Copy context for LLM** (exports entities, viewport, Android 6 WebView constraints, and schema), and **Paste & Preview** accepting either structured JSON or sanitized **no-JS declarative HTML+CSS templates** (`data-entity`, `data-field`, `data-action` wired automatically by `panel.js`).
 5. **Release:** HACS packaging, signed APK, short install guide. Test a clean install from start to finish.
 
 Test against Home Assistant Container throughout.
