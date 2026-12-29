@@ -202,3 +202,96 @@ async def test_preview_ws_commands(hass, entry, hass_ws_client):
     res = await ws.receive_json()
     assert res["success"] is True
     assert res["result"]["settings"]["theme"] == "comic"
+
+
+async def test_editor_ws_entities_save_and_command(hass, entry, tmp_path, hass_ws_client, hass_client_no_auth):
+    """Editor WS commands list entities, save/push layouts and run allowlisted dashboard commands."""
+    hass.config.config_dir = str(tmp_path)
+    calls = []
+
+    async def handle_call(call):
+        calls.append((call.domain, call.service, dict(call.data)))
+
+    hass.services.async_register("light", "turn_on", handle_call)
+    hass.states.async_set("switch.fan", "off", {"friendly_name": "Desk fan"})
+
+    ws = await hass_ws_client(hass)
+    socket, _ = await _connect(hass_client_no_auth)
+
+    await ws.send_json({"id": 1, "type": "flyscreen/entities"})
+    res = await ws.receive_json()
+    assert res["success"] is True
+    ids = {item["entity_id"] for item in res["result"]["entities"]}
+    assert {"light.sofa", "switch.fan"} <= ids
+
+    new_layout = {
+        "version": 2,
+        "theme": "comic",
+        "tiles": [
+            {"entity": "light.sofa", "type": "light", "name": "Sofa"},
+            {"entity": "switch.fan", "type": "switch", "name": "Fan"},
+        ],
+    }
+    await ws.send_json({"id": 2, "type": "flyscreen/save_layout", "entry_id": entry.entry_id, "layout": new_layout})
+    res = await ws.receive_json()
+    assert res["success"] is True
+    assert res["result"]["layout"]["version"] == 2
+    assert res["result"]["settings"]["theme"] == "comic"
+    assert (tmp_path / "flyscreen" / "panel-0001.json").is_file()
+    pushed = await socket.receive_json()
+    assert pushed["type"] == "welcome"
+    assert len(pushed["layout"]["tiles"]) == 2
+
+    await ws.send_json(
+        {
+            "id": 3,
+            "type": "flyscreen/save_layout",
+            "entry_id": entry.entry_id,
+            "layout": {"version": 3, "tiles": []},
+        }
+    )
+    res = await ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "invalid_layout"
+
+    await ws.send_json(
+        {"id": 4, "type": "flyscreen/command", "entry_id": entry.entry_id, "entity": "light.sofa", "state": "on"}
+    )
+    res = await ws.receive_json()
+    assert res["success"] is True
+    assert res["result"] == {"ok": True}
+    assert calls == [("light", "turn_on", {"entity_id": "light.sofa"})]
+
+    await ws.send_json(
+        {"id": 5, "type": "flyscreen/command", "entry_id": entry.entry_id, "entity": "light.other", "state": "on"}
+    )
+    res = await ws.receive_json()
+    assert res["success"] is True
+    assert res["result"] == {"ok": False}
+
+    await ws.send_json({"id": 6, "type": "flyscreen/command", "entry_id": entry.entry_id, "entity": "light.sofa"})
+    res = await ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "invalid_command"
+
+
+async def test_save_layout_reports_write_errors(hass, entry, tmp_path, monkeypatch, hass_ws_client):
+    """Disk write failures return save_failed instead of falsely reporting success."""
+    hass.config.config_dir = str(tmp_path)
+
+    def fail_write(_path, _layout):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("custom_components.flyscreen.layout._write_layout_sync", fail_write)
+    ws = await hass_ws_client(hass)
+    await ws.send_json(
+        {
+            "id": 1,
+            "type": "flyscreen/save_layout",
+            "entry_id": entry.entry_id,
+            "layout": {"version": 2, "tiles": [{"entity": "light.sofa", "type": "light"}]},
+        }
+    )
+    res = await ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "save_failed"

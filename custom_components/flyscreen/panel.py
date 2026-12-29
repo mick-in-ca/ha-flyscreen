@@ -48,7 +48,7 @@ from .const import (
     THEMES,
     TIMING_KINDS,
 )
-from .layout import async_load_layout, default_layout, resolve_tile_names
+from .layout import async_load_layout, async_save_layout, default_layout, resolve_tile_names
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -319,6 +319,26 @@ class Panel:
         self._broadcast({"type": "settings", "settings": self.settings})
         self._async_notify()
 
+    @callback
+    def _async_apply_layout(self, layout: dict[str, Any], theme: dict[str, Any]) -> None:
+        self.layout = layout
+        self.theme = theme
+        self._tiles_by_entity = {tile["entity"]: tile for tile in self.layout["tiles"]}
+        self.entities = list(self._tiles_by_entity.keys())
+        self._subscribe_states()
+        self._broadcast(self.welcome_payload())
+        self._async_notify()
+
+    async def async_save_layout(self, raw_layout: dict[str, Any]) -> dict[str, Any]:
+        """Validate, persist and push a new layout live to connected panels."""
+        layout, theme = await async_save_layout(self.hass, self.entry, raw_layout)
+        if layout["theme"] != self.entry.options.get(CONF_THEME):
+            self.hass.config_entries.async_update_entry(
+                self.entry, options={**self.entry.options, CONF_THEME: layout["theme"]}
+            )
+        self._async_apply_layout(layout, theme)
+        return layout
+
     async def async_reload_layout(self) -> bool:
         """Re-read the panel's layout file from disk and push it live to connected panels.
 
@@ -329,13 +349,7 @@ class Panel:
             _LOGGER.warning("Keeping existing layout for %s after reload failed", self.entry.title)
             return False
         layout, theme = loaded
-        self.layout = layout
-        self.theme = theme
-        self._tiles_by_entity = {tile["entity"]: tile for tile in self.layout["tiles"]}
-        self.entities = list(self._tiles_by_entity.keys())
-        self._subscribe_states()
-        self._broadcast(self.welcome_payload())
-        self._async_notify()
+        self._async_apply_layout(layout, theme)
         return True
 
     def _build_service_call(
