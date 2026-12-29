@@ -24,8 +24,9 @@ class DeviceReporter(
     private val onReadingsChanged: () -> Unit,
 ) : SensorEventListener {
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    private val proximitySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_PROXIMITY)
-    private val lightSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)
+    private val allSensors: List<Sensor> = sensorManager?.getSensorList(Sensor.TYPE_ALL).orEmpty()
+    private val proximitySensor: Sensor? = findSensor(Sensor.TYPE_PROXIMITY)
+    private val lightSensor: Sensor? = findSensor(Sensor.TYPE_LIGHT)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val readings = LinkedHashMap<String, PairingProtocol.DeviceReading>()
 
@@ -35,6 +36,8 @@ class DeviceReporter(
     private var lastNotifyMs = 0L
     private var lastBatteryLevel: Double? = null
     private var lastLightValue: Double? = null
+    private var proximityEvents = 0
+    private var lightEvents = 0
 
     private val notifyRunnable = Runnable {
         notifyScheduled = false
@@ -53,6 +56,22 @@ class DeviceReporter(
         webviewVersion = detectWebViewVersion(webView)
         if (active) return
         active = true
+        synchronized(this) {
+            readings["sensor_count"] = PairingProtocol.DeviceReading("Sensor count", allSensors.size.toDouble())
+            readings["proximity_sensor"] = PairingProtocol.DeviceReading(
+                "Proximity sensor",
+                if (proximitySensor != null) 1.0 else 0.0,
+            )
+            proximitySensor?.maximumRange?.toDouble()?.takeIf { it.isFinite() }?.let { range ->
+                readings["proximity_max_range"] = PairingProtocol.DeviceReading("Proximity max range", range, "cm")
+            }
+            readings["proximity_events"] = PairingProtocol.DeviceReading("Proximity events", proximityEvents.toDouble())
+            readings["light_sensor"] = PairingProtocol.DeviceReading(
+                "Light sensor",
+                if (lightSensor != null) 1.0 else 0.0,
+            )
+            readings["light_events"] = PairingProtocol.DeviceReading("Light events", lightEvents.toDouble())
+        }
         proximitySensor?.let {
             sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
@@ -96,18 +115,31 @@ class DeviceReporter(
     override fun onSensorChanged(event: SensorEvent?) {
         if (event == null || event.values.isEmpty()) return
         val value = event.values[0].toDouble()
-        if (!value.isFinite()) return
 
         when (event.sensor.type) {
             Sensor.TYPE_PROXIMITY -> {
-                val previous = synchronized(this) { readings["proximity"]?.value }
-                if (previous != null && previous == value) return
-                synchronized(this) {
-                    readings["proximity"] = PairingProtocol.DeviceReading("Proximity", value, "cm")
+                val count = synchronized(this) {
+                    proximityEvents += 1
+                    readings["proximity_events"] = PairingProtocol.DeviceReading(
+                        "Proximity events",
+                        proximityEvents.toDouble(),
+                    )
+                    if (value.isFinite()) {
+                        readings["proximity"] = PairingProtocol.DeviceReading("Proximity", value, "cm")
+                    }
+                    proximityEvents
                 }
-                scheduleNotify(PROXIMITY_MIN_INTERVAL_MS)
+                if (count > 0) scheduleNotify(PROXIMITY_MIN_INTERVAL_MS)
             }
             Sensor.TYPE_LIGHT -> {
+                synchronized(this) {
+                    lightEvents += 1
+                    readings["light_events"] = PairingProtocol.DeviceReading("Light events", lightEvents.toDouble())
+                }
+                if (!value.isFinite()) {
+                    scheduleNotify(OTHER_MIN_INTERVAL_MS)
+                    return
+                }
                 val prev = lastLightValue
                 if (prev != null && abs(value - prev) < maxOf(2.0, prev * 0.05)) return
                 lastLightValue = value
@@ -117,6 +149,13 @@ class DeviceReporter(
                 scheduleNotify(OTHER_MIN_INTERVAL_MS)
             }
         }
+    }
+
+    private fun findSensor(type: Int): Sensor? {
+        val manager = sensorManager ?: return null
+        return manager.getDefaultSensor(type, true)
+            ?: manager.getDefaultSensor(type, false)
+            ?: manager.getSensorList(type).firstOrNull()
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
