@@ -46,6 +46,18 @@ One repository, because the integration and the apps share the pairing and data 
 - Layouts and themes are versioned JSON, so results can be tied to an exact design.
 - Page timings miss touchscreen and display lag, so check a few taps with slow-motion phone video.
 
+### Step 1 baseline
+First real tablet run over Wi-Fi against local test Home Assistant (`just dev`) with a fake light (plain step 1 page, single tile):
+
+| Metric | Result | Starting target |
+| --- | --- | --- |
+| Load | 714 ms | 3,000 ms |
+| Tap feedback | 76 ms | 100 ms |
+| Tap result | 157 ms | 500 ms |
+
+- Measured inside the WebView only; real physical lights will increase tap result time.
+- No proximity or ambient light sensors reported on the tablet, so step 3 wake should not rely on them.
+
 ## Build order
 1. **One real light, end to end:** a basic Android client shows its code and IP address, you pair it in HA, and HA serves a plain page with one working light. Load, tap feedback and tap result times, WebView version and sensor readings appear in HA.
    - All the pairing protections above are included from the start: expiry, single use, limited attempts and a revocable key limited to that panel.
