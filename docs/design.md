@@ -8,8 +8,8 @@
 - **Android app** (Kotlin, minSdk 23): full-screen WebView, screen dimming and wake, sensors, start on boot. Never replaces the launcher.
 
 ## Pairing
-- Tablet shows a 6-digit code and its IP address. HA discovers it, and you type the code into HA on your phone.
-- If discovery is blocked, which is common with Docker bridge networking, you enter the tablet's IP in HA instead.
+- Tablet shows a 6-digit code and its IP address. You enter both in HA on your phone.
+- Where the network allows it, HA discovers the tablet and you only enter the code. Docker bridge networking usually blocks discovery, so entering the IP always stays available.
 - Code expires after a few minutes, works once and has limited attempts.
 - HA then gives the tablet its own key, which you can revoke. It is not an HA login: it only reaches the entities on that panel.
 
@@ -33,14 +33,23 @@
 - **Also:** slow frames, memory after hours of running, and reconnect time after a Wi-Fi drop.
 - Starting targets on the tablet: tiles in 3 s, feedback in 100 ms, HA confirmation in 500 ms. Adjust after the first real run.
 - Report the median and the slowest 5%, tagged with page version and theme, so slowdowns show up between versions.
-- In step 1, results go to a small local test server. From step 2 they appear in HA for each panel.
+- Results appear in HA for each panel, from step 1.
 - A small standalone script takes the load and tap feedback timings, so any other dashboard page can be measured the same way.
 - Layouts and themes are versioned JSON, so results can be tied to an exact design.
 - Page timings miss touchscreen and display lag, so check a few taps with slow-motion phone video.
 
 ## Build order
-1. **Client and page together:** a basic Android client that shows the page full screen, with sample data. The page has the renderer, a comic theme, one contrasting theme and the load, tap feedback and slow-frame measurements.
-   - All tablet testing happens in the client, on Android 6. Compare looks and speed with an existing hand-built dashboard shown in the same client. Stop and rethink if it is slow.
-2. **Integration and pairing:** pairing from HA, layout storage, live states and taps, automatic first layout, sidebar editor, preview, HA dashboard view, and the remaining measurements. Test against Home Assistant Container.
-3. **Finish the client:** dim and wake (the waking touch never presses a tile), sensors, start on boot, app shortcut, recovery from crashes and Wi-Fi drops.
-4. **Release:** HACS packaging, signed APK, short install guide. Test a clean install from start to finish.
+1. **One real light, end to end:** a basic Android client shows its code and IP address, you pair it in HA, and HA serves a plain page with one working light. Load, tap feedback and tap result times, WebView version and sensor readings appear in HA.
+   - All the pairing protections above are included from the start: expiry, single use, limited attempts and a revocable key limited to that panel.
+   - Test the page in the client on Android 6 from this step on.
+   - After this, page and theme changes come from HA. Only client changes need a reinstall on the tablet.
+   - The sensor readings show whether proximity is useful before wake is designed around it.
+2. **Page and themes:** all first-release tiles (lights, switches, scenes, climate, sensors, covers), a comic theme, one contrasting theme, the remaining measurements and the standalone timing script. The layout is a hand-written file for now.
+   - Compare looks and speed with an existing hand-built dashboard shown in the same client. Stop and rethink if it is slow.
+3. **Wall-ready client:** dim and wake (the waking touch never presses a tile), start on boot, app shortcut, recovery from crashes and Wi-Fi drops.
+   - Per-panel settings appear as ordinary controls on the tablet's device page in HA, so they can be changed from a phone before the editor exists.
+   - Done when it has run on a real wall for a week with no manual restarts and has woken reliably.
+4. **Setup in HA:** automatic discovery, automatic first layout, sidebar editor, preview, HA dashboard view.
+5. **Release:** HACS packaging, signed APK, short install guide. Test a clean install from start to finish.
+
+Test against Home Assistant Container throughout.
