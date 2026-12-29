@@ -39,6 +39,7 @@
   var drawerOpen = false;
   var themeOverride = null;
   var previewMode = /[?&]preview=1(?:&|$)/.test(location.search);
+  var previewInteractive = false;
   var slowFrames = 0;
   var lastFrameTime = 0;
   var frameWatchUntil = 0;
@@ -238,6 +239,11 @@
    * @returns {boolean} Whether it was sent.
    */
   function send(data) {
+    if (previewMode && previewInteractive) {
+      if (data.type !== 'set' || !window.parent || window.parent === window) return false;
+      window.parent.postMessage({ type: 'flyscreen-command', payload: data }, location.origin);
+      return true;
+    }
     if (!socket || socket.readyState !== 1) return false;
     socket.send(JSON.stringify(data));
     return true;
@@ -355,7 +361,7 @@
    * @param {number} start Touch timestamp in ms.
    */
   function sendCommand(entity, payload, optimistic, match, start) {
-    if (previewMode) return;
+    if (previewMode && !previewInteractive) return;
     var tile = tiles[entity];
     if (!tile) return;
     var id = ++lastId;
@@ -373,7 +379,7 @@
    * @param {string} entity
    */
   function tap(entity) {
-    if (previewMode) return;
+    if (previewMode && !previewInteractive) return;
     var tile = tiles[entity];
     if (!tile) return;
     var start = tile.touched || performance.now();
@@ -685,7 +691,7 @@
     pending = {};
     data.layout.tiles.forEach(build);
     Object.keys(data.states).forEach(function (entity) {
-      if (previewMode) {
+      if (previewMode && !previewInteractive) {
         if (tiles[entity]) {
           tiles[entity].confirmed = data.states[entity];
           draw(entity, data.states[entity]);
@@ -784,9 +790,17 @@
   if (previewMode) {
     window.addEventListener('message', function (event) {
       if (event.origin !== location.origin) return;
-      if (event.data && event.data.type === 'flyscreen-preview') {
+      if (!event.data) return;
+      if (event.data.type === 'flyscreen-preview') {
+        previewInteractive = event.data.interactive === true;
         themeOverride = null;
         renderWelcome(event.data);
+      } else if (
+        event.data.type === 'flyscreen-result' &&
+        previewInteractive &&
+        event.source === window.parent
+      ) {
+        receive({ type: 'result', id: event.data.id, ok: !!event.data.ok });
       }
     });
     say('Waiting for preview data');

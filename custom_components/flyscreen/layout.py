@@ -216,6 +216,75 @@ async def async_load_layout(
     return layout, theme
 
 
+async def async_save_layout(
+    hass: HomeAssistant, entry: ConfigEntry, raw_layout: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate and persist a panel layout to disk, returning (layout, theme)."""
+    layout = LAYOUT_SCHEMA(raw_layout)
+    target = _candidate_paths(hass, entry)[0]
+    await hass.async_add_executor_job(_save_layout_sync, target, layout)
+    theme = await hass.async_add_executor_job(_load_theme_sync, layout["theme"])
+    return layout, theme
+
+
+def list_eligible_entities(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Return supported HA entities with area metadata for the sidebar layout editor."""
+    area_reg = ar.async_get(hass)
+    device_reg = dr.async_get(hass)
+    entity_reg = er.async_get(hass)
+
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entity_entry in entity_reg.entities.values():
+        if (
+            entity_entry.disabled_by is not None
+            or entity_entry.hidden_by is not None
+            or entity_entry.entity_category is not None
+            or entity_entry.platform == DOMAIN
+        ):
+            continue
+        domain = entity_entry.domain
+        if domain not in _DOMAIN_ORDER:
+            continue
+        state = hass.states.get(entity_entry.entity_id)
+        area_id = entity_entry.area_id
+        if area_id is None and entity_entry.device_id is not None:
+            device = device_reg.async_get(entity_entry.device_id)
+            if device is not None:
+                area_id = device.area_id
+        area = area_reg.async_get_area(area_id) if area_id is not None else None
+        name = (
+            (state.name if state is not None else None)
+            or entity_entry.name
+            or entity_entry.original_name
+            or entity_entry.entity_id
+        )
+        items.append(
+            {
+                "entity_id": entity_entry.entity_id,
+                "name": name,
+                "domain": domain,
+                "area": area.name if area is not None else "",
+            }
+        )
+        seen.add(entity_entry.entity_id)
+
+    for state in hass.states.async_all():
+        if state.entity_id in seen or state.domain not in _DOMAIN_ORDER:
+            continue
+        items.append(
+            {
+                "entity_id": state.entity_id,
+                "name": state.name or state.entity_id,
+                "domain": state.domain,
+                "area": "",
+            }
+        )
+
+    items.sort(key=lambda item: (0 if item["area"] else 1, item["area"].lower(), item["domain"], item["name"].lower()))
+    return items
+
+
 def resolve_tile_names(hass: HomeAssistant, layout: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of the layout with missing tile names filled from Home Assistant."""
     tiles = []

@@ -312,3 +312,59 @@ test('preview mode draws live data from parent and ignores taps', () => {
   assert.ok(!tile.classList.contains('is-on'));
   assert.equal(sockets.length, 0);
 });
+
+test('interactive dashboard mode forwards commands to parent and handles results', () => {
+  boot('http://192.0.2.10:8123/flyscreen/?preview=1');
+  const posted = [];
+  const fakeParent = {
+    postMessage(data, origin) {
+      posted.push({ data, origin });
+    },
+  };
+  Object.defineProperty(window, 'parent', { value: fakeParent, configurable: true });
+
+  window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    data: {
+      type: 'flyscreen-preview',
+      interactive: true,
+      layout: WELCOME.layout,
+      theme: WELCOME.theme,
+      settings: { theme: 'minimal' },
+      page_version: '0.3.0',
+      states: WELCOME.states,
+    },
+  }));
+  const tile = window.document.querySelector('.tile');
+  tile.click();
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].origin, 'http://192.0.2.10:8123');
+  assert.equal(posted[0].data.type, 'flyscreen-command');
+  assert.equal(posted[0].data.payload.entity, 'light.sofa');
+  assert.equal(posted[0].data.payload.state, 'on');
+  assert.ok(tile.classList.contains('is-on'));
+
+  // Parent failure rolls tile back.
+  window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    source: fakeParent,
+    data: { type: 'flyscreen-result', id: posted[0].data.payload.id, ok: false },
+  }));
+  assert.ok(!tile.classList.contains('is-on'));
+
+  // Switching back to non-interactive disables taps again.
+  window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    data: {
+      type: 'flyscreen-preview',
+      interactive: false,
+      layout: WELCOME.layout,
+      theme: WELCOME.theme,
+      settings: { theme: 'minimal' },
+      page_version: '0.3.0',
+      states: WELCOME.states,
+    },
+  }));
+  window.document.querySelector('.tile').click();
+  assert.equal(posted.length, 1);
+});

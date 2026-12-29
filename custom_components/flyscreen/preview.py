@@ -7,13 +7,15 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.loader import async_get_integration
 from homeassistant.util.hass_dict import HassKey
 
 from .const import CONF_THEME, DEFAULT_THEME, DOMAIN, THEMES
+from .http import ALLOWED_ACTIONS, _int, _number
 from .importer import async_import_dashboard, list_dashboards
-from .layout import build_area_layout
+from .layout import build_area_layout, list_eligible_entities
 
 DATA_PREVIEW: HassKey[bool] = HassKey("flyscreen_preview_setup")
 
@@ -150,6 +152,84 @@ def ws_generate_layout(
     connection.send_result(msg["id"], {"layout": build_area_layout(hass, theme=msg["theme"])})
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "flyscreen/entities"})
+@websocket_api.callback
+def ws_entities(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """List eligible entities for the sidebar layout editor."""
+    connection.send_result(msg["id"], {"entities": list_eligible_entities(hass)})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/save_layout",
+        vol.Required("entry_id"): str,
+        vol.Required("layout"): dict,
+    }
+)
+@websocket_api.async_response
+async def ws_save_layout(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Validate, persist and push a panel layout live to connected tablets."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    panel = entry.runtime_data
+    try:
+        await panel.async_save_layout(msg["layout"])
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_layout", str(err))
+        return
+    connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/command",
+        vol.Required("entry_id"): str,
+        vol.Required("entity"): str,
+        vol.Optional("state"): vol.In((STATE_ON, STATE_OFF)),
+        vol.Optional("action"): vol.In(ALLOWED_ACTIONS),
+        vol.Optional("brightness_pct"): vol.All(_int, vol.Range(min=1, max=100)),
+        vol.Optional("temperature"): vol.All(_number, vol.Range(min=-50, max=150)),
+        vol.Optional("hvac_mode"): vol.All(str, vol.Length(max=100)),
+    }
+)
+@websocket_api.async_response
+async def ws_command(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Run one allowed tile command from the interactive HA dashboard view."""
+    if "state" not in msg and "action" not in msg:
+        connection.send_error(msg["id"], "invalid_command", "Expected state or action")
+        return
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    ok = await entry.runtime_data.async_set(
+        msg["entity"],
+        msg.get("state"),
+        action=msg.get("action"),
+        brightness_pct=msg.get("brightness_pct"),
+        temperature=msg.get("temperature"),
+        hvac_mode=msg.get("hvac_mode"),
+    )
+    connection.send_result(msg["id"], {"ok": ok})
+
+
 async def async_setup_preview(hass: HomeAssistant) -> None:
     """Register admin WebSocket commands and, when frontend is loaded, the sidebar panel."""
     if DATA_PREVIEW in hass.data:
@@ -160,6 +240,9 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_dashboards)
     websocket_api.async_register_command(hass, ws_import_dashboard)
     websocket_api.async_register_command(hass, ws_generate_layout)
+    websocket_api.async_register_command(hass, ws_entities)
+    websocket_api.async_register_command(hass, ws_save_layout)
+    websocket_api.async_register_command(hass, ws_command)
 
     if "frontend" in hass.config.components:
         from homeassistant.components import panel_custom
