@@ -67,6 +67,8 @@ First real tablet run over Wi-Fi against local test Home Assistant (`just dev`) 
 2. **Page and themes:** all first-release tiles (lights, switches, scenes, climate, sensors, covers), a comic theme, one contrasting theme, the remaining measurements and the standalone timing script. The layout is a hand-written file for now.
    - Compare looks and speed with an existing hand-built dashboard shown in the same client. Stop and rethink if it is slow.
 3. **Wall-ready client:** dim and wake (the waking touch never presses a tile), start on boot, app shortcut, recovery from crashes and Wi-Fi drops.
+   - Dim keeps `FLAG_KEEP_SCREEN_ON` with a dark overlay (`alpha 220`) and a low brightness floor (`0.02`) so tap-to-wake and live HA updates stay instant without requiring a power button or proximity sensor. Pressing the hardware power button still turns the screen off cleanly.
+   - Once paired, the panel activity shows over the lock screen (`setShowWhenLocked` on API 27+, `FLAG_SHOW_WHEN_LOCKED` and `FLAG_DISMISS_KEYGUARD` on API 23–26) so waking from power-button sleep or HA skips the swipe-to-unlock screen. This is not applied to the pairing screen; on a device with a secure lock, the panel appears above the lock while access to the rest of the tablet stays locked.
    - Per-panel settings appear as ordinary controls on the tablet's device page in HA, so they can be changed from a phone before the editor exists.
    - Done when it has run on a real wall for a week with no manual restarts and has woken reliably.
 4. **Setup in HA:** automatic discovery, automatic first layout, sidebar editor, preview of unsaved edits (step 3a preview shows saved state only), HA dashboard view.

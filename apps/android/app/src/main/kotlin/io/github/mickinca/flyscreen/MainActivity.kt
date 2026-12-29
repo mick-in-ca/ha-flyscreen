@@ -75,7 +75,6 @@ class MainActivity : Activity() {
         }
     }
 
-    @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashHandler.install(this)
@@ -389,7 +388,7 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         val dimView = View(this).apply {
-            setBackgroundColor(Color.argb(220, 0, 0, 0))
+            setBackgroundColor(Color.argb(DIM_OVERLAY_ALPHA, 0, 0, 0))
             isClickable = true
             isFocusable = true
             visibility = View.GONE
@@ -606,7 +605,10 @@ class MainActivity : Activity() {
     companion object {
         private const val UI_TICK_MS = 1000L
         private const val RETRY_LOAD_MS = 5000L
+        // Keep backlight slightly above 0 and overlay slightly translucent so
+        // the dimmed panel stays faintly visible on LCD tablets without waking.
         private const val DIM_BRIGHTNESS = 0.02f
+        private const val DIM_OVERLAY_ALPHA = 220
         private const val RETURN_REQUEST_CODE = 2
     }
 }
