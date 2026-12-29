@@ -162,11 +162,16 @@ class FlyscreenPreviewPanel extends HTMLElement {
   async _reloadLayout() {
     const panel = this._selectedPanel();
     if (!panel) return;
-    const updated = await this._hass.callWS({
-      type: 'flyscreen/reload',
-      entry_id: panel.entry_id,
-    });
-    this._replacePanel(updated);
+    try {
+      const updated = await this._hass.callWS({
+        type: 'flyscreen/reload',
+        entry_id: panel.entry_id,
+      });
+      this._replacePanel(updated);
+    } catch (err) {
+      const badge = this.shadowRoot.getElementById('meta');
+      if (badge) badge.textContent = err.message || 'Layout reload failed';
+    }
   }
 
   _replacePanel(updated) {

@@ -66,7 +66,9 @@ async def ws_reload(
         connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
         return
     panel = entry.runtime_data
-    await panel.async_reload_layout()
+    if not await panel.async_reload_layout():
+        connection.send_error(msg["id"], "reload_failed", "Layout file is missing or invalid; keeping existing layout.")
+        return
     connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
 
 

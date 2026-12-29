@@ -319,15 +319,15 @@ class Panel:
         self._broadcast({"type": "settings", "settings": self.settings})
         self._async_notify()
 
-    async def async_reload_layout(self) -> None:
+    async def async_reload_layout(self) -> bool:
         """Re-read the panel's layout file from disk and push it live to connected panels.
 
-        Keeps the current layout if the file is missing or invalid.
+        Keeps the current layout and returns False if the file is missing or invalid.
         """
         loaded = await async_load_layout(self.hass, self.entry, fallback=False)
         if loaded is None:
             _LOGGER.warning("Keeping existing layout for %s after reload failed", self.entry.title)
-            return
+            return False
         layout, theme = loaded
         self.layout = layout
         self.theme = theme
@@ -336,6 +336,7 @@ class Panel:
         self._subscribe_states()
         self._broadcast(self.welcome_payload())
         self._async_notify()
+        return True
 
     def _build_service_call(
         self,

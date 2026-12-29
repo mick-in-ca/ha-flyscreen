@@ -177,12 +177,16 @@ async def test_reload_layout_keeps_existing_when_file_invalid(hass, entry, tmp_p
         encoding="utf-8",
     )
     panel = entry.runtime_data
-    await panel.async_reload_layout()
+    assert await panel.async_reload_layout() is True
     assert len(panel.layout["tiles"]) == 2
 
     layout_path.write_text("{broken json", encoding="utf-8")
-    await panel.async_reload_layout()
+    assert await panel.async_reload_layout() is False
     assert len(panel.layout["tiles"]) == 2
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "button", "press", {"entity_id": _entity_id(hass, "button", "reload_layout")}, blocking=True
+        )
 
 
 async def test_preview_ws_commands(hass, entry, hass_ws_client):

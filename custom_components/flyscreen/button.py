@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .entity import PanelEntity
@@ -36,7 +37,8 @@ class ReloadLayoutButton(PanelEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Reload layout from disk and push to connected panels."""
-        await self.panel.async_reload_layout()
+        if not await self.panel.async_reload_layout():
+            raise HomeAssistantError("Layout file is missing or invalid; keeping existing layout.")
 
 
 class WakePanelButton(PanelEntity, ButtonEntity):
