@@ -20,6 +20,7 @@
   var drawerStatus = document.getElementById('drawer-status');
   var drawerStatusText = document.getElementById('drawer-status-text');
   var drawerReload = document.getElementById('drawer-reload');
+  var drawerShortcut = document.getElementById('drawer-shortcut');
   var drawerMeta = document.getElementById('drawer-meta');
   var comicBtn = document.getElementById('theme-comic-btn');
   var minimalBtn = document.getElementById('theme-minimal-btn');
@@ -117,6 +118,12 @@
     window.history.replaceState(null, '', location.pathname + '?theme=' + themeId);
   }
 
+  function updateShortcut(pkg) {
+    if (!drawerShortcut) return;
+    var hasPkg = !previewMode && !!pkg && app && !!app.openShortcut;
+    drawerShortcut.hidden = !hasPkg;
+  }
+
   /**
    * Wires drawer buttons, right-edge swipe, and pull-down-to-reload touch gestures.
    */
@@ -124,6 +131,14 @@
     if (drawerClose) drawerClose.addEventListener('click', function () { setDrawerOpen(false); });
     if (drawerScrim) drawerScrim.addEventListener('click', function () { setDrawerOpen(false); });
     if (drawerReload) drawerReload.addEventListener('click', function () { location.reload(); });
+    if (drawerShortcut) {
+      drawerShortcut.addEventListener('click', function () {
+        if (app && app.openShortcut) {
+          setDrawerOpen(false);
+          app.openShortcut();
+        }
+      });
+    }
     if (comicBtn) {
       comicBtn.addEventListener('click', function () {
         themeOverride = 'comic';
@@ -689,7 +704,10 @@
     if (data.type === 'welcome') {
       retry = RETRY_MIN_MS;
       renderWelcome(data);
-      if (data.settings && app && app.settings) app.settings(JSON.stringify(data.settings));
+      if (data.settings) {
+        updateShortcut(data.settings.shortcut_package);
+        if (app && app.settings) app.settings(JSON.stringify(data.settings));
+      }
       if (!loaded) {
         timeUntilPainted('load', 0);
         loaded = true;
@@ -711,6 +729,7 @@
         applyTheme(data.settings.theme);
       }
       if (app && app.settings) app.settings(JSON.stringify(data.settings));
+      updateShortcut(data.settings.shortcut_package);
     } else if (data.type === 'wake') {
       if (app && app.wake) app.wake();
     } else if (data.type === 'state') {

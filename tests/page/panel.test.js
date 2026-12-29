@@ -268,15 +268,25 @@ test('a tap that could not be sent does not distort the next timing', async () =
   assert.equal(socket.last('timing').kind, 'tap_feedback');
 });
 
-test('handles live settings and wake messages from Home Assistant', () => {
+test('handles live settings, shortcut button and wake messages from Home Assistant', () => {
   let woke = 0;
+  let openedShortcut = 0;
   let receivedSettings = null;
   window.FlyscreenApp.wake = () => { woke += 1; };
+  window.FlyscreenApp.openShortcut = () => { openedShortcut += 1; return true; };
   window.FlyscreenApp.settings = (raw) => { receivedSettings = JSON.parse(raw); };
   const { socket } = connected();
-  socket.receive({ type: 'settings', settings: { theme: 'comic', brightness: 50 } });
+  const shortcutBtn = window.document.getElementById('drawer-shortcut');
+  assert.equal(shortcutBtn.hidden, true);
+  socket.receive({
+    type: 'settings',
+    settings: { theme: 'comic', brightness: 50, shortcut_package: 'com.example.music' },
+  });
   assert.equal(window.document.body.className, 'theme-comic');
-  assert.deepEqual(receivedSettings, { theme: 'comic', brightness: 50 });
+  assert.equal(shortcutBtn.hidden, false);
+  shortcutBtn.click();
+  assert.equal(openedShortcut, 1);
+  assert.deepEqual(receivedSettings, { theme: 'comic', brightness: 50, shortcut_package: 'com.example.music' });
   socket.receive({ type: 'wake' });
   assert.equal(woke, 1);
 });

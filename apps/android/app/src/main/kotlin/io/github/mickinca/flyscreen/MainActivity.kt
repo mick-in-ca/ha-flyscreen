@@ -2,15 +2,22 @@ package io.github.mickinca.flyscreen
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -27,7 +34,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Single activity: shows the pairing screen while unpaired, or the panel page
- * full screen once paired with Home Assistant.
+ * full screen with dim/wake, HA motion wake and shortcut app return once paired.
  */
 class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -37,9 +44,13 @@ class MainActivity : Activity() {
     private lateinit var deviceReporter: DeviceReporter
     private var pairingServer: PairingServer? = null
     private var webView: WebView? = null
+    private var dimOverlay: View? = null
     private var currentPairing: PanelStore.Pairing? = null
+    private var currentSettings: PanelSettings = PanelSettings()
     private var retryScheduled = false
     private var pageFailed = false
+    private val wakeGate = WakeGate()
+    private var launchedShortcut = false
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -56,8 +67,15 @@ class MainActivity : Activity() {
         webView?.loadUrl("${pairing.haUrl.trimEnd('/')}/flyscreen/")
     }
 
+    private val idleDim = Runnable {
+        if (currentPairing != null && currentSettings.idleTimeoutSeconds > 0) {
+            dimScreen()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashHandler.install(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enterFullscreen()
 
@@ -83,9 +101,14 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         enterFullscreen()
+        cancelReturnAlarm()
         val view = webView
         if (currentPairing != null && view != null) {
             deviceReporter.start(view)
+            if (launchedShortcut || !wakeGate.isDimmed) {
+                launchedShortcut = false
+                wakeScreen()
+            }
         } else {
             refreshPairingUi()
             startPairingServer()
@@ -97,6 +120,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         mainHandler.removeCallbacks(ticker)
+        mainHandler.removeCallbacks(idleDim)
         deviceReporter.stop()
     }
 
@@ -104,6 +128,8 @@ class MainActivity : Activity() {
         super.onDestroy()
         mainHandler.removeCallbacks(ticker)
         mainHandler.removeCallbacks(retryLoad)
+        mainHandler.removeCallbacks(idleDim)
+        cancelReturnAlarm()
         retryScheduled = false
         deviceReporter.stop()
         pairingServer?.stop()
@@ -114,6 +140,22 @@ class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) enterFullscreen()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (currentPairing != null) {
+            when (wakeGate.onTouchAction(ev.actionMasked)) {
+                WakeGate.TouchAction.CONSUME_AND_WAKE -> {
+                    showAwakeUi()
+                    return true
+                }
+                WakeGate.TouchAction.CONSUME_SWALLOWED -> return true
+                WakeGate.TouchAction.PASS_THROUGH -> {
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) resetIdleTimer()
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     @Suppress("DEPRECATION")
@@ -128,12 +170,103 @@ class MainActivity : Activity() {
             )
     }
 
+    private fun applyScreenBrightness(fraction: Float) {
+        val attrs = window.attributes
+        attrs.screenBrightness = fraction.coerceIn(DIM_BRIGHTNESS, 1f)
+        window.attributes = attrs
+    }
+
+    private fun dimScreen() {
+        wakeGate.dim()
+        dimOverlay?.visibility = View.VISIBLE
+        applyScreenBrightness(DIM_BRIGHTNESS)
+    }
+
+    private fun showAwakeUi() {
+        dimOverlay?.visibility = View.GONE
+        applyScreenBrightness(currentSettings.brightnessFraction)
+        resetIdleTimer()
+    }
+
+    private fun wakeScreen() {
+        wakeGate.wake()
+        showAwakeUi()
+    }
+
+    private fun resetIdleTimer() {
+        mainHandler.removeCallbacks(idleDim)
+        val timeoutSec = currentSettings.idleTimeoutSeconds
+        if (currentPairing != null && timeoutSec > 0) {
+            mainHandler.postDelayed(idleDim, timeoutSec * 1000L)
+        }
+    }
+
+    private fun applySettings(next: PanelSettings) {
+        currentSettings = next
+        if (wakeGate.isDimmed && next.idleTimeoutSeconds == 0) {
+            wakeScreen()
+        } else if (!wakeGate.isDimmed) {
+            applyScreenBrightness(next.brightnessFraction)
+            resetIdleTimer()
+        }
+    }
+
+    private fun launchShortcutApp(): Boolean {
+        val pkg = currentSettings.shortcutPackage
+        if (pkg.isBlank()) return false
+        val launch = packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            launchedShortcut = true
+            startActivity(launch)
+            scheduleReturnAlarm()
+            true
+        } catch (_: Exception) {
+            launchedShortcut = false
+            false
+        }
+    }
+
+    private fun returnPendingIntent(): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        return PendingIntent.getActivity(
+            this,
+            RETURN_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun scheduleReturnAlarm() {
+        val seconds = currentSettings.returnAfterSeconds
+        if (seconds <= 0) return
+        val alarm = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        alarm.set(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            SystemClock.elapsedRealtime() + seconds * 1000L,
+            returnPendingIntent(),
+        )
+    }
+
+    private fun cancelReturnAlarm() {
+        val alarm = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        alarm.cancel(returnPendingIntent())
+    }
+
     private fun showPairing() {
         currentPairing = null
+        wakeGate.reset()
+        launchedShortcut = false
+        dimOverlay = null
         mainHandler.removeCallbacks(retryLoad)
+        mainHandler.removeCallbacks(idleDim)
+        cancelReturnAlarm()
         retryScheduled = false
         deviceReporter.stop()
         destroyWebView()
+        applyScreenBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
 
         setContentView(R.layout.activity_pairing)
         findViewById<Button>(R.id.new_code_button).setOnClickListener {
@@ -211,6 +344,7 @@ class MainActivity : Activity() {
         mainHandler.removeCallbacks(ticker)
         pairingServer?.stop()
         pairingServer = null
+        destroyWebView()
 
         val container = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#16181A"))
@@ -220,6 +354,12 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#F1EFE8"))
             textSize = 24f
             gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        val dimView = View(this).apply {
+            setBackgroundColor(Color.argb(235, 0, 0, 0))
+            isClickable = true
+            isFocusable = true
             visibility = View.GONE
         }
         val view = WebView(this).apply {
@@ -291,6 +431,23 @@ class MainActivity : Activity() {
                         handleMainFrameError(view, statusOverlay)
                     }
                 }
+
+                // Multi-process WebView renderer-gone callback was added in API 26;
+                // Android 6-7 run in-process where CrashHandler handles recovery.
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?,
+                ): Boolean {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        mainHandler.post {
+                            if (currentPairing == pairing) {
+                                showPanel(pairing)
+                            }
+                        }
+                        return true
+                    }
+                    return false
+                }
             }
         }
 
@@ -308,9 +465,18 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             ),
         )
+        container.addView(
+            dimView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
         setContentView(container)
         webView = view
+        dimOverlay = dimView
         deviceReporter.start(view)
+        wakeScreen()
         view.loadUrl("${pairing.haUrl.trimEnd('/')}/flyscreen/")
     }
 
@@ -369,10 +535,46 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun device(): String = if (isAllowedOrigin()) deviceReporter.toJson() else "{}"
+
+        @JavascriptInterface
+        fun settings(json: String) {
+            if (!isAllowedOrigin()) return
+            val parsed = PanelSettings.parse(json, currentSettings)
+            mainHandler.post {
+                if (currentPairing == pairing) applySettings(parsed)
+            }
+        }
+
+        @JavascriptInterface
+        fun wake() {
+            if (!isAllowedOrigin()) return
+            mainHandler.post {
+                if (currentPairing == pairing) wakeScreen()
+            }
+        }
+
+        @JavascriptInterface
+        fun shortcutPackage(): String = if (isAllowedOrigin()) currentSettings.shortcutPackage else ""
+
+        @JavascriptInterface
+        fun openShortcut(): Boolean {
+            if (!isAllowedOrigin()) return false
+            var launched = false
+            val latch = CountDownLatch(1)
+            mainHandler.post {
+                if (currentPairing == pairing) {
+                    launched = launchShortcutApp()
+                }
+                latch.countDown()
+            }
+            return latch.await(500, TimeUnit.MILLISECONDS) && launched
+        }
     }
 
     companion object {
         private const val UI_TICK_MS = 1000L
         private const val RETRY_LOAD_MS = 5000L
+        private const val DIM_BRIGHTNESS = 0.01f
+        private const val RETURN_REQUEST_CODE = 2
     }
 }
