@@ -11,6 +11,7 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import async_mock_service
 
 from custom_components.flyscreen.const import DOMAIN
+from custom_components.flyscreen.http import _SET
 from custom_components.flyscreen.panel import Panel, percentile
 
 from .conftest import KEY, LIGHT
@@ -126,6 +127,14 @@ async def test_domain_allowlist_for_all_tile_types(hass, entry):
     assert not await panel.async_set("light.sofa", action="open_cover")
     assert not await panel.async_set("climate.room", action="set_temperature", temperature=99.0)
     assert not await panel.async_set("light.sofa", action="turn_on", brightness_pct=True)
+
+    # Fahrenheit setpoints pass both the message schema and entity bounds.
+    parsed = _SET({"type": "set", "id": 2, "entity": "climate.room", "action": "set_temperature", "temperature": 72.0})
+    assert parsed["temperature"] == 72.0
+    hass.states.async_set(
+        "climate.room", "heat", {"current_temperature": 68.0, "temperature": 70.0, "min_temp": 60, "max_temp": 85}
+    )
+    assert await panel.async_set("climate.room", action="set_temperature", temperature=72.0)
 
 
 @pytest.mark.parametrize(

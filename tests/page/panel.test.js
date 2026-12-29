@@ -120,15 +120,48 @@ test('renders all six tile types in comic theme and sends typed commands', () =>
   window.document.querySelector('.tile-scene').click();
   assert.equal(socket.last('set').action, 'turn_on');
   assert.equal(socket.last('set').entity, 'scene.movie');
+  socket.receive({ type: 'result', id: socket.last('set').id, ok: true });
 
   const climateBtns = window.document.querySelectorAll('.tile-climate .ctrl');
   climateBtns[1].click();
   assert.equal(socket.last('set').action, 'set_temperature');
   assert.equal(socket.last('set').temperature, 22.5);
+  // An unrelated HVAC update without the target temperature must not confirm early.
+  socket.receive({ type: 'state', entity: 'climate.room', state: { state: 'heat', temperature: 22.0 } });
+  assert.equal(window.document.querySelector('.tile-climate .state').textContent, '22.0°');
 
   const coverBtns = window.document.querySelectorAll('.tile-cover .ctrl');
   coverBtns[2].click();
   assert.equal(socket.last('set').action, 'close_cover');
+});
+
+test('climate confirms tap_result only when target temperature matches', async () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: { version: 1, theme: 'minimal', tiles: [{ entity: 'climate.room', type: 'climate', name: 'Room' }] },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { 'climate.room': { state: 'heat', current_temperature: 21.0, temperature: 22.0 } },
+  });
+  window.document.querySelectorAll('.tile-climate .ctrl')[1].click();
+  socket.receive({ type: 'state', entity: 'climate.room', state: { state: 'heat', temperature: 22.0 } });
+  await wait(60);
+  assert.equal(socket.sent.filter((item) => item.type === 'timing' && item.kind === 'tap_result').length, 0);
+  socket.receive({ type: 'state', entity: 'climate.room', state: { state: 'heat', temperature: 22.5 } });
+  await wait(60);
+  assert.equal(socket.sent.filter((item) => item.type === 'timing' && item.kind === 'tap_result').length, 1);
+});
+
+test('scene records tap_result on ok result message', async () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: { version: 1, theme: 'minimal', tiles: [{ entity: 'scene.movie', type: 'scene', name: 'Movie' }] },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { 'scene.movie': { state: 'ready' } },
+  });
+  window.document.querySelector('.tile-scene').click();
+  socket.receive({ type: 'result', id: socket.last('set').id, ok: true });
+  await wait(60);
+  assert.equal(socket.sent.filter((item) => item.type === 'timing' && item.kind === 'tap_result').length, 1);
 });
 
 test('query param can override theme for side-by-side testing', () => {

@@ -77,7 +77,7 @@ _SET = vol.All(
             vol.Optional("state"): vol.In((STATE_ON, STATE_OFF)),
             vol.Optional("action"): vol.In(ALLOWED_ACTIONS),
             vol.Optional("brightness_pct"): vol.All(_int, vol.Range(min=1, max=100)),
-            vol.Optional("temperature"): vol.All(_number, vol.Range(min=0, max=50)),
+            vol.Optional("temperature"): vol.All(_number, vol.Range(min=-50, max=150)),
             vol.Optional("hvac_mode"): _TEXT,
         }
     ),

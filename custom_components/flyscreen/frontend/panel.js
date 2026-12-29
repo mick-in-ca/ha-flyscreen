@@ -181,9 +181,10 @@
    * @param {string} entity
    * @param {Object} payload Fields to include in the set message.
    * @param {Object|null} optimistic State to draw immediately.
+   * @param {Object} match Condition that confirms the command ({state}, {states}, {temperature} or {onResult}).
    * @param {number} start Touch timestamp in ms.
    */
-  function sendCommand(entity, payload, optimistic, start) {
+  function sendCommand(entity, payload, optimistic, match, start) {
     var tile = tiles[entity];
     if (!tile) return;
     var id = ++lastId;
@@ -191,7 +192,7 @@
     Object.keys(payload).forEach(function (k) { msg[k] = payload[k]; });
     if (!send(msg)) return;
     startFrameWatch(1500);
-    pending[id] = { entity: entity, match: optimistic, start: start };
+    pending[id] = { entity: entity, match: match, start: start };
     if (optimistic) draw(entity, optimistic);
     setTimeout(function () { giveUp(id); }, CONFIRM_MS);
   }
@@ -207,14 +208,20 @@
     tile.touched = 0;
     var kind = tile.spec.type;
     if (kind === 'scene') {
-      sendCommand(entity, { action: 'turn_on' }, { state: 'active' }, start);
+      sendCommand(entity, { action: 'turn_on' }, { state: 'active' }, { onResult: true }, start);
       setTimeout(function () {
         if (tiles[entity]) draw(entity, tiles[entity].confirmed);
       }, 900);
       return;
     }
     var wanted = tile.on ? 'off' : 'on';
-    sendCommand(entity, { state: wanted }, { state: wanted, brightness: tile.raw.brightness }, start);
+    sendCommand(
+      entity,
+      { state: wanted },
+      { state: wanted, brightness: tile.raw.brightness },
+      { state: wanted },
+      start
+    );
   }
 
   /**
@@ -235,10 +242,15 @@
   function confirm(entity, state) {
     Object.keys(pending).forEach(function (id) {
       var wait = pending[id];
-      if (wait.entity !== entity) return;
-      var matched = !wait.match ||
-        (wait.match.state && wait.match.state === state.state) ||
-        (typeof wait.match.temperature === 'number' && wait.match.temperature === state.temperature);
+      if (wait.entity !== entity || !wait.match) return;
+      var matched = false;
+      if (typeof wait.match.temperature === 'number') {
+        matched = wait.match.temperature === state.temperature;
+      } else if (wait.match.states) {
+        matched = wait.match.states.indexOf(state.state) !== -1;
+      } else if (wait.match.state) {
+        matched = wait.match.state === state.state;
+      }
       if (!matched) return;
       delete pending[id];
       timeUntilPainted('tap_result', wait.start);
@@ -359,6 +371,7 @@
             min_temp: tile.raw.min_temp,
             max_temp: tile.raw.max_temp
           },
+          { temperature: next },
           start
         );
       });
@@ -378,6 +391,7 @@
             min_temp: tile.raw.min_temp,
             max_temp: tile.raw.max_temp
           },
+          { temperature: next },
           start
         );
       });
@@ -391,17 +405,17 @@
       var openBtn = makeControl('Open', spec.entity, function () {
         var start = tiles[spec.entity].touched || performance.now();
         tiles[spec.entity].touched = 0;
-        sendCommand(spec.entity, { action: 'open_cover' }, { state: 'opening' }, start);
+        sendCommand(spec.entity, { action: 'open_cover' }, { state: 'opening' }, { states: ['opening', 'open'] }, start);
       });
       var stopBtn = makeControl('Stop', spec.entity, function () {
         var start = tiles[spec.entity].touched || performance.now();
         tiles[spec.entity].touched = 0;
-        sendCommand(spec.entity, { action: 'stop_cover' }, null, start);
+        sendCommand(spec.entity, { action: 'stop_cover' }, null, { onResult: true }, start);
       });
       var closeBtn = makeControl('Close', spec.entity, function () {
         var start = tiles[spec.entity].touched || performance.now();
         tiles[spec.entity].touched = 0;
-        sendCommand(spec.entity, { action: 'close_cover' }, { state: 'closing' }, start);
+        sendCommand(spec.entity, { action: 'close_cover' }, { state: 'closing' }, { states: ['closing', 'closed'] }, start);
       });
       controls.push(openBtn, stopBtn, closeBtn);
       coverRow.appendChild(openBtn);
@@ -496,8 +510,14 @@
       sendDevice();
     } else if (data.type === 'state') {
       confirm(data.entity, data.state);
-    } else if (data.type === 'result' && !data.ok) {
-      giveUp(data.id);
+    } else if (data.type === 'result') {
+      if (!data.ok) {
+        giveUp(data.id);
+      } else if (pending[data.id] && pending[data.id].match && pending[data.id].match.onResult) {
+        var wait = pending[data.id];
+        delete pending[data.id];
+        timeUntilPainted('tap_result', wait.start);
+      }
     } else if (data.type === 'error' && data.error === 'unauthorized') {
       stopped = true;
       setStatus('error');
