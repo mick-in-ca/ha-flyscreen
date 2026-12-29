@@ -257,7 +257,7 @@ class MainActivity : Activity() {
 
     private fun showPairing() {
         currentPairing = null
-        wakeGate.wake()
+        wakeGate.reset()
         launchedShortcut = false
         dimOverlay = null
         mainHandler.removeCallbacks(retryLoad)

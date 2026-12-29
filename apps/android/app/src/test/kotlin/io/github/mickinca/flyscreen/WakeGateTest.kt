@@ -39,4 +39,15 @@ class WakeGateTest {
         assertFalse(gate.isDimmed)
         assertEquals(WakeGate.TouchAction.PASS_THROUGH, gate.onTouchAction(WakeGate.ACTION_DOWN))
     }
+
+    @Test
+    fun externalWakeMidGestureKeepsSwallowingUntilRelease() {
+        val gate = WakeGate()
+        gate.dim()
+        assertEquals(WakeGate.TouchAction.CONSUME_AND_WAKE, gate.onTouchAction(WakeGate.ACTION_DOWN))
+        gate.wake()
+        assertEquals(WakeGate.TouchAction.CONSUME_SWALLOWED, gate.onTouchAction(WakeGate.ACTION_MOVE))
+        assertEquals(WakeGate.TouchAction.CONSUME_SWALLOWED, gate.onTouchAction(WakeGate.ACTION_UP))
+        assertEquals(WakeGate.TouchAction.PASS_THROUGH, gate.onTouchAction(WakeGate.ACTION_DOWN))
+    }
 }

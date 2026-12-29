@@ -25,6 +25,10 @@ class WakeGate {
 
     fun wake() {
         isDimmed = false
+    }
+
+    fun reset() {
+        isDimmed = false
         swallowingGesture = false
     }
 
