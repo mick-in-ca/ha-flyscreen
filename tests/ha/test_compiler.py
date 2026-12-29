@@ -1,0 +1,631 @@
+"""Tests for the pure Lovelace Sections compiler and visibility evaluator."""
+
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from homeassistant.components.lovelace import LOVELACE_DATA
+
+from custom_components.flyscreen.compiler import (
+    async_load_lovelace_dashboard,
+    compile_lovelace_dashboard,
+    format_compiled_yaml,
+)
+from custom_components.flyscreen.importer import (
+    async_load_lovelace_dashboard as importer_async_load,
+)
+from custom_components.flyscreen.importer import (
+    compile_lovelace_dashboard as importer_compile,
+)
+from custom_components.flyscreen.importer import (
+    format_compiled_yaml as importer_format_yaml,
+)
+from custom_components.flyscreen.layout import LAYOUT_SCHEMA
+
+
+def _make_state_getter(states: dict[str, str]):
+    def get_state(entity_id: str):
+        value = states.get(entity_id)
+        if value is None:
+            return None
+        return SimpleNamespace(entity_id=entity_id, state=value)
+
+    return get_state
+
+
+def test_importer_reexports_compiler_api():
+    """Compiler functions are re-exported from importer.py for callers."""
+    assert importer_compile is compile_lovelace_dashboard
+    assert importer_format_yaml is format_compiled_yaml
+    assert importer_async_load is async_load_lovelace_dashboard
+
+
+def test_compile_multiview_sections_metadata_and_actions():
+    """Multi-view Sections YAML preserves headings, spans, icons, actions and validates LAYOUT_SCHEMA."""
+    config = {
+        "views": [
+            {
+                "title": "Home",
+                "path": "home",
+                "max_columns": 3,
+                "sections": [
+                    {
+                        "type": "grid",
+                        "title": "Main",
+                        "cards": [
+                            {"type": "heading", "heading": "Lighting", "icon": "mdi:lightbulb-group"},
+                            {
+                                "type": "tile",
+                                "entity": "light.kitchen",
+                                "name": "Kitchen",
+                                "icon": "mdi:ceiling-light",
+                                "grid_options": {"columns": 6},
+                                "tap_action": {"action": "toggle"},
+                                "icon_tap_action": {"action": "more-info"},
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "climate.living",
+                                "grid_options": {"columns": 6},  # overrides climate default span 2
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "switch.coffee",
+                                "grid_options": {"columns": 12},
+                                "tap_action": {
+                                    "action": "perform-action",
+                                    "perform_action": "switch.turn_on",
+                                    "confirmation": True,
+                                    "extra_ignored": "drop-me",
+                                },
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "cover.garage",
+                                "grid_options": {"columns": "full"},
+                                "tap_action": {
+                                    "action": "call-service",
+                                    "service": "cover.toggle",
+                                    "confirmation": {"text": "Open garage?"},
+                                },
+                            },
+                        ],
+                    }
+                ],
+            },
+            {
+                "title": "Climate",
+                "path": "climate",
+                "sections": [
+                    {
+                        "type": "grid",
+                        "cards": [
+                            {"type": "thermostat", "entity": "climate.bedroom"},
+                            {
+                                "type": "entities",
+                                "entities": [
+                                    {
+                                        "entity": "sensor.hall_temp",
+                                        "name": "Hall",
+                                        "icon": "mdi:thermometer",
+                                        "tap_action": {"action": "none"},
+                                    },
+                                    {
+                                        "entity": "scene.night",
+                                        "tap_action": {"action": "navigate", "navigation_path": "/bad"},
+                                    },
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            },
+        ]
+    }
+
+    result = compile_lovelace_dashboard(config, theme="comic")
+    assert result["layout"] is not None
+    # Result layout must remain valid under LAYOUT_SCHEMA
+    validated = LAYOUT_SCHEMA(result["layout"])
+    assert validated["theme"] == "comic"
+    assert result["layout"]["views"] == result["views"]
+    assert result["tiles"] == result["layout"]["tiles"]
+    assert result["condition_entities"] == []
+    assert result["allowed_entities"] == [
+        "climate.bedroom",
+        "climate.living",
+        "cover.garage",
+        "light.kitchen",
+        "scene.night",
+        "sensor.hall_temp",
+        "switch.coffee",
+    ]
+
+    assert len(result["views"]) == 2
+    home_view = result["views"][0]
+    assert home_view["title"] == "Home"
+    assert home_view["path"] == "home"
+    assert home_view["max_columns"] == 3
+    assert home_view["sections"] == [
+        {
+            "heading": "Lighting",
+            "icon": "mdi:lightbulb-group",
+            "items": [
+                {
+                    "entity": "light.kitchen",
+                    "type": "light",
+                    "name": "Kitchen",
+                    "icon": "mdi:ceiling-light",
+                    "span": 1,
+                    "tap_action": {"action": "toggle"},
+                    "icon_tap_action": {"action": "more-info"},
+                },
+                {"entity": "climate.living", "type": "climate", "span": 1},
+                {
+                    "entity": "switch.coffee",
+                    "type": "switch",
+                    "span": 2,
+                    "tap_action": {
+                        "action": "perform-action",
+                        "perform_action": "switch.turn_on",
+                        "confirmation": True,
+                    },
+                },
+                {
+                    "entity": "cover.garage",
+                    "type": "cover",
+                    "span": 2,
+                    "tap_action": {
+                        "action": "call-service",
+                        "service": "cover.toggle",
+                        "confirmation": True,
+                    },
+                },
+            ],
+        }
+    ]
+
+    climate_view = result["views"][1]
+    assert "max_columns" not in climate_view
+    assert climate_view["sections"][0]["items"] == [
+        {"entity": "climate.bedroom", "type": "climate", "span": 2},
+        {
+            "entity": "sensor.hall_temp",
+            "type": "sensor",
+            "name": "Hall",
+            "icon": "mdi:thermometer",
+            "tap_action": {"action": "none"},
+        },
+        {"entity": "scene.night", "type": "scene"},
+    ]
+
+    # Flat tiles stay strictly compatible with TILE_SCHEMA (no icon/tap_action/screen_conditions)
+    assert result["tiles"] == [
+        {"entity": "light.kitchen", "type": "light", "name": "Kitchen", "span": 1},
+        {"entity": "climate.living", "type": "climate", "span": 1},
+        {"entity": "switch.coffee", "type": "switch", "span": 2},
+        {"entity": "cover.garage", "type": "cover", "span": 2},
+        {"entity": "climate.bedroom", "type": "climate", "span": 2},
+        {"entity": "sensor.hall_temp", "type": "sensor", "name": "Hall"},
+        {"entity": "scene.night", "type": "scene"},
+    ]
+
+
+def test_compile_visibility_conditions_and_allowlist_isolation():
+    """Visibility rules evaluate server-side; hidden entities stay out of allowlist while condition entities stay in."""
+    screen_cond = {"condition": "screen", "media_query": "(min-width: 768px)"}
+    config = {
+        "views": [
+            {
+                "title": "Status",
+                "path": "status",
+                "sections": [
+                    {
+                        "title": "Checks",
+                        "cards": [
+                            # Visible: state list match
+                            {
+                                "type": "tile",
+                                "entity": "light.state_list_show",
+                                "visibility": [
+                                    {"condition": "state", "entity": "person.alex", "state": ["home", "work"]}
+                                ],
+                            },
+                            # Hidden: state single mismatch
+                            {
+                                "type": "tile",
+                                "entity": "light.state_hidden",
+                                "visibility": [{"condition": "state", "entity": "input_boolean.guest", "state": "on"}],
+                            },
+                            # Visible: state_not via state condition
+                            {
+                                "type": "tile",
+                                "entity": "switch.not_off",
+                                "visibility": [
+                                    {
+                                        "condition": "state",
+                                        "entity": "alarm_control_panel.home",
+                                        "state_not": ["armed_away", "triggered"],
+                                    }
+                                ],
+                            },
+                            # Hidden: shorthand state_not
+                            {
+                                "type": "tile",
+                                "entity": "switch.shorthand_hidden",
+                                "visibility": [{"condition": "state_not", "entity": "light.hall", "state_not": "on"}],
+                            },
+                            # Visible: numeric_state above & below
+                            {
+                                "type": "tile",
+                                "entity": "sensor.temp_ok",
+                                "visibility": [
+                                    {
+                                        "condition": "numeric_state",
+                                        "entity": "sensor.room_temp",
+                                        "above": 18,
+                                        "below": 26,
+                                    }
+                                ],
+                            },
+                            # Hidden: numeric_state unavailable / non-numeric
+                            {
+                                "type": "tile",
+                                "entity": "sensor.temp_bad",
+                                "visibility": [
+                                    {"condition": "numeric_state", "entity": "sensor.broken_num", "above": 10}
+                                ],
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "sensor.temp_unavail",
+                                "visibility": [
+                                    {"condition": "numeric_state", "entity": "sensor.offline_num", "below": 50}
+                                ],
+                            },
+                            # Visible: nested and/or
+                            {
+                                "type": "tile",
+                                "entity": "light.nested_show",
+                                "visibility": [
+                                    {
+                                        "condition": "and",
+                                        "conditions": [
+                                            {"condition": "state", "entity": "sun.sun", "state": "below_horizon"},
+                                            {
+                                                "condition": "or",
+                                                "conditions": [
+                                                    {
+                                                        "condition": "state",
+                                                        "entity": "binary_sensor.motion",
+                                                        "state": "on",
+                                                    },
+                                                    {
+                                                        "condition": "state",
+                                                        "entity": "binary_sensor.door",
+                                                        "state": "on",
+                                                    },
+                                                ],
+                                            },
+                                        ],
+                                    }
+                                ],
+                            },
+                            # Hidden conditional wrapping card with its own visibility condition
+                            {
+                                "type": "conditional",
+                                "conditions": [{"condition": "state", "entity": "input_boolean.party", "state": "on"}],
+                                "card": {
+                                    "type": "tile",
+                                    "entity": "scene.party",
+                                    "visibility": [
+                                        {"condition": "state", "entity": "input_boolean.nested_child", "state": "on"}
+                                    ],
+                                },
+                            },
+                            # Visible conditional with screen passthrough
+                            {
+                                "type": "conditional",
+                                "conditions": [
+                                    {"condition": "state", "entity": "input_boolean.show_panel", "state": "on"}
+                                ],
+                                "card": {
+                                    "type": "tile",
+                                    "entity": "cover.blinds",
+                                    "visibility": [screen_cond],
+                                },
+                            },
+                            # Hidden: user condition fails closed on anonymous wall panels
+                            {
+                                "type": "tile",
+                                "entity": "switch.admin_only",
+                                "visibility": [{"condition": "user", "users": ["abc123"]}],
+                            },
+                            # Hidden: unknown condition type fails closed
+                            {
+                                "type": "tile",
+                                "entity": "switch.unknown_cond",
+                                "visibility": [{"condition": "future_custom", "foo": "bar"}],
+                            },
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+    states = _make_state_getter(
+        {
+            "person.alex": "home",
+            "input_boolean.guest": "off",
+            "alarm_control_panel.home": "disarmed",
+            "light.hall": "on",
+            "sensor.room_temp": "22.5",
+            "sensor.broken_num": "not-a-number",
+            "sensor.offline_num": "unavailable",
+            "sun.sun": "below_horizon",
+            "binary_sensor.motion": "off",
+            "binary_sensor.door": "on",
+            "input_boolean.party": "off",
+            "input_boolean.nested_child": "on",
+            "input_boolean.show_panel": "on",
+        }
+    )
+
+    result = compile_lovelace_dashboard(config, state_getter=states)
+    assert result["allowed_entities"] == [
+        "cover.blinds",
+        "light.nested_show",
+        "light.state_list_show",
+        "sensor.temp_ok",
+        "switch.not_off",
+    ]
+    assert result["diagnostics"]["skipped_cards"] == []
+
+    # Every entity referenced in visibility conditions is collected even when hidden
+    assert result["condition_entities"] == [
+        "alarm_control_panel.home",
+        "binary_sensor.door",
+        "binary_sensor.motion",
+        "input_boolean.guest",
+        "input_boolean.nested_child",
+        "input_boolean.party",
+        "input_boolean.show_panel",
+        "light.hall",
+        "person.alex",
+        "sensor.broken_num",
+        "sensor.offline_num",
+        "sensor.room_temp",
+        "sun.sun",
+    ]
+
+    # Screen condition passed through unmodified
+    blinds_item = next(item for item in result["views"][0]["sections"][0]["items"] if item["entity"] == "cover.blinds")
+    assert blinds_item["screen_conditions"] == [screen_cond]
+
+    # Warnings recorded for user and unknown condition types
+    warnings = result["diagnostics"]["warnings"]
+    assert any("user" in w for w in warnings)
+    assert any("future_custom" in w for w in warnings)
+
+
+def test_compile_static_without_state_getter_keeps_all_tiles():
+    """When state_getter is None, state-based conditions evaluate True while still collecting condition_entities."""
+    config = {
+        "views": [
+            {
+                "cards": [
+                    {
+                        "type": "tile",
+                        "entity": "light.sofa",
+                        "visibility": [{"condition": "state", "entity": "binary_sensor.away", "state": "on"}],
+                    }
+                ]
+            }
+        ]
+    }
+    result = compile_lovelace_dashboard(config, state_getter=None)
+    assert result["allowed_entities"] == ["light.sofa"]
+    assert result["condition_entities"] == ["binary_sensor.away"]
+
+
+def test_compile_diagnostics_truncation_and_yaml_formatting():
+    """Skipped cards/entities, truncation and YAML formatting all work together."""
+    config = {
+        "views": [
+            {
+                "title": "Main",
+                "path": "main",
+                "cards": [
+                    {"type": "markdown", "content": "Hello"},
+                    {"type": "tile", "entity": "media_player.tv"},
+                    {"type": "tile", "entity": "light.one"},
+                    {"type": "tile", "entity": "light.two"},
+                    {"type": "tile", "entity": "light.three"},
+                ],
+            }
+        ]
+    }
+    result = compile_lovelace_dashboard(config, theme="minimal", max_tiles=2)
+    assert result["diagnostics"] == {
+        "imported_count": 2,
+        "truncated_count": 1,
+        "skipped_cards": ["markdown"],
+        "skipped_entities": ["media_player.tv"],
+        "warnings": [],
+    }
+    assert result["allowed_entities"] == ["light.one", "light.two"]
+
+    rendered = format_compiled_yaml(result, dashboard_label="Living Wall\nInjected")
+    assert rendered.startswith("# Compiled from: Living Wall Injected\n")
+    parsed = yaml.safe_load(rendered)
+    assert parsed["version"] == 1
+    assert parsed["theme"] == "minimal"
+    assert parsed["allowed_entities"] == ["light.one", "light.two"]
+    assert parsed["condition_entities"] == []
+    assert parsed["diagnostics"]["truncated_count"] == 1
+    assert parsed["diagnostics"]["skipped_cards"] == ["markdown"]
+    assert parsed["diagnostics"]["skipped_entities"] == ["media_player.tv"]
+
+
+def test_compile_all_hidden_returns_none_layout():
+    """If every tile is hidden, layout is None while condition_entities remain populated."""
+    config = {
+        "views": [
+            {
+                "title": "Alerts",
+                "cards": [
+                    {
+                        "type": "tile",
+                        "entity": "light.alert",
+                        "visibility": [{"condition": "state", "entity": "binary_sensor.leak", "state": "on"}],
+                    }
+                ],
+            }
+        ]
+    }
+    result = compile_lovelace_dashboard(config, state_getter=_make_state_getter({"binary_sensor.leak": "off"}))
+    assert result["layout"] is None
+    assert result["views"] == []
+    assert result["tiles"] == []
+    assert result["allowed_entities"] == []
+    assert result["condition_entities"] == ["binary_sensor.leak"]
+
+
+def test_compile_duplicate_visible_entity_dedupes_flat_and_keeps_view_items():
+    """Duplicate visible entities deduplicate flat tiles/allowlist while remaining in each view."""
+    config = {
+        "views": [
+            {"title": "Home", "path": "home", "cards": [{"type": "tile", "entity": "light.sofa"}]},
+            {"title": "Lounge", "path": "lounge", "cards": [{"type": "tile", "entity": "light.sofa", "name": "Sofa"}]},
+        ]
+    }
+    result = compile_lovelace_dashboard(config)
+    assert result["tiles"] == [{"entity": "light.sofa", "type": "light"}]
+    assert result["allowed_entities"] == ["light.sofa"]
+    assert result["diagnostics"]["imported_count"] == 1
+    assert result["diagnostics"]["truncated_count"] == 0
+    assert len(result["views"]) == 2
+    assert result["views"][1]["sections"][0]["items"][0]["name"] == "Sofa"
+
+
+def test_compile_hidden_duplicate_does_not_block_later_visible_card():
+    """A hidden instance of an entity must not suppress a later visible card for the same entity."""
+    config = {
+        "views": [
+            {
+                "cards": [
+                    {
+                        "type": "tile",
+                        "entity": "light.sofa",
+                        "visibility": [{"condition": "state", "entity": "input_boolean.a", "state": "on"}],
+                    },
+                    {"type": "tile", "entity": "light.sofa", "name": "Visible Sofa"},
+                ]
+            }
+        ]
+    }
+    result = compile_lovelace_dashboard(config, state_getter=_make_state_getter({"input_boolean.a": "off"}))
+    assert result["allowed_entities"] == ["light.sofa"]
+    assert result["condition_entities"] == ["input_boolean.a"]
+    assert result["tiles"] == [{"entity": "light.sofa", "type": "light", "name": "Visible Sofa"}]
+
+
+async def test_async_load_lovelace_dashboard_handles_force_and_errors(hass):
+    """async_load_lovelace_dashboard forwards force and reports missing/broken dashboards."""
+    calls = []
+
+    class FakeDashboard:
+        async def async_load(self, force=False):
+            calls.append(force)
+            return {"views": []}
+
+    class BrokenDashboard:
+        async def async_load(self, force=False):
+            raise RuntimeError("boom")
+
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={"wall": FakeDashboard(), "broken": BrokenDashboard()})
+
+    loaded = await async_load_lovelace_dashboard(hass, "wall", force=True)
+    assert loaded == {"views": []}
+    assert calls == [True]
+
+    with pytest.raises(ValueError, match="dashboard_not_found"):
+        await async_load_lovelace_dashboard(hass, "missing")
+
+    with pytest.raises(ValueError, match="dashboard_load_failed"):
+        await async_load_lovelace_dashboard(hass, "broken")
+
+
+def test_compile_screen_inside_or_not_flattened_and_warns():
+    """Screen conditions under 'or' must not be flattened as AND conditions."""
+    config = {
+        "views": [
+            {
+                "title": "Home",
+                "cards": [
+                    {
+                        "type": "tile",
+                        "entity": "light.sofa",
+                        "visibility": [
+                            {
+                                "condition": "or",
+                                "conditions": [
+                                    {"condition": "state", "entity": "binary_sensor.guest", "state": "on"},
+                                    {"condition": "screen", "media_query": "(min-width: 768px)"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    result = compile_lovelace_dashboard(config, state_getter=_make_state_getter({"binary_sensor.guest": "off"}))
+    assert result["allowed_entities"] == ["light.sofa"]
+    assert result["condition_entities"] == ["binary_sensor.guest"]
+    item = result["views"][0]["sections"][0]["items"][0]
+    assert "screen_conditions" not in item
+    assert any("screen" in w and "or" in w for w in result["diagnostics"]["warnings"])
+
+
+def test_compile_warns_on_deep_nesting_and_non_dict_cards():
+    """Deeply nested and non-object cards emit warnings instead of dropping silently."""
+    deep = {"type": "tile", "entity": "light.deep"}
+    for _ in range(20):
+        deep = {"type": "vertical-stack", "cards": [deep]}
+    result = compile_lovelace_dashboard({"views": [{"cards": ["not-a-dict", deep]}]})
+    assert result["layout"] is None
+    warnings = result["diagnostics"]["warnings"]
+    assert any("non-object card" in w for w in warnings)
+    assert any("nesting deeper" in w for w in warnings)
+
+
+def test_compile_catches_layout_schema_errors(monkeypatch):
+    """If LAYOUT_SCHEMA raises vol.Invalid, compiler returns layout None with a warning."""
+    import voluptuous as vol
+
+    import custom_components.flyscreen.compiler as compiler_mod
+
+    def fail_schema(_data):
+        raise vol.Invalid("boom")
+
+    monkeypatch.setattr(compiler_mod, "LAYOUT_SCHEMA", fail_schema)
+    result = compile_lovelace_dashboard({"views": [{"cards": [{"type": "tile", "entity": "light.sofa"}]}]})
+    assert result["layout"] is None
+    assert any("failed validation" in w for w in result["diagnostics"]["warnings"])
+
+
+def test_layout_schema_validates_views_shape():
+    """LAYOUT_SCHEMA rejects malformed views entries."""
+    import voluptuous as vol
+
+    with pytest.raises(vol.Invalid):
+        LAYOUT_SCHEMA(
+            {
+                "version": 1,
+                "theme": "minimal",
+                "tiles": [{"entity": "light.sofa", "type": "light"}],
+                "views": [{"path": "home"}],
+            }
+        )
