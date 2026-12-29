@@ -1,5 +1,6 @@
 """The page, and the connection it uses instead of a Home Assistant login."""
 
+import asyncio
 import logging
 from hmac import compare_digest
 from pathlib import Path
@@ -13,6 +14,7 @@ from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
 from homeassistant.loader import async_get_integration
+from homeassistant.util.hass_dict import HassKey
 
 from .const import CONF_KEY_HASH, DATA_PAIRING, DOMAIN, PROTOCOL, TIMING_KINDS
 from .pairing import hash_key
@@ -26,9 +28,18 @@ _LOGGER = logging.getLogger(__name__)
 HELLO_TIMEOUT = 10
 HEARTBEAT = 30
 MAX_MESSAGE_BYTES = 16 * 1024
+_SERVE_LOCK: HassKey[asyncio.Lock] = HassKey("flyscreen_serve_lock")
+
+
+def _number(value: Any) -> float:
+    """Return a number unchanged. Raises vol.Invalid for anything else, including true and false."""
+    if type(value) not in (int, float):
+        raise vol.Invalid("expected a number")
+    return value
+
 
 _TEXT = vol.All(str, vol.Length(max=100))
-_NUMBER = vol.All(vol.Any(int, float), vol.Range(min=-1e9, max=1e9))
+_NUMBER = vol.All(_number, vol.Range(min=-1e9, max=1e9))
 _HELLO = vol.Schema(
     {
         vol.Required("type"): "hello",
@@ -49,7 +60,7 @@ _TIMING = vol.Schema(
     {
         vol.Required("type"): "timing",
         vol.Required("kind"): vol.In(TIMING_KINDS),
-        vol.Required("ms"): vol.All(vol.Any(int, float), vol.Range(min=0, max=600_000)),
+        vol.Required("ms"): vol.All(_number, vol.Range(min=0, max=600_000)),
     }
 )
 _DEVICE = vol.Schema(
@@ -93,15 +104,18 @@ async def async_serve_page(hass: HomeAssistant) -> None:
     Pairing calls this too, because Home Assistant only sets the integration up
     after the first panel is added, and a panel opens the page before it accepts.
     """
-    if DATA_PAIRING in hass.data:
-        return
-    hass.data[DATA_PAIRING] = set()
-    version = str((await async_get_integration(hass, DOMAIN)).version)
-    frontend = Path(__file__).parent / "frontend"
-    page = await hass.async_add_executor_job((frontend / "index.html").read_text)
-    await hass.http.async_register_static_paths([StaticPathConfig(f"/flyscreen/static/{version}", str(frontend), True)])
-    hass.http.register_view(PageView(page.replace("{{version}}", version)))
-    hass.http.register_view(PanelSocketView())
+    async with hass.data.setdefault(_SERVE_LOCK, asyncio.Lock()):
+        if DATA_PAIRING in hass.data:
+            return
+        version = str((await async_get_integration(hass, DOMAIN)).version)
+        frontend = Path(__file__).parent / "frontend"
+        page = await hass.async_add_executor_job((frontend / "index.html").read_text)
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(f"/flyscreen/static/{version}", str(frontend), True)]
+        )
+        hass.http.register_view(PageView(page.replace("{{version}}", version)))
+        hass.http.register_view(PanelSocketView())
+        hass.data[DATA_PAIRING] = set()
 
 
 def _find_entry(hass: HomeAssistant, key: str) -> FlyscreenConfigEntry | None:

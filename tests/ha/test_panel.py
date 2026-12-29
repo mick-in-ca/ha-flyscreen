@@ -128,6 +128,10 @@ async def test_bad_messages_are_ignored(hass, entry, open_socket):
         '{"type":"nope"}',
         '{"type":"timing","kind":"load","ms":NaN}',
         '{"type":"timing","kind":"load","ms":-1}',
+        '{"type":"timing","kind":"load","ms":Infinity}',
+        '{"type":"timing","kind":"load","ms":true}',
+        '{"type":"device","info":{},"readings":{"a":{"name":"x","value":NaN}}}',
+        '{"type":"device","info":{},"readings":{"a":{"name":"x","value":true}}}',
         '{"type":"device","info":{},"readings":{"Bad Key":{"name":"x","value":1}}}',
     ):
         await socket.send_str(bad)

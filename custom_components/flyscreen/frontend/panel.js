@@ -82,9 +82,10 @@
     var tile = tiles[entity];
     var wanted = tile.on ? 'off' : 'on';
     var id = ++lastId;
-    if (!send({ type: 'set', id: id, entity: entity, state: wanted })) return;
-    pending[id] = { entity: entity, state: wanted, start: tile.touched || performance.now() };
+    var start = tile.touched || performance.now();
     tile.touched = 0;
+    if (!send({ type: 'set', id: id, entity: entity, state: wanted })) return;
+    pending[id] = { entity: entity, state: wanted, start: start };
     draw(entity, { state: wanted });
     setTimeout(function () { giveUp(id); }, CONFIRM_MS);
   }

@@ -123,3 +123,15 @@ test('unpairs only when the key was revoked', () => {
   sockets[0].receive({ type: 'error', error: 'unauthorized' });
   assert.equal(unpaired, 1);
 });
+
+test('a tap that could not be sent does not distort the next timing', async () => {
+  const { socket, tile } = connected();
+  socket.readyState = 2;
+  tile.dispatchEvent(new window.Event('mousedown'));
+  tile.click();
+  await wait(60);
+  socket.readyState = 1;
+  tile.dispatchEvent(new window.Event('mousedown'));
+  await wait(60);
+  assert.equal(socket.last('timing').kind, 'tap_feedback');
+});
