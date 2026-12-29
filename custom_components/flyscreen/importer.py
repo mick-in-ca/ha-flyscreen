@@ -13,6 +13,8 @@ from .layout import LAYOUT_SCHEMA
 
 _LOGGER = logging.getLogger(__name__)
 _TILE_TYPE_SET = set(TILE_TYPES)
+MAX_CARD_DEPTH = 16
+MAX_SKIPPED = 200
 
 
 def _valid_entity_id(value: Any) -> str | None:
@@ -39,9 +41,14 @@ def _walk_card(
     tiles: list[dict[str, Any]],
     skipped_entities: list[str],
     skipped_cards: list[str],
+    depth: int = 0,
 ) -> bool:
-    """Extract entities recursively from one Lovelace card. Returns True if any supported tile was added."""
-    if not isinstance(card, dict):
+    """Extract entities recursively from one Lovelace card.
+
+    Returns True if any supported tile was added. For `conditional` cards, only
+    the displayed `card` is inspected (`conditions[].entity` is not imported).
+    """
+    if not isinstance(card, dict) or depth > MAX_CARD_DEPTH:
         return False
 
     card_type = str(card.get("type", "unknown"))
@@ -59,7 +66,8 @@ def _walk_card(
         seen.add(entity_id)
         domain = entity_id.partition(".")[0]
         if domain not in _TILE_TYPE_SET:
-            skipped_entities.append(entity_id)
+            if len(skipped_entities) < MAX_SKIPPED:
+                skipped_entities.append(entity_id)
             return
         tile: dict[str, Any] = {"entity": entity_id, "type": domain}
         name = _clean_name(raw_name)
@@ -82,17 +90,21 @@ def _walk_card(
                 record(item.get("entity"), item.get("name"))
 
     if isinstance(card.get("card"), dict):
-        if _walk_card(card["card"], seen, tiles, skipped_entities, skipped_cards):
+        if _walk_card(card["card"], seen, tiles, skipped_entities, skipped_cards, depth + 1):
             added_any = True
 
     for key in ("cards", "elements"):
         children = card.get(key)
         if isinstance(children, list):
             for child in children:
-                if _walk_card(child, seen, tiles, skipped_entities, skipped_cards):
+                if _walk_card(child, seen, tiles, skipped_entities, skipped_cards, depth + 1):
                     added_any = True
 
-    if not added_any and card_type not in ("vertical-stack", "horizontal-stack", "grid", "conditional"):
+    if (
+        not added_any
+        and card_type not in ("vertical-stack", "horizontal-stack", "grid", "conditional")
+        and len(skipped_cards) < MAX_SKIPPED
+    ):
         skipped_cards.append(card_type)
     return added_any
 

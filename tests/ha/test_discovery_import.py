@@ -56,8 +56,8 @@ async def test_zeroconf_discovery_pairs_without_light(hass, aioclient_mock):
     assert aioclient_mock.mock_calls[0][2]["code"] == "654321"
 
 
-async def test_zeroconf_updates_host_for_existing_panel(hass, entry):
-    """Rediscovering an already-paired panel updates its stored IP without re-pairing."""
+async def test_zeroconf_ignores_existing_panel_without_rewriting_host(hass, entry):
+    """Unauthenticated mDNS packets must not overwrite a paired panel's stored host."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN,
         context={"source": SOURCE_ZEROCONF},
@@ -65,15 +65,28 @@ async def test_zeroconf_updates_host_for_existing_panel(hass, entry):
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
-    assert entry.data[CONF_HOST] == "192.0.2.99"
+    assert entry.data[CONF_HOST] == "192.0.2.5"
 
 
-async def test_zeroconf_invalid_address_aborts(hass):
-    """A discovery packet without a valid IP aborts safely."""
-    bad = SimpleNamespace(ip_address="not-an-ip", properties={}, name="Bad._flyscreen._tcp.local.")
+@pytest.mark.parametrize(
+    "bad_ip",
+    ["not-an-ip", "127.0.0.1", "169.254.1.2", "0.0.0.0", "::", "224.0.0.1"],  # noqa: S104
+)
+async def test_zeroconf_invalid_address_aborts(hass, bad_ip):
+    """A discovery packet without a valid unicast IP aborts safely."""
+    bad = SimpleNamespace(ip_address=bad_ip, properties={}, name="Bad._flyscreen._tcp.local.")
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_ZEROCONF}, data=bad)
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "invalid_discovery_info"
+
+
+async def test_zeroconf_rejects_mismatched_panel_id(hass, aioclient_mock):
+    """If the paired panel reports a different ID than advertised, pairing is refused."""
+    aioclient_mock.post(PAIR_URL, json={**PANEL, "id": "panel-9999"})
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_ZEROCONF}, data=_discovery())
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"code": "123456"})
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "not_a_panel"}
 
 
 async def test_zeroconf_falls_back_to_address_step(hass, aioclient_mock):
@@ -134,7 +147,7 @@ async def test_build_area_layout_orders_and_filters(hass):
     add("light.living_lamp", "off", {"friendly_name": "Lamp"}, area_id=living.id)
     add("light.disabled", "off", disabled_by=er.RegistryEntryDisabler.USER, area_id=kitchen.id)
     add("light.hidden", "off", hidden_by=er.RegistryEntryHider.USER, area_id=kitchen.id)
-    add("light.offline", "unavailable", area_id=kitchen.id)
+    add("light.offline", "unavailable", {"friendly_name": "Offline lamp"}, area_id=kitchen.id)
     add("media_player.tv", "playing", area_id=living.id)
     add("switch.unassigned", "off", {"friendly_name": "Hall plug"})
 
@@ -144,14 +157,21 @@ async def test_build_area_layout_orders_and_filters(hass):
     assert layout["tiles"] == [
         {"entity": "climate.kitchen_ac", "type": "climate", "span": 2},
         {"entity": "light.kitchen_main", "type": "light"},
+        {"entity": "light.offline", "type": "light"},
         {"entity": "sensor.kitchen_temp", "type": "sensor"},
         {"entity": "light.living_lamp", "type": "light"},
         {"entity": "switch.unassigned", "type": "switch"},
     ]
 
 
-async def test_load_layout_falls_back_to_area_layout_without_light(hass):
-    """Entries paired without CONF_LIGHT automatically get the HA area layout."""
+async def test_load_layout_persists_generated_area_layout_and_handles_empty(hass, tmp_path):
+    """Generated area layouts are saved to disk; empty HA instances return tiles: []."""
+    hass.config.config_dir = str(tmp_path)
+    no_light_entry = MockConfigEntry(domain=DOMAIN, unique_id="panel-0003", data={CONF_HOST: "192.0.2.30"})
+
+    empty_layout, _ = await async_load_layout(hass, no_light_entry)
+    assert empty_layout["tiles"] == []
+
     area_reg = ar.async_get(hass)
     entity_reg = er.async_get(hass)
     area = area_reg.async_create("Lounge")
@@ -159,10 +179,10 @@ async def test_load_layout_falls_back_to_area_layout_without_light(hass):
     entity_reg.async_update_entity(ent.entity_id, area_id=area.id)
     hass.states.async_set(ent.entity_id, "on")
 
-    no_light_entry = MockConfigEntry(domain=DOMAIN, unique_id="panel-0003", data={CONF_HOST: "192.0.2.30"})
     layout, theme = await async_load_layout(hass, no_light_entry)
     assert layout["tiles"] == [{"entity": "light.lounge_lamp", "type": "light"}]
     assert theme["id"] == "minimal"
+    assert (tmp_path / "flyscreen" / "panel-0003.json").is_file()
 
 
 def test_extract_tiles_from_lovelace_sections_and_nested_cards():
@@ -234,6 +254,16 @@ def test_extract_tiles_from_lovelace_empty_and_truncation():
     capped = extract_tiles_from_lovelace(many, max_tiles=3)
     assert capped["imported_count"] == 3
     assert capped["truncated_count"] == 2
+
+
+def test_extract_tiles_caps_nesting_depth():
+    """Deeply nested stacks stop at MAX_CARD_DEPTH instead of raising RecursionError."""
+    card = {"type": "button", "entity": "light.deep"}
+    for _ in range(30):
+        card = {"type": "vertical-stack", "cards": [card]}
+    result = extract_tiles_from_lovelace({"views": [{"cards": [card]}]})
+    assert result["layout"] is None
+    assert result["imported_count"] == 0
 
 
 async def test_import_and_generate_ws_commands(hass, entry, hass_ws_client):

@@ -7,7 +7,7 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT, STATE_UNAVAILABLE
+from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
@@ -91,8 +91,13 @@ def default_layout(entry: ConfigEntry) -> dict[str, Any]:
     }
 
 
-def _sensor_is_useful(state: Any) -> bool:
+def _sensor_is_useful(entity_entry: Any, state: Any) -> bool:
     """Keep sensors with measurements/device classes so auto-layout skips noise."""
+    if getattr(entity_entry, "unit_of_measurement", None):
+        return True
+    reg_class = getattr(entity_entry, "device_class", None) or getattr(entity_entry, "original_device_class", None)
+    if isinstance(reg_class, str) and reg_class in _SENSOR_CLASSES:
+        return True
     if state is None:
         return False
     attrs = state.attributes
@@ -123,9 +128,7 @@ def build_area_layout(
         if domain not in _DOMAIN_ORDER:
             continue
         state = hass.states.get(entity_entry.entity_id)
-        if state is None or state.state == STATE_UNAVAILABLE:
-            continue
-        if domain == "sensor" and not _sensor_is_useful(state):
+        if domain == "sensor" and not _sensor_is_useful(entity_entry, state):
             continue
 
         area_id = entity_entry.area_id
@@ -140,7 +143,12 @@ def build_area_layout(
         tile: dict[str, Any] = {"entity": entity_entry.entity_id, "type": domain}
         if domain == "climate":
             tile["span"] = 2
-        display_name = state.name or entity_entry.entity_id
+        display_name = (
+            (state.name if state is not None else None)
+            or entity_entry.name
+            or entity_entry.original_name
+            or entity_entry.entity_id
+        )
         candidates.append((unassigned, area_key, _DOMAIN_ORDER[domain], display_name.lower(), tile))
 
     if not candidates:
@@ -148,6 +156,14 @@ def build_area_layout(
     candidates.sort(key=lambda item: item[:4])
     tiles = [item[4] for item in candidates[:max_tiles]]
     return LAYOUT_SCHEMA({"version": 1, "theme": theme if theme in THEMES else DEFAULT_THEME, "tiles": tiles})
+
+
+def _save_layout_sync(path: Path, layout: dict[str, Any]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(layout, indent=2) + "\n", encoding="utf-8")
+    except OSError as err:
+        _LOGGER.warning("Could not save generated Flyscreen layout %s: %s", path, err)
 
 
 def _candidate_paths(hass: HomeAssistant, entry: ConfigEntry) -> list[Path]:
@@ -181,15 +197,21 @@ def _load_theme_sync(theme_id: str) -> dict[str, Any]:
 async def async_load_layout(
     hass: HomeAssistant, entry: ConfigEntry, *, fallback: bool = True
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """Load the panel's layout and theme metadata, falling back to single light or HA areas."""
-    layout = await hass.async_add_executor_job(_load_layout_sync, _candidate_paths(hass, entry))
+    """Load the panel's layout and theme metadata, falling back to single light or saved HA area layout."""
+    paths = _candidate_paths(hass, entry)
+    layout = await hass.async_add_executor_job(_load_layout_sync, paths)
     if layout is None:
         if not fallback:
             return None
         if entry.data.get(CONF_LIGHT):
             layout = default_layout(entry)
         else:
-            layout = build_area_layout(hass) or default_layout(entry)
+            generated = build_area_layout(hass)
+            if generated is not None:
+                layout = generated
+                await hass.async_add_executor_job(_save_layout_sync, paths[0], generated)
+            else:
+                layout = default_layout(entry)
     theme = await hass.async_add_executor_job(_load_theme_sync, layout["theme"])
     return layout, theme
 

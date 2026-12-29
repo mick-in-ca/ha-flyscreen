@@ -49,18 +49,26 @@ class FlyscreenConfigFlow(ConfigFlow, domain=DOMAIN):
         self._entered: dict[str, Any] = {}
         self._discovered_host: str | None = None
         self._discovered_name: str = "Flyscreen panel"
+        self._discovered_id: str | None = None
 
     async def async_step_zeroconf(self, discovery_info: ZeroconfServiceInfo) -> ConfigFlowResult:
         """Handle a panel discovered over Zeroconf on the local network."""
         try:
-            host = str(ipaddress.ip_address(str(discovery_info.ip_address)))
+            ip = ipaddress.ip_address(str(discovery_info.ip_address))
         except ValueError:
             return self.async_abort(reason="invalid_discovery_info")
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            return self.async_abort(reason="invalid_discovery_info")
+        host = str(ip)
         props = discovery_info.properties or {}
         raw_id = str(props.get("id", "")).strip()
         if raw_id and _PANEL_ID_RE.match(raw_id):
             await self.async_set_unique_id(raw_id)
-            self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+            # Do not rewrite CONF_HOST from unauthenticated mDNS announcements.
+            self._abort_if_unique_id_configured()
+            self._discovered_id = raw_id
+        else:
+            self._discovered_id = None
         raw_name = str(props.get("name", "")).strip() or discovery_info.name.removesuffix("._flyscreen._tcp.local.")
         name = (raw_name.strip() or host)[:80]
         self._discovered_host = host
@@ -144,6 +152,8 @@ class FlyscreenConfigFlow(ConfigFlow, domain=DOMAIN):
         pairing.add(hash_key(key))
         try:
             panel = await async_pair(self.hass, self._entered[CONF_HOST], self._entered[CONF_CODE], key, url)
+            if self._discovered_id is not None and panel["id"] != self._discovered_id:
+                raise PairingError("not_a_panel")
         except BaseException:
             pairing.discard(hash_key(key))
             raise
