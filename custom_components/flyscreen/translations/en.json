@@ -1,0 +1,43 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add a panel",
+        "description": "Open the Flyscreen app on the tablet. It shows an IP address and a code.",
+        "data": {
+          "host": "IP address",
+          "code": "Code",
+          "light": "Light to show"
+        }
+      },
+      "address": {
+        "title": "Home Assistant address",
+        "description": "The panel accepted the code but could not find Home Assistant. Enter the address you use at home, for example http://192.168.1.10:8123.",
+        "data": {
+          "url": "Address"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "No panel answered at that address. Check that the tablet shows the code and is on the same network.",
+      "cannot_reach_ha": "The panel could not open that address. Try another one.",
+      "invalid_url": "Start the address with http:// or https://.",
+      "not_a_panel": "Something else answered at that address. Check the IP address on the tablet.",
+      "too_many_attempts": "Too many wrong codes. Enter the new code shown on the tablet.",
+      "unsupported_protocol": "The app on the tablet and this integration do not match. Update both.",
+      "wrong_code": "That code is wrong or has expired. Enter the code now shown on the tablet."
+    },
+    "abort": {
+      "paired_again": "This panel was already added. It has been paired again and is ready to use."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "load": { "name": "Load time" },
+      "tap_feedback": { "name": "Tap feedback time" },
+      "tap_result": { "name": "Tap result time" },
+      "webview": { "name": "WebView version" },
+      "os_version": { "name": "Android version" }
+    }
+  }
+}

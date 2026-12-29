@@ -1,0 +1,13 @@
+{
+  "name": "ha-flyscreen-tests",
+  "private": true,
+  "description": "Test tools for the panel page. The page itself has no dependencies.",
+  "license": "GPL-3.0-only",
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "acorn": "^8.19.2",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.1",
+    "jsdom": "^26.1.0"
+  }
+}

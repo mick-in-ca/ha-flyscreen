@@ -7,6 +7,14 @@
 - **Panel page** (plain HTML/CSS/JS, no framework): draws a layout in a theme. Served by the integration, so page updates need no tablet work.
 - **Android app** (Kotlin, minSdk 23): full-screen WebView, screen dimming and wake, sensors, start on boot. Never replaces the launcher.
 
+## Repository
+One repository, because the integration and the apps share the pairing and data format in [protocol.md](protocol.md).
+
+- `custom_components/flyscreen/`: the integration, with the panel page in `frontend/`.
+- `apps/android/`: the Android app. Other apps would go beside it.
+- `tests/` and `justfile`: `just test` and `just lint` run the same checks locally and in CI.
+- Each release has one version and two files: a zip with only the integration, which HACS downloads, and the signed APK. The app and integration compare protocol versions, so the tablet only needs an update when that changes.
+
 ## Pairing
 - Tablet shows a 6-digit code and its IP address. You enter both in HA on your phone.
 - Where the network allows it, HA discovers the tablet and you only enter the code. Docker bridge networking usually blocks discovery, so entering the IP always stays available.
