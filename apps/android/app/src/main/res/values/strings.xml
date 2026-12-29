@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Flyscreen</string>
+    <string name="pairing_title">Pair with Home Assistant</string>
+    <string name="pairing_instructions">In Home Assistant, add the Flyscreen integration and enter the IP address and code below.</string>
+    <string name="ip_label">IP address</string>
+    <string name="code_label">Code</string>
+    <string name="no_ip">Not connected to Wi-Fi</string>
+    <string name="waiting_for_ha">Waiting for Home Assistant…</string>
+    <string name="new_code">New code</string>
+</resources>

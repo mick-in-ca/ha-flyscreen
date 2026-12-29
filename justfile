@@ -20,6 +20,14 @@ test-ha *args:
 test-page:
     node --test tests/page/*.test.js
 
+# Tests the Android app's Kotlin code (needs Android SDK).
+test-android:
+    cd apps/android && ./gradlew --no-daemon testDebugUnitTest
+
+# Builds the debug Android APK (needs Android SDK).
+build-android:
+    cd apps/android && ./gradlew --no-daemon lintDebug assembleDebug
+
 # Checks style and that the page only uses JavaScript old tablets understand.
 lint:
     uv run --locked ruff check .
