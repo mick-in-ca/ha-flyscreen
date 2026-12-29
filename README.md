@@ -22,7 +22,7 @@ just serve-apk      # download latest CI debug APK and serve it over Wi-Fi
 
 You don't need the Android SDK or a USB cable:
 
-1. Run `just serve-apk` (needs `gh` signed in) and open the printed `http://<ip>:8000/app-debug.apk` URL on your tablet.
+1. On a trusted Wi-Fi network, run `just serve-apk` (needs `gh` signed in; defaults to the latest `main` build, or pass a run ID) and open the printed `http://<ip>:8000/app-debug.apk` URL on your tablet.
 2. Tap the download to install (on Android 6, turn on **Settings → Security → Unknown sources**). Stop the server with `Ctrl-C`.
    - This is a test-only debug APK signed with a different key on each CI run, so uninstall the old copy before installing a newer one.
-3. Run `just dev`, open `http://localhost:8123`, add **Flyscreen**, and enter the IP and 6-digit code shown on the tablet. If Home Assistant asks for its address, use `http://<ip>:8123`.
+3. Run `just dev`, then on your computer or phone open `http://localhost:8123`, add **Flyscreen**, and enter the IP and 6-digit code shown on the tablet. Make sure your computer's firewall allows the tablet to reach port `8123`; if Home Assistant asks for its address, use `http://<ip>:8123`.
