@@ -230,10 +230,15 @@ class MainActivity : Activity() {
     }
 
     private fun applySettings(next: PanelSettings) {
+        val prev = currentSettings
         currentSettings = next
-        setKeepScreenOn(true)
-        applyScreenBrightness(next.brightnessFraction)
-        resetIdleTimer()
+        if (next.brightness != prev.brightness) {
+            applyScreenBrightness(next.brightnessFraction)
+        }
+        if (next.idleTimeoutSeconds != prev.idleTimeoutSeconds) {
+            setKeepScreenOn(true)
+            resetIdleTimer()
+        }
     }
 
     private fun launchShortcutApp(): Boolean {
