@@ -16,7 +16,6 @@
   var message = document.getElementById('message');
   var drawer = document.getElementById('drawer');
   var drawerScrim = document.getElementById('drawer-scrim');
-  var drawerTab = document.getElementById('drawer-tab');
   var drawerClose = document.getElementById('drawer-close');
   var drawerStatus = document.getElementById('drawer-status');
   var drawerStatusText = document.getElementById('drawer-status-text');
@@ -83,7 +82,6 @@
    */
   function setStatus(status) {
     if (drawerStatus) drawerStatus.className = 'drawer-status is-' + status;
-    if (drawerTab) drawerTab.className = 'drawer-tab is-' + status;
     if (drawerStatusText) {
       if (status === 'connected') drawerStatusText.textContent = 'Connected';
       else if (status === 'error') drawerStatusText.textContent = 'Error';
@@ -104,27 +102,37 @@
       drawerScrim.classList.toggle('is-open', drawerOpen);
       drawerScrim.setAttribute('aria-hidden', String(!drawerOpen));
     }
-    if (drawerTab) drawerTab.setAttribute('aria-expanded', String(drawerOpen));
     if (drawerOpen) updateMeta();
+  }
+
+  /**
+   * Remembers the chosen theme in the URL query string so pull-to-reload preserves it
+   * without needing WebView DOM storage enabled.
+   * @param {string} themeId
+   */
+  function rememberTheme(themeId) {
+    if (!window.history || !window.history.replaceState) return;
+    window.history.replaceState(null, '', location.pathname + '?theme=' + themeId);
   }
 
   /**
    * Wires drawer buttons, right-edge swipe, and pull-down-to-reload touch gestures.
    */
   function setupGestures() {
-    if (drawerTab) drawerTab.addEventListener('click', function () { setDrawerOpen(!drawerOpen); });
     if (drawerClose) drawerClose.addEventListener('click', function () { setDrawerOpen(false); });
     if (drawerScrim) drawerScrim.addEventListener('click', function () { setDrawerOpen(false); });
     if (drawerReload) drawerReload.addEventListener('click', function () { location.reload(); });
     if (comicBtn) {
       comicBtn.addEventListener('click', function () {
         themeOverride = 'comic';
+        rememberTheme('comic');
         applyTheme('comic');
       });
     }
     if (minimalBtn) {
       minimalBtn.addEventListener('click', function () {
         themeOverride = 'minimal';
+        rememberTheme('minimal');
         applyTheme('minimal');
       });
     }
@@ -150,7 +158,7 @@
       startY = touch.clientY;
       tracking = true;
       pullReady = false;
-      edgeSwipe = !drawerOpen && startX >= window.innerWidth - 36;
+      edgeSwipe = !drawerOpen && startX >= window.innerWidth - 40;
     });
 
     document.addEventListener('touchmove', function (event) {
@@ -159,7 +167,7 @@
       var dx = touch.clientX - startX;
       var dy = touch.clientY - startY;
 
-      if (edgeSwipe && dx < -45 && Math.abs(dx) > Math.abs(dy)) {
+      if (edgeSwipe && dx < -40 && Math.abs(dx) > Math.abs(dy)) {
         tracking = false;
         setDrawerOpen(true);
         return;

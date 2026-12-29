@@ -5,7 +5,7 @@ body {
   -webkit-tap-highlight-color: transparent;
   -webkit-user-select: none;
   user-select: none;
-  padding: 6px 26px 6px 6px;
+  padding: 6px;
   overflow-x: hidden;
 }
 
@@ -73,20 +73,7 @@ button.tile { cursor: pointer; }
 }
 .pull-indicator.is-visible { opacity: 1; }
 
-/* Right-edge flap drawer */
-.drawer-tab {
-  position: fixed;
-  top: 50%;
-  right: 0;
-  width: 24px;
-  height: 76px;
-  margin-top: -38px;
-  padding: 0;
-  border-right: 0;
-  font: 700 16px/1 sans-serif;
-  z-index: 20;
-  cursor: pointer;
-}
+/* Right-edge swipe drawer (hidden until swiped from right edge) */
 .drawer-scrim {
   position: fixed;
   top: 0;
@@ -230,23 +217,6 @@ body.theme-minimal .pull-indicator {
   color: #f1efe8;
   border: 1px solid #2c313a;
 }
-body.theme-minimal .drawer-tab {
-  background: #1c1f24;
-  color: #b8b6af;
-  border: 1px solid #2c313a;
-  border-right: 0;
-  border-radius: 8px 0 0 8px;
-}
-body.theme-minimal .drawer-tab.is-connecting {
-  background: #f59e0b;
-  border-color: #f59e0b;
-  color: #111315;
-}
-body.theme-minimal .drawer-tab.is-error {
-  background: #ef4444;
-  border-color: #ef4444;
-  color: #ffffff;
-}
 body.theme-minimal .drawer {
   background: #171a1f;
   color: #f1efe8;
@@ -325,22 +295,6 @@ body.theme-comic .pull-indicator {
   border: 3px solid #141414;
   box-shadow: 4px 4px 0 #141414;
   text-transform: uppercase;
-}
-body.theme-comic .drawer-tab {
-  background: #ff595e;
-  color: #ffffff;
-  border: 3px solid #141414;
-  border-right: 0;
-  border-radius: 8px 0 0 8px;
-  box-shadow: -3px 3px 0 #141414;
-}
-body.theme-comic .drawer-tab.is-connecting {
-  background: #ffd60a;
-  color: #141414;
-}
-body.theme-comic .drawer-tab.is-error {
-  background: #ef4444;
-  color: #ffffff;
 }
 body.theme-comic .drawer {
   background: #fff4d6;

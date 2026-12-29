@@ -87,13 +87,19 @@ test('says hello with the key and draws the light with drawer status', async () 
   assert.equal(load.layout_version, 1);
 });
 
-test('drawer opens from edge tab, switches theme live and closes on scrim', () => {
+test('drawer opens on right-edge swipe, keeps theme in URL and closes on scrim', () => {
   connected();
   const drawer = window.document.getElementById('drawer');
-  window.document.getElementById('drawer-tab').click();
+  const start = new window.Event('touchstart');
+  start.touches = [{ clientX: window.innerWidth - 10, clientY: 200 }];
+  const move = new window.Event('touchmove');
+  move.touches = [{ clientX: window.innerWidth - 80, clientY: 205 }];
+  window.document.dispatchEvent(start);
+  window.document.dispatchEvent(move);
   assert.ok(drawer.classList.contains('is-open'));
   window.document.getElementById('theme-comic-btn').click();
   assert.equal(window.document.body.className, 'theme-comic');
+  assert.equal(window.location.search, '?theme=comic');
   assert.ok(window.document.getElementById('drawer-meta').textContent.includes('comic'));
   window.document.getElementById('drawer-scrim').click();
   assert.ok(!drawer.classList.contains('is-open'));
