@@ -448,6 +448,9 @@ class Panel:
 
     @callback
     def _async_condition_state_changed(self, _event: Event[EventStateChangedData]) -> None:
+        # In 4d, visibility flips intentionally recompile in memory and push a full
+        # `welcome` (unchanged evaluations emit nothing); incremental in-place
+        # hide/show diffs are deferred to 4e alongside frontend `views` rendering.
         if not self.dashboard or self._raw_dashboard_config is None:
             return
         theme_id = self.settings[CONF_THEME]
@@ -608,8 +611,12 @@ class Panel:
         if not isinstance(dashboard_id, str):
             raise ValueError("invalid_dashboard")
 
+        expected_gen = self._dashboard_generation
+
         if dashboard_id == "":
             layout, theme = await async_load_layout(self.hass, self.entry)
+            if self._dashboard_generation != expected_gen:
+                return False
             self.hass.config_entries.async_update_entry(self.entry, options={**self.entry.options, CONF_DASHBOARD: ""})
             self._dashboard_generation += 1
             self.dashboard = ""
@@ -624,9 +631,13 @@ class Panel:
 
         url_path = dashboard_url_path(dashboard_id)
         raw_config = await async_load_lovelace_dashboard(self.hass, url_path, force=True)
+        if self._dashboard_generation != expected_gen:
+            return False
         theme_id = self.settings[CONF_THEME]
         compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=theme_id)
         theme = await async_load_theme(self.hass, theme_id)
+        if self._dashboard_generation != expected_gen:
+            return False
 
         self.hass.config_entries.async_update_entry(
             self.entry, options={**self.entry.options, CONF_DASHBOARD: dashboard_id}

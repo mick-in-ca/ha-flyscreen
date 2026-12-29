@@ -586,3 +586,170 @@ async def test_inflight_lovelace_reload_ignored_after_unbind(hass, entry):
     assert panel.entities == [LIGHT]
     assert panel._unsub_lovelace is None
     assert panel._unsub_condition_states is None
+
+
+async def test_concurrent_bind_race_discards_stale_result(hass, entry):
+    """A slow bind finishing after a newer bind must return False and leave newer state intact."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockingDashboard(FakeDashboard):
+        async def async_load(self, force=False):
+            self.load_calls.append(force)
+            started.set()
+            await release.wait()
+            return self.data
+
+    slow = BlockingDashboard(
+        "Slow",
+        "storage",
+        _sections_config("Slow", [{"title": "Main", "cards": [{"type": "tile", "entity": "light.slow"}]}]),
+    )
+    fast = FakeDashboard(
+        "Fast",
+        "storage",
+        _sections_config("Fast", [{"title": "Main", "cards": [{"type": "tile", "entity": "light.fast"}]}]),
+    )
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={"slow": slow, "fast": fast})
+    hass.states.async_set("light.slow", "off")
+    hass.states.async_set("light.fast", "on")
+
+    panel = entry.runtime_data
+    slow_task = asyncio.create_task(panel.async_bind_dashboard("slow"))
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    # Newer bind completes while slow bind is still awaiting load
+    assert await panel.async_bind_dashboard("fast") is True
+    assert panel.dashboard == "fast"
+    assert entry.options[CONF_DASHBOARD] == "fast"
+    assert panel.entities == ["light.fast"]
+
+    # Now let the stale bind finish; it must bail out without overwriting fast
+    release.set()
+    assert await slow_task is False
+    assert panel.dashboard == "fast"
+    assert entry.options[CONF_DASHBOARD] == "fast"
+    assert panel.entities == ["light.fast"]
+
+
+async def test_startup_compile_failure_falls_back_cleanly(hass, monkeypatch, open_socket):
+    """If compile_lovelace_dashboard raises during startup, setup falls back to disk/light layout."""
+    hass.states.async_set(LIGHT, "off", {"friendly_name": "Sofa"})
+    dash = FakeDashboard(
+        "Broken",
+        "storage",
+        _sections_config("Broken", [{"title": "Main", "cards": [{"type": "tile", "entity": "light.broken"}]}]),
+    )
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={"broken": dash})
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("compiler bug")
+
+    monkeypatch.setattr("custom_components.flyscreen.compile_lovelace_dashboard", boom)
+
+    cfg = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="panel-compile-fail-1",
+        title="Compile fail panel",
+        data={CONF_HOST: "192.0.2.12", CONF_KEY_HASH: hash_key(KEY), CONF_LIGHT: LIGHT},
+        options={CONF_DASHBOARD: "broken"},
+    )
+    cfg.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+
+    panel = cfg.runtime_data
+    assert panel.dashboard == "broken"
+    assert panel._raw_dashboard_config is None
+    assert panel.entities == [LIGHT]
+    socket = await open_socket()
+    welcome = await socket.receive_json()
+    assert welcome["layout"]["tiles"] == [{"entity": LIGHT, "type": "light", "name": "Sofa"}]
+
+
+@pytest.mark.parametrize("bad_value", [123, ["wall"], {"url_path": "wall"}, True])
+async def test_startup_non_string_dashboard_option_treated_as_unbound(hass, bad_value):
+    """Malformed non-string CONF_DASHBOARD options are treated as unbound instead of crashing."""
+    hass.states.async_set(LIGHT, "off", {"friendly_name": "Sofa"})
+    cfg = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="panel-bad-opt-1",
+        title="Bad opt panel",
+        data={CONF_HOST: "192.0.2.13", CONF_KEY_HASH: hash_key(KEY), CONF_LIGHT: LIGHT},
+        options={CONF_DASHBOARD: bad_value},
+    )
+    cfg.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+
+    panel = cfg.runtime_data
+    assert panel.dashboard == ""
+    assert panel._unsub_lovelace is None
+    assert panel.entities == [LIGHT]
+
+
+async def test_self_conditioned_tile_emits_state_when_visible_and_hides_cleanly(hass, open_socket):
+    """A visible tile that is also its own condition sends state updates while visible and hides on flip."""
+    dash = FakeDashboard(
+        "SelfCond",
+        "storage",
+        _sections_config(
+            "SelfCond",
+            [
+                {
+                    "title": "Alerts",
+                    "cards": [
+                        {
+                            "type": "tile",
+                            "entity": "light.beacon",
+                            "visibility": [{"condition": "state", "entity": "light.beacon", "state": "on"}],
+                        }
+                    ],
+                }
+            ],
+        ),
+    )
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={"self": dash})
+    hass.states.async_set("light.beacon", "on", {"brightness": 128})
+
+    cfg = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="panel-self-1",
+        title="Self condition panel",
+        data={CONF_HOST: "192.0.2.14", CONF_KEY_HASH: hash_key(KEY), CONF_LIGHT: LIGHT},
+        options={CONF_DASHBOARD: "self"},
+    )
+    cfg.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+
+    panel = cfg.runtime_data
+    assert panel.entities == ["light.beacon"]
+    assert panel._condition_entities == ["light.beacon"]
+
+    socket = await open_socket()
+    welcome = await socket.receive_json()
+    assert [t["entity"] for t in welcome["layout"]["tiles"]] == ["light.beacon"]
+
+    # Brightness change while still on sends a state update and does NOT trigger a full welcome
+    hass.states.async_set("light.beacon", "on", {"brightness": 255})
+    await hass.async_block_till_done()
+    msg = await _recv_with_timeout(socket)
+    assert msg == {"type": "state", "entity": "light.beacon", "state": {"state": "on", "brightness": 100}}
+    with pytest.raises(TimeoutError):
+        await _recv_with_timeout(socket, wait_seconds=0.05)
+
+    # Flipping off hides the tile via welcome and revokes control
+    hass.states.async_set("light.beacon", "off")
+    await hass.async_block_till_done()
+    seen_types = []
+    while True:
+        try:
+            event_msg = await _recv_with_timeout(socket, wait_seconds=0.05)
+        except TimeoutError:
+            break
+        seen_types.append(event_msg["type"])
+        if event_msg["type"] == "welcome":
+            assert event_msg["layout"]["tiles"] == []
+    assert "welcome" in seen_types
+    assert await panel.async_set("light.beacon", state="on") is False

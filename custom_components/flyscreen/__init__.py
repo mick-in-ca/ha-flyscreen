@@ -53,19 +53,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
         if theme_id not in THEMES:
             theme_id = DEFAULT_THEME
         try:
-            raw_config = await async_load_lovelace_dashboard(hass, url_path, force=False)
-        except ValueError as err:
+            loaded_config = await async_load_lovelace_dashboard(hass, url_path, force=False)
+            loaded_compiled = compile_lovelace_dashboard(loaded_config, state_getter=hass.states.get, theme=theme_id)
+            theme = await async_load_theme(hass, theme_id)
+            layout = compiled_layout_or_empty(loaded_compiled, theme_id)
+        except Exception as err:
             _LOGGER.warning(
-                "Could not load bound dashboard %r for %s (%s); falling back to disk/area layout",
+                "Could not load or compile bound dashboard %r for %s (%s); falling back to disk/area layout",
                 dashboard_id,
                 entry.title,
                 err,
             )
             layout, theme = await async_load_layout(hass, entry)
         else:
-            compiled = compile_lovelace_dashboard(raw_config, state_getter=hass.states.get, theme=theme_id)
-            theme = await async_load_theme(hass, theme_id)
-            layout = compiled_layout_or_empty(compiled, theme_id)
+            raw_config = loaded_config
+            compiled = loaded_compiled
     else:
         layout, theme = await async_load_layout(hass, entry)
 
