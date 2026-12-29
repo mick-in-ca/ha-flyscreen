@@ -111,10 +111,14 @@ def _load_theme_sync(theme_id: str) -> dict[str, Any]:
     return THEME_SCHEMA(raw)
 
 
-async def async_load_layout(hass: HomeAssistant, entry: ConfigEntry) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Load the panel's layout and theme metadata, falling back to the single configured light."""
+async def async_load_layout(
+    hass: HomeAssistant, entry: ConfigEntry, *, fallback: bool = True
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Load the panel's layout and theme metadata, optionally falling back to the single configured light."""
     layout = await hass.async_add_executor_job(_load_layout_sync, _candidate_paths(hass, entry))
     if layout is None:
+        if not fallback:
+            return None
         layout = default_layout(entry)
     theme = await hass.async_add_executor_job(_load_theme_sync, layout["theme"])
     return layout, theme

@@ -41,6 +41,22 @@
       "memory_mb": { "name": "Memory usage" },
       "webview": { "name": "WebView version" },
       "os_version": { "name": "Android version" }
+    },
+    "select": {
+      "theme": { "name": "Theme" }
+    },
+    "number": {
+      "brightness": { "name": "Brightness" },
+      "idle_timeout": { "name": "Idle timeout" },
+      "return_after": { "name": "Return to panel after" }
+    },
+    "text": {
+      "wake_sensor": { "name": "Wake motion sensor" },
+      "shortcut_package": { "name": "Shortcut app package" }
+    },
+    "button": {
+      "reload_layout": { "name": "Reload layout" },
+      "wake": { "name": "Wake screen" }
     }
   }
 }

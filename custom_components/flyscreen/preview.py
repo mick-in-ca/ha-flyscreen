@@ -1,0 +1,123 @@
+"""Authenticated Home Assistant sidebar preview for Flyscreen panels."""
+
+from hashlib import sha256
+from pathlib import Path
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.components import websocket_api
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.loader import async_get_integration
+from homeassistant.util.hass_dict import HassKey
+
+from .const import CONF_THEME, DOMAIN, THEMES
+
+DATA_PREVIEW: HassKey[bool] = HassKey("flyscreen_preview_setup")
+
+
+def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
+    welcome = panel.welcome_payload()
+    return {
+        "entry_id": entry_id,
+        "title": title,
+        "connected": panel.connected,
+        "viewport": panel.viewport,
+        "layout": welcome["layout"],
+        "theme": welcome["theme"],
+        "settings": welcome["settings"],
+        "page_version": welcome["page_version"],
+        "states": welcome["states"],
+    }
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "flyscreen/panels"})
+@websocket_api.callback
+def ws_panels(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return every loaded panel with its layout, settings, viewport and live states."""
+    panels = []
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED:
+            panels.append(_panel_summary(entry.entry_id, entry.title, entry.runtime_data))
+    connection.send_result(msg["id"], {"panels": panels})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/reload",
+        vol.Required("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_reload(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Reload one panel's layout from disk and push it live to the tablet."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    panel = entry.runtime_data
+    if not await panel.async_reload_layout():
+        connection.send_error(msg["id"], "reload_failed", "Layout file is missing or invalid; keeping existing layout.")
+        return
+    connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/set_theme",
+        vol.Required("entry_id"): str,
+        vol.Required("theme"): vol.In(THEMES),
+    }
+)
+@websocket_api.callback
+def ws_set_theme(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Change a panel's theme in HA and push it live to connected tablets."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    panel = entry.runtime_data
+    panel.async_update_settings(**{CONF_THEME: msg["theme"]})
+    connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
+
+
+async def async_setup_preview(hass: HomeAssistant) -> None:
+    """Register admin WebSocket commands and, when frontend is loaded, the sidebar panel."""
+    if DATA_PREVIEW in hass.data:
+        return
+    websocket_api.async_register_command(hass, ws_panels)
+    websocket_api.async_register_command(hass, ws_reload)
+    websocket_api.async_register_command(hass, ws_set_theme)
+
+    if "frontend" in hass.config.components:
+        from homeassistant.components import panel_custom
+
+        version = str((await async_get_integration(hass, DOMAIN)).version)
+        js_path = Path(__file__).parent / "frontend" / "preview-panel.js"
+        js_hash = await hass.async_add_executor_job(lambda: sha256(js_path.read_bytes()).hexdigest()[:8])
+        await panel_custom.async_register_panel(
+            hass,
+            frontend_url_path="flyscreen",
+            webcomponent_name="flyscreen-preview-panel",
+            sidebar_title="Flyscreen",
+            sidebar_icon="mdi:tablet-dashboard",
+            module_url=f"/flyscreen/static/{version}/preview-panel.js?v={js_hash}",
+            require_admin=True,
+        )
+
+    hass.data[DATA_PREVIEW] = True

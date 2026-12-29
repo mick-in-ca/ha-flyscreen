@@ -7,8 +7,12 @@ module.exports = [
   { ignores: ['.venv/', 'dev/'] },
   js.configs.recommended,
   {
-    files: ['custom_components/flyscreen/frontend/*.js', 'tools/*.js'],
+    files: ['custom_components/flyscreen/frontend/panel.js', 'tools/*.js'],
     languageOptions: { ecmaVersion: 5, sourceType: 'script', globals: globals.browser },
+  },
+  {
+    files: ['custom_components/flyscreen/frontend/preview-panel.js'],
+    languageOptions: { ecmaVersion: 2022, sourceType: 'module', globals: globals.browser },
   },
   {
     files: ['tests/page/*.js', 'eslint.config.js'],

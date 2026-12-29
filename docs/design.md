@@ -69,7 +69,7 @@ First real tablet run over Wi-Fi against local test Home Assistant (`just dev`) 
 3. **Wall-ready client:** dim and wake (the waking touch never presses a tile), start on boot, app shortcut, recovery from crashes and Wi-Fi drops.
    - Per-panel settings appear as ordinary controls on the tablet's device page in HA, so they can be changed from a phone before the editor exists.
    - Done when it has run on a real wall for a week with no manual restarts and has woken reliably.
-4. **Setup in HA:** automatic discovery, automatic first layout, sidebar editor, preview, HA dashboard view.
+4. **Setup in HA:** automatic discovery, automatic first layout, sidebar editor, preview of unsaved edits (step 3a preview shows saved state only), HA dashboard view.
 5. **Release:** HACS packaging, signed APK, short install guide. Test a clean install from start to finish.
 
 Test against Home Assistant Container throughout.

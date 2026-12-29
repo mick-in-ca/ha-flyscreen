@@ -37,11 +37,13 @@
   var activePageVersion = '';
   var drawerOpen = false;
   var themeOverride = null;
+  var previewMode = /[?&]preview=1(?:&|$)/.test(location.search);
   var slowFrames = 0;
   var lastFrameTime = 0;
   var frameWatchUntil = 0;
   var frameWatching = false;
   var metricsTimer = null;
+  var viewportTimer = null;
 
   /**
    * Reads an optional ?theme=comic|minimal override for side-by-side comparison.
@@ -136,7 +138,10 @@
         applyTheme('minimal');
       });
     }
-    window.addEventListener('resize', updateMeta);
+    window.addEventListener('resize', function () {
+      updateMeta();
+      scheduleViewportReport();
+    });
 
     var startX = 0;
     var startY = 0;
@@ -258,6 +263,7 @@
    * @returns {boolean}
    */
   function isOnline() {
+    if (previewMode) return true;
     return !!socket && socket.readyState === 1;
   }
 
@@ -334,6 +340,7 @@
    * @param {number} start Touch timestamp in ms.
    */
   function sendCommand(entity, payload, optimistic, match, start) {
+    if (previewMode) return;
     var tile = tiles[entity];
     if (!tile) return;
     var id = ++lastId;
@@ -351,6 +358,7 @@
    * @param {string} entity
    */
   function tap(entity) {
+    if (previewMode) return;
     var tile = tiles[entity];
     if (!tile) return;
     var start = tile.touched || performance.now();
@@ -578,10 +586,27 @@
 
   /** Sends the tablet's versions and sensor readings. The app calls this when a reading changes. */
   function sendDevice() {
+    if (previewMode || !app) return;
     var device = JSON.parse(app.device());
     send({ type: 'device', info: device.info, readings: device.readings });
   }
   window.flyscreenDevice = sendDevice;
+
+  /** Reports the tablet's real CSS viewport size so HA preview matches 1:1. */
+  function reportViewport() {
+    if (previewMode || !isOnline()) return;
+    var w = window.innerWidth;
+    var h = window.innerHeight;
+    if (w >= 100 && h >= 100) {
+      send({ type: 'metrics', viewport: { width: w, height: h } });
+    }
+  }
+
+  function scheduleViewportReport() {
+    if (previewMode) return;
+    if (viewportTimer) clearTimeout(viewportTimer);
+    viewportTimer = setTimeout(reportViewport, 1000);
+  }
 
   /** Tracks slow animation frames (> 50 ms) during active UI windows so idle tablets stay quiet. */
   function watchFrames(now) {
@@ -632,21 +657,39 @@
   }
 
   /**
+   * Draws a welcome or preview payload.
+   * @param {Object} data
+   */
+  function renderWelcome(data) {
+    activeLayoutVersion = data.layout.version || 1;
+    activePageVersion = data.page_version || '';
+    applyTheme(data.settings && data.settings.theme ? data.settings.theme : (data.theme ? data.theme.id : data.layout.theme));
+    setStatus('connected');
+    list.innerHTML = '';
+    tiles = {};
+    pending = {};
+    data.layout.tiles.forEach(build);
+    Object.keys(data.states).forEach(function (entity) {
+      if (previewMode) {
+        if (tiles[entity]) {
+          tiles[entity].confirmed = data.states[entity];
+          draw(entity, data.states[entity]);
+        }
+      } else {
+        confirm(entity, data.states[entity]);
+      }
+    });
+    say('');
+  }
+
+  /**
    * @param {Object} data Message from Home Assistant.
    */
   function receive(data) {
     if (data.type === 'welcome') {
       retry = RETRY_MIN_MS;
-      activeLayoutVersion = data.layout.version || 1;
-      activePageVersion = data.page_version || '';
-      applyTheme(data.theme ? data.theme.id : data.layout.theme);
-      setStatus('connected');
-      list.innerHTML = '';
-      tiles = {};
-      pending = {};
-      data.layout.tiles.forEach(build);
-      Object.keys(data.states).forEach(function (entity) { confirm(entity, data.states[entity]); });
-      say('');
+      renderWelcome(data);
+      if (data.settings && app && app.settings) app.settings(JSON.stringify(data.settings));
       if (!loaded) {
         timeUntilPainted('load', 0);
         loaded = true;
@@ -657,7 +700,19 @@
         disconnectedAt = 0;
         startFrameWatch(1500);
       }
+      reportViewport();
       sendDevice();
+    } else if (data.type === 'settings' && data.settings) {
+      if (data.settings.theme && ALLOWED_THEMES[data.settings.theme]) {
+        themeOverride = null;
+        if (window.history && window.history.replaceState) {
+          window.history.replaceState(null, '', location.pathname);
+        }
+        applyTheme(data.settings.theme);
+      }
+      if (app && app.settings) app.settings(JSON.stringify(data.settings));
+    } else if (data.type === 'wake') {
+      if (app && app.wake) app.wake();
     } else if (data.type === 'state') {
       confirm(data.entity, data.state);
     } else if (data.type === 'result') {
@@ -707,8 +762,18 @@
   }
 
   setupGestures();
-  if (app) connect();
-  else {
+  if (previewMode) {
+    window.addEventListener('message', function (event) {
+      if (event.origin !== location.origin) return;
+      if (event.data && event.data.type === 'flyscreen-preview') {
+        themeOverride = null;
+        renderWelcome(event.data);
+      }
+    });
+    say('Waiting for preview data');
+  } else if (app) {
+    connect();
+  } else {
     setStatus('error');
     say('Open this page in the Flyscreen app.');
   }

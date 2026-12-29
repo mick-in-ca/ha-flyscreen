@@ -1,4 +1,4 @@
-"""One paired panel: its layout, live connections and what it reports."""
+"""One paired panel: its layout, settings, live connections and what it reports."""
 
 import asyncio
 import logging
@@ -33,8 +33,22 @@ from homeassistant.core import (
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .const import TIMING_KINDS
-from .layout import default_layout, resolve_tile_names
+from .const import (
+    CONF_BRIGHTNESS,
+    CONF_IDLE_TIMEOUT,
+    CONF_RETURN_AFTER,
+    CONF_SHORTCUT_PACKAGE,
+    CONF_THEME,
+    CONF_WAKE_SENSOR,
+    DEFAULT_BRIGHTNESS,
+    DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_RETURN_AFTER,
+    DEFAULT_VIEWPORT_HEIGHT,
+    DEFAULT_VIEWPORT_WIDTH,
+    THEMES,
+    TIMING_KINDS,
+)
+from .layout import async_load_layout, default_layout, resolve_tile_names
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +58,16 @@ MAX_QUEUED = 100
 DEFAULT_MIN_TEMP = 5.0
 DEFAULT_MAX_TEMP = 40.0
 COVER_ACTIONS = ("open_cover", "close_cover", "stop_cover")
+
+
+def _safe_int(value: Any, default: int) -> int:
+    """Return int(value) or default when stored options contain a bad value."""
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except TypeError, ValueError:
+        return default
 
 
 def percentile(samples: list[float], percent: int) -> float:
@@ -118,7 +142,7 @@ class Connection:
 
 
 class Panel:
-    """What one panel may see and do, and its latest measurements."""
+    """What one panel may see and do, its settings, and its latest measurements."""
 
     def __init__(
         self,
@@ -126,7 +150,7 @@ class Panel:
         entry: ConfigEntry,
         layout: dict[str, Any] | None = None,
         theme: dict[str, Any] | None = None,
-        page_version: str = "0.2.0",
+        page_version: str = "0.3.0",
     ) -> None:
         """Prepare the panel described by a config entry and layout."""
         self.hass = hass
@@ -142,22 +166,75 @@ class Panel:
         self.timing_meta: dict[str, dict[str, Any]] = {}
         self.slow_frames: int = 0
         self.memory_mb: float | None = None
+        saved_vp = entry.options.get("viewport")
+        if (
+            isinstance(saved_vp, dict)
+            and type(saved_vp.get("width")) is int
+            and type(saved_vp.get("height")) is int
+            and 100 <= saved_vp["width"] <= 10_000
+            and 100 <= saved_vp["height"] <= 10_000
+        ):
+            self.viewport: dict[str, int] = {"width": saved_vp["width"], "height": saved_vp["height"]}
+        else:
+            self.viewport = {"width": DEFAULT_VIEWPORT_WIDTH, "height": DEFAULT_VIEWPORT_HEIGHT}
         self._connections: set[Connection] = set()
         self._listeners: set[CALLBACK_TYPE] = set()
+        self._unsub_states: CALLBACK_TYPE | None = None
+        self._unsub_wake: CALLBACK_TYPE | None = None
 
     @property
     def connected(self) -> bool:
         """Whether a page is open."""
         return bool(self._connections)
 
+    @property
+    def settings(self) -> dict[str, Any]:
+        """Return effective per-panel settings merged from entry options and defaults."""
+        opts = self.entry.options
+        theme_id = opts.get(CONF_THEME, self.theme["id"])
+        if theme_id not in THEMES:
+            theme_id = self.theme["id"]
+        return {
+            CONF_THEME: theme_id,
+            CONF_BRIGHTNESS: _safe_int(opts.get(CONF_BRIGHTNESS), DEFAULT_BRIGHTNESS),
+            CONF_IDLE_TIMEOUT: _safe_int(opts.get(CONF_IDLE_TIMEOUT), DEFAULT_IDLE_TIMEOUT),
+            CONF_WAKE_SENSOR: str(opts.get(CONF_WAKE_SENSOR, "")),
+            CONF_SHORTCUT_PACKAGE: str(opts.get(CONF_SHORTCUT_PACKAGE, "")),
+            CONF_RETURN_AFTER: _safe_int(opts.get(CONF_RETURN_AFTER), DEFAULT_RETURN_AFTER),
+        }
+
+    def _subscribe_states(self) -> None:
+        if self._unsub_states:
+            self._unsub_states()
+        self._unsub_states = async_track_state_change_event(self.hass, self.entities, self._async_state_changed)
+
+    def _subscribe_wake(self) -> None:
+        if self._unsub_wake:
+            self._unsub_wake()
+            self._unsub_wake = None
+        sensor = self.settings[CONF_WAKE_SENSOR]
+        if sensor:
+            self._unsub_wake = async_track_state_change_event(self.hass, [sensor], self._async_wake_changed)
+
     @callback
     def async_start(self) -> CALLBACK_TYPE:
-        """Follow the panel's entities. Returns a function that stops."""
-        return async_track_state_change_event(self.hass, self.entities, self._async_state_changed)
+        """Follow the panel's entities and optional wake sensor. Returns a stop function."""
+        self._subscribe_states()
+        self._subscribe_wake()
+
+        def stop() -> None:
+            if self._unsub_states:
+                self._unsub_states()
+                self._unsub_states = None
+            if self._unsub_wake:
+                self._unsub_wake()
+                self._unsub_wake = None
+
+        return stop
 
     @callback
     def async_listen(self, listener: CALLBACK_TYPE) -> Callable[[], None]:
-        """Call `listener` whenever a report or the connection changes. Returns a function that stops."""
+        """Call `listener` whenever a report, settings or connection changes."""
         self._listeners.add(listener)
         return lambda: self._listeners.discard(listener)
 
@@ -167,28 +244,50 @@ class Panel:
             listener()
 
     @callback
-    def _async_state_changed(self, event: Event[EventStateChangedData]) -> None:
-        entity_id = event.data["entity_id"]
-        message = {
-            "type": "state",
-            "entity": entity_id,
-            "state": describe(event.data["new_state"], self._tiles_by_entity.get(entity_id)),
-        }
+    def _broadcast(self, message: dict[str, Any]) -> None:
         for connection in self._connections:
             connection.send(message)
 
     @callback
-    def async_connect(self, connection: Connection) -> None:
-        """Add a page and send it everything it needs to draw."""
-        connection.send(
+    def _async_state_changed(self, event: Event[EventStateChangedData]) -> None:
+        entity_id = event.data["entity_id"]
+        self._broadcast(
             {
-                "type": "welcome",
-                "layout": resolve_tile_names(self.hass, self.layout),
-                "theme": self.theme,
-                "page_version": self.page_version,
-                "states": self._states(),
+                "type": "state",
+                "entity": entity_id,
+                "state": describe(event.data["new_state"], self._tiles_by_entity.get(entity_id)),
             }
         )
+
+    @callback
+    def _async_wake_changed(self, event: Event[EventStateChangedData]) -> None:
+        new_state = event.data["new_state"]
+        old_state = event.data["old_state"]
+        if new_state is not None and new_state.state == STATE_ON and (old_state is None or old_state.state != STATE_ON):
+            self.async_wake()
+
+    @callback
+    def async_wake(self) -> None:
+        """Ask connected panels to wake their screen."""
+        self._broadcast({"type": "wake"})
+
+    def welcome_payload(self) -> dict[str, Any]:
+        """Build the full state/layout/settings payload sent on connect or reload."""
+        effective_settings = self.settings
+        theme_payload = {**self.theme, "id": effective_settings[CONF_THEME]}
+        return {
+            "type": "welcome",
+            "layout": resolve_tile_names(self.hass, self.layout),
+            "theme": theme_payload,
+            "settings": effective_settings,
+            "page_version": self.page_version,
+            "states": self._states(),
+        }
+
+    @callback
+    def async_connect(self, connection: Connection) -> None:
+        """Add a page and send it everything it needs to draw."""
+        connection.send(self.welcome_payload())
         self._connections.add(connection)
         self._async_notify()
 
@@ -209,6 +308,35 @@ class Panel:
             entity: describe(self.hass.states.get(entity), self._tiles_by_entity.get(entity))
             for entity in self.entities
         }
+
+    @callback
+    def async_update_settings(self, **changes: Any) -> None:
+        """Persist setting changes into entry options and push live to connected panels."""
+        merged = {**self.entry.options, **changes}
+        self.hass.config_entries.async_update_entry(self.entry, options=merged)
+        if CONF_WAKE_SENSOR in changes:
+            self._subscribe_wake()
+        self._broadcast({"type": "settings", "settings": self.settings})
+        self._async_notify()
+
+    async def async_reload_layout(self) -> bool:
+        """Re-read the panel's layout file from disk and push it live to connected panels.
+
+        Keeps the current layout and returns False if the file is missing or invalid.
+        """
+        loaded = await async_load_layout(self.hass, self.entry, fallback=False)
+        if loaded is None:
+            _LOGGER.warning("Keeping existing layout for %s after reload failed", self.entry.title)
+            return False
+        layout, theme = loaded
+        self.layout = layout
+        self.theme = theme
+        self._tiles_by_entity = {tile["entity"]: tile for tile in self.layout["tiles"]}
+        self.entities = list(self._tiles_by_entity.keys())
+        self._subscribe_states()
+        self._broadcast(self.welcome_payload())
+        self._async_notify()
+        return True
 
     def _build_service_call(
         self,
@@ -325,18 +453,31 @@ class Panel:
         self.timings[kind].append(ms)
         self.timing_meta[kind] = {
             "page_version": self.page_version,
-            "theme": theme or self.theme["id"],
+            "theme": theme or self.settings[CONF_THEME],
             "layout_version": layout_version or self.layout["version"],
         }
         self._async_notify()
 
     @callback
-    def async_add_metrics(self, *, slow_frames: int | None = None, memory_mb: float | None = None) -> None:
-        """Keep page health measurements (slow frames and JS heap memory)."""
+    def async_add_metrics(
+        self,
+        *,
+        slow_frames: int | None = None,
+        memory_mb: float | None = None,
+        viewport: dict[str, int] | None = None,
+    ) -> None:
+        """Keep page health measurements (slow frames, memory and viewport size)."""
         if slow_frames is not None:
             self.slow_frames += slow_frames
         if memory_mb is not None:
             self.memory_mb = round(memory_mb, 1)
+        if viewport is not None:
+            new_vp = {"width": viewport["width"], "height": viewport["height"]}
+            if new_vp != self.viewport:
+                self.viewport = new_vp
+                self.hass.config_entries.async_update_entry(
+                    self.entry, options={**self.entry.options, "viewport": new_vp}
+                )
         self._async_notify()
 
     @callback

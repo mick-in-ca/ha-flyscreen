@@ -267,3 +267,38 @@ test('a tap that could not be sent does not distort the next timing', async () =
   await wait(60);
   assert.equal(socket.last('timing').kind, 'tap_feedback');
 });
+
+test('handles live settings and wake messages from Home Assistant', () => {
+  let woke = 0;
+  let receivedSettings = null;
+  window.FlyscreenApp.wake = () => { woke += 1; };
+  window.FlyscreenApp.settings = (raw) => { receivedSettings = JSON.parse(raw); };
+  const { socket } = connected();
+  socket.receive({ type: 'settings', settings: { theme: 'comic', brightness: 50 } });
+  assert.equal(window.document.body.className, 'theme-comic');
+  assert.deepEqual(receivedSettings, { theme: 'comic', brightness: 50 });
+  socket.receive({ type: 'wake' });
+  assert.equal(woke, 1);
+});
+
+test('preview mode draws live data from parent and ignores taps', () => {
+  boot('http://192.0.2.10:8123/flyscreen/?preview=1');
+  assert.equal(sockets.length, 0);
+  const event = new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    data: {
+      type: 'flyscreen-preview',
+      layout: WELCOME.layout,
+      theme: WELCOME.theme,
+      settings: { theme: 'comic' },
+      page_version: '0.3.0',
+      states: WELCOME.states,
+    },
+  });
+  window.dispatchEvent(event);
+  assert.equal(window.document.body.className, 'theme-comic');
+  const tile = window.document.querySelector('.tile');
+  tile.click();
+  assert.ok(!tile.classList.contains('is-on'));
+  assert.equal(sockets.length, 0);
+});
