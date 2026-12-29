@@ -49,8 +49,8 @@ class MainActivity : Activity() {
     private var currentSettings: PanelSettings = PanelSettings()
     private var retryScheduled = false
     private var pageFailed = false
-    private var isDimmed = false
-    private var swallowingWakeGesture = false
+    private val wakeGate = WakeGate()
+    private var launchedShortcut = false
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -105,7 +105,10 @@ class MainActivity : Activity() {
         val view = webView
         if (currentPairing != null && view != null) {
             deviceReporter.start(view)
-            wakeScreen()
+            if (launchedShortcut || !wakeGate.isDimmed) {
+                launchedShortcut = false
+                wakeScreen()
+            }
         } else {
             refreshPairingUi()
             startPairingServer()
@@ -141,19 +144,15 @@ class MainActivity : Activity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (currentPairing != null) {
-            if (swallowingWakeGesture) {
-                if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                    swallowingWakeGesture = false
+            when (wakeGate.onTouchAction(ev.actionMasked)) {
+                WakeGate.TouchAction.CONSUME_AND_WAKE -> {
+                    showAwakeUi()
+                    return true
                 }
-                return true
-            }
-            if (isDimmed && ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                swallowingWakeGesture = true
-                wakeScreen()
-                return true
-            }
-            if (!isDimmed && ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                resetIdleTimer()
+                WakeGate.TouchAction.CONSUME_SWALLOWED -> return true
+                WakeGate.TouchAction.PASS_THROUGH -> {
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) resetIdleTimer()
+                }
             }
         }
         return super.dispatchTouchEvent(ev)
@@ -178,17 +177,20 @@ class MainActivity : Activity() {
     }
 
     private fun dimScreen() {
-        isDimmed = true
+        wakeGate.dim()
         dimOverlay?.visibility = View.VISIBLE
         applyScreenBrightness(DIM_BRIGHTNESS)
     }
 
-    private fun wakeScreen() {
-        isDimmed = false
-        swallowingWakeGesture = false
+    private fun showAwakeUi() {
         dimOverlay?.visibility = View.GONE
         applyScreenBrightness(currentSettings.brightnessFraction)
         resetIdleTimer()
+    }
+
+    private fun wakeScreen() {
+        wakeGate.wake()
+        showAwakeUi()
     }
 
     private fun resetIdleTimer() {
@@ -201,9 +203,9 @@ class MainActivity : Activity() {
 
     private fun applySettings(next: PanelSettings) {
         currentSettings = next
-        if (isDimmed && next.idleTimeoutSeconds == 0) {
+        if (wakeGate.isDimmed && next.idleTimeoutSeconds == 0) {
             wakeScreen()
-        } else if (!isDimmed) {
+        } else if (!wakeGate.isDimmed) {
             applyScreenBrightness(next.brightnessFraction)
             resetIdleTimer()
         }
@@ -215,10 +217,12 @@ class MainActivity : Activity() {
         val launch = packageManager.getLaunchIntentForPackage(pkg) ?: return false
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
+            launchedShortcut = true
             startActivity(launch)
             scheduleReturnAlarm()
             true
         } catch (_: Exception) {
+            launchedShortcut = false
             false
         }
     }
@@ -253,8 +257,8 @@ class MainActivity : Activity() {
 
     private fun showPairing() {
         currentPairing = null
-        isDimmed = false
-        swallowingWakeGesture = false
+        wakeGate.wake()
+        launchedShortcut = false
         dimOverlay = null
         mainHandler.removeCallbacks(retryLoad)
         mainHandler.removeCallbacks(idleDim)
@@ -428,6 +432,8 @@ class MainActivity : Activity() {
                     }
                 }
 
+                // Multi-process WebView renderer-gone callback was added in API 26;
+                // Android 6-7 run in-process where CrashHandler handles recovery.
                 override fun onRenderProcessGone(
                     view: WebView?,
                     detail: RenderProcessGoneDetail?,

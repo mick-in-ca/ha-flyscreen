@@ -6,6 +6,8 @@ import android.content.Intent
 
 /**
  * Starts Flyscreen automatically after a reboot, only when the tablet is already paired.
+ * Note: Android 10+ restricts background activity launches on BOOT_COMPLETED without
+ * overlay permission; this targets Android 6–9 wall tablets directly.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
