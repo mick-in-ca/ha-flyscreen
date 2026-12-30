@@ -30,7 +30,18 @@ HELLO_TIMEOUT = 10
 HEARTBEAT = 30
 MAX_MESSAGE_BYTES = 16 * 1024
 _SERVE_LOCK: HassKey[asyncio.Lock] = HassKey("flyscreen_serve_lock")
-ALLOWED_ACTIONS = ("turn_on", "turn_off", "open_cover", "close_cover", "stop_cover", "set_temperature", "set_hvac_mode")
+ALLOWED_ACTIONS = (
+    "turn_on",
+    "turn_off",
+    "open_cover",
+    "close_cover",
+    "stop_cover",
+    "set_temperature",
+    "set_hvac_mode",
+    "set_value",
+    "start",
+    "cancel",
+)
 
 
 def strict_int(value: Any) -> int:
@@ -80,6 +91,7 @@ _SET = vol.All(
             vol.Optional("brightness_pct"): vol.All(strict_int, vol.Range(min=1, max=100)),
             vol.Optional("temperature"): vol.All(strict_number, vol.Range(min=-50, max=150)),
             vol.Optional("hvac_mode"): _TEXT,
+            vol.Optional("value"): _NUMBER,
         }
     ),
     _validate_set,
@@ -247,6 +259,7 @@ def _handle(hass: HomeAssistant, panel: Panel, connection: Connection, message: 
                 brightness_pct=command.get("brightness_pct"),
                 temperature=command.get("temperature"),
                 hvac_mode=command.get("hvac_mode"),
+                value=command.get("value"),
             )
             connection.send({"type": "result", "id": command["id"], "ok": ok})
 

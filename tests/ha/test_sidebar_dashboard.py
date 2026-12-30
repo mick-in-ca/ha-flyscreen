@@ -508,3 +508,214 @@ async def test_sidebar_auth_and_dual_allowlist_enforcement(hass, entry, hass_ws_
     res = await user_ws.receive_json()
     assert res["success"] is False
     assert res["error"]["code"] == "not_found"
+
+
+async def test_sidebar_and_admin_commands_accept_value_and_enforce_permissions(
+    hass, entry, hass_ws_client, hass_admin_user
+):
+    """flyscreen/sidebar_command and flyscreen/command accept value and enforce permissions + allowlist."""
+    _enable_fake_frontend(hass)
+
+    hass.states.async_set("input_number.volume", "30", {"min": 0, "max": 100, "step": 5})
+    hass.states.async_set("input_number.locked_num", "10", {"min": 0, "max": 50})
+    hass.states.async_set("input_number.off_panel", "25", {"min": 0, "max": 100})
+    hass.states.async_set("timer.tea", "idle", {"duration": "0:05:00"})
+
+    class FakeDashboard:
+        def __init__(self, data):
+            self.config = {"title": "Controls"}
+            self.mode = "storage"
+            self._data = data
+
+        async def async_load(self, force=False):
+            return self._data
+
+    dashboard_data = {
+        "views": [
+            {
+                "path": "controls",
+                "title": "Controls",
+                "sections": [
+                    {
+                        "title": "Helpers",
+                        "cards": [
+                            {"type": "tile", "entity": "input_number.volume"},
+                            {"type": "tile", "entity": "input_number.locked_num"},
+                            {"type": "tile", "entity": "timer.tea"},
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={"controls": FakeDashboard(dashboard_data)})
+
+    calls = []
+
+    async def record_call(call):
+        calls.append((call.domain, call.service, dict(call.data), call.context.user_id))
+
+    hass.services.async_register("input_number", "set_value", record_call)
+    hass.services.async_register("timer", "start", record_call)
+    hass.services.async_register("timer", "cancel", record_call)
+
+    admin_ws = await hass_ws_client(hass)
+    await admin_ws.send_json(
+        {"id": 1, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": "controls"}
+    )
+    assert (await admin_ws.receive_json())["success"] is True
+
+    # Admin flyscreen/command forwards value and enforces bounds
+    await admin_ws.send_json(
+        {
+            "id": 2,
+            "type": "flyscreen/command",
+            "entry_id": entry.entry_id,
+            "entity": "input_number.volume",
+            "action": "set_value",
+            "value": 65,
+        }
+    )
+    res = await admin_ws.receive_json()
+    assert res["success"] is True
+    assert res["result"] == {"ok": True}
+    assert calls == [("input_number", "set_value", {"entity_id": "input_number.volume", "value": 65.0}, None)]
+    calls.clear()
+
+    # Enable sidebar for non-admin users
+    await admin_ws.send_json(
+        {
+            "id": 3,
+            "type": "flyscreen/set_sidebar",
+            "entry_id": entry.entry_id,
+            "enabled": True,
+            "admin_only": False,
+        }
+    )
+    assert (await admin_ws.receive_json())["success"] is True
+
+    non_admin, user_ws = await _create_non_admin_ws(
+        hass,
+        hass_ws_client,
+        {
+            "entities": {
+                "entity_ids": {
+                    "input_number.volume": {POLICY_READ: True, POLICY_CONTROL: True},
+                    "input_number.locked_num": {POLICY_READ: True, POLICY_CONTROL: False},
+                    "input_number.off_panel": {POLICY_READ: True, POLICY_CONTROL: True},
+                    "timer.tea": {POLICY_READ: True, POLICY_CONTROL: True},
+                }
+            }
+        },
+    )
+
+    # Non-admin with POLICY_CONTROL + panel allowlist can set_value and start/cancel timer
+    await user_ws.send_json(
+        {
+            "id": 10,
+            "type": "flyscreen/sidebar_command",
+            "entry_id": entry.entry_id,
+            "entity": "input_number.volume",
+            "action": "set_value",
+            "value": 45.5,
+        }
+    )
+    res = await user_ws.receive_json()
+    assert res["success"] is True
+    assert res["result"] == {"ok": True}
+    assert calls == [("input_number", "set_value", {"entity_id": "input_number.volume", "value": 45.5}, non_admin.id)]
+    calls.clear()
+
+    await user_ws.send_json(
+        {
+            "id": 11,
+            "type": "flyscreen/sidebar_command",
+            "entry_id": entry.entry_id,
+            "entity": "timer.tea",
+            "action": "start",
+        }
+    )
+    res = await user_ws.receive_json()
+    assert res["success"] is True
+    assert res["result"] == {"ok": True}
+    assert calls == [("timer", "start", {"entity_id": "timer.tea"}, non_admin.id)]
+    calls.clear()
+
+    # Out-of-range value rejected by panel allowlist
+    await user_ws.send_json(
+        {
+            "id": 12,
+            "type": "flyscreen/sidebar_command",
+            "entry_id": entry.entry_id,
+            "entity": "input_number.volume",
+            "action": "set_value",
+            "value": 200,
+        }
+    )
+    res = await user_ws.receive_json()
+    assert res["success"] is True
+    assert res["result"] == {"ok": False}
+    assert calls == []
+
+    # Boolean value rejected by WS schema
+    await user_ws.send_json(
+        {
+            "id": 13,
+            "type": "flyscreen/sidebar_command",
+            "entry_id": entry.entry_id,
+            "entity": "input_number.volume",
+            "action": "set_value",
+            "value": True,
+        }
+    )
+    res = await user_ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "invalid_format"
+    assert calls == []
+
+    # Entity in allowlist without POLICY_CONTROL rejected as unauthorized
+    await user_ws.send_json(
+        {
+            "id": 14,
+            "type": "flyscreen/sidebar_command",
+            "entry_id": entry.entry_id,
+            "entity": "input_number.locked_num",
+            "action": "set_value",
+            "value": 20,
+        }
+    )
+    res = await user_ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "unauthorized"
+    assert calls == []
+
+    # Entity NOT in allowlist with POLICY_CONTROL returns ok=False
+    await user_ws.send_json(
+        {
+            "id": 15,
+            "type": "flyscreen/sidebar_command",
+            "entry_id": entry.entry_id,
+            "entity": "input_number.off_panel",
+            "action": "set_value",
+            "value": 20,
+        }
+    )
+    res = await user_ws.receive_json()
+    assert res["success"] is True
+    assert res["result"] == {"ok": False}
+    assert calls == []
+
+    # Admin still succeeds with admin context on sidebar_command
+    await admin_ws.send_json(
+        {
+            "id": 16,
+            "type": "flyscreen/sidebar_command",
+            "entry_id": entry.entry_id,
+            "entity": "timer.tea",
+            "action": "cancel",
+        }
+    )
+    res = await admin_ws.receive_json()
+    assert res["success"] is True
+    assert res["result"] == {"ok": True}
+    assert calls == [("timer", "cancel", {"entity_id": "timer.tea"}, hass_admin_user.id)]

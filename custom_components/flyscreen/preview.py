@@ -298,6 +298,7 @@ def ws_inspect(
         vol.Optional("brightness_pct"): vol.All(strict_int, vol.Range(min=1, max=100)),
         vol.Optional("temperature"): vol.All(strict_number, vol.Range(min=-50, max=150)),
         vol.Optional("hvac_mode"): vol.All(str, vol.Length(max=100)),
+        vol.Optional("value"): vol.All(strict_number, vol.Range(min=-1e9, max=1e9)),
     }
 )
 @websocket_api.async_response
@@ -321,6 +322,7 @@ async def ws_command(
         brightness_pct=msg.get("brightness_pct"),
         temperature=msg.get("temperature"),
         hvac_mode=msg.get("hvac_mode"),
+        value=msg.get("value"),
     )
     connection.send_result(msg["id"], {"ok": ok})
 
@@ -437,6 +439,7 @@ def ws_sidebar_panel(
         vol.Optional("brightness_pct"): vol.All(strict_int, vol.Range(min=1, max=100)),
         vol.Optional("temperature"): vol.All(strict_number, vol.Range(min=-50, max=150)),
         vol.Optional("hvac_mode"): vol.All(str, vol.Length(max=100)),
+        vol.Optional("value"): vol.All(strict_number, vol.Range(min=-1e9, max=1e9)),
     }
 )
 @websocket_api.async_response
@@ -473,6 +476,7 @@ async def ws_sidebar_command(
         brightness_pct=msg.get("brightness_pct"),
         temperature=msg.get("temperature"),
         hvac_mode=msg.get("hvac_mode"),
+        value=msg.get("value"),
         context=connection.context(msg),
     )
     connection.send_result(msg["id"], {"ok": ok})

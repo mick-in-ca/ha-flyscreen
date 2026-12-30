@@ -168,6 +168,7 @@ def test_compile_multiview_sections_metadata_and_actions():
                             "entity": "switch.coffee",
                             "type": "switch",
                             "span": 2,
+                            "confirm": True,
                             "tap_action": {
                                 "action": "perform-action",
                                 "perform_action": "switch.turn_on",
@@ -178,6 +179,7 @@ def test_compile_multiview_sections_metadata_and_actions():
                             "entity": "cover.garage",
                             "type": "cover",
                             "span": 2,
+                            "confirm": True,
                             "tap_action": {
                                 "action": "call-service",
                                 "service": "cover.toggle",
@@ -218,8 +220,8 @@ def test_compile_multiview_sections_metadata_and_actions():
     assert result["tiles"] == [
         {"entity": "light.kitchen", "type": "light", "name": "Kitchen", "span": 1},
         {"entity": "climate.living", "type": "climate", "span": 1},
-        {"entity": "switch.coffee", "type": "switch", "span": 2},
-        {"entity": "cover.garage", "type": "cover", "span": 2},
+        {"entity": "switch.coffee", "type": "switch", "span": 2, "confirm": True},
+        {"entity": "cover.garage", "type": "cover", "span": 2, "confirm": True},
         {"entity": "climate.bedroom", "type": "climate", "span": 2},
         {"entity": "sensor.hall_temp", "type": "sensor", "name": "Hall"},
         {"entity": "scene.night", "type": "scene"},
@@ -734,3 +736,177 @@ def test_layout_schema_validates_views_shape():
                 ],
             }
         )
+
+
+def test_compile_new_domains_and_confirmation_metadata():
+    """All 5 extra domains compile cleanly and tap_action.confirmation sets confirm: True."""
+    config = {
+        "views": [
+            {
+                "title": "Controls",
+                "path": "controls",
+                "sections": [
+                    {
+                        "title": "Helpers",
+                        "cards": [
+                            {
+                                "type": "tile",
+                                "entity": "input_boolean.guest_mode",
+                                "name": "Guest mode",
+                                "tap_action": {"action": "toggle", "confirmation": True},
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "input_number.target_humidity",
+                                "name": "Humidity",
+                                "tap_action": {"action": "none", "confirmation": False},
+                            },
+                            {"type": "tile", "entity": "timer.tea", "name": "Tea timer"},
+                            {"type": "tile", "entity": "binary_sensor.front_door", "name": "Front door"},
+                            {
+                                "type": "tile",
+                                "entity": "script.goodnight",
+                                "name": "Goodnight",
+                                "tap_action": {
+                                    "action": "perform-action",
+                                    "perform_action": "script.goodnight",
+                                    "confirmation": True,
+                                },
+                            },
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+    result = compile_lovelace_dashboard(config)
+    assert result["layout"] is not None
+    assert LAYOUT_SCHEMA(result["layout"]) == result["layout"]
+    assert result["diagnostics"]["skipped_entities"] == []
+    assert result["diagnostics"]["skipped_cards"] == []
+    assert result["allowed_entities"] == [
+        "binary_sensor.front_door",
+        "input_boolean.guest_mode",
+        "input_number.target_humidity",
+        "script.goodnight",
+        "timer.tea",
+    ]
+    assert result["tiles"] == [
+        {"entity": "input_boolean.guest_mode", "type": "input_boolean", "name": "Guest mode", "confirm": True},
+        {"entity": "input_number.target_humidity", "type": "input_number", "name": "Humidity"},
+        {"entity": "timer.tea", "type": "timer", "name": "Tea timer"},
+        {"entity": "binary_sensor.front_door", "type": "binary_sensor", "name": "Front door"},
+        {"entity": "script.goodnight", "type": "script", "name": "Goodnight", "confirm": True},
+    ]
+
+    items = result["views"][0]["sections"][0]["groups"][0]["items"]
+    assert items[0]["confirm"] is True
+    assert items[0]["tap_action"] == {"action": "toggle", "confirmation": True}
+    assert "confirm" not in items[1]
+    assert items[1]["tap_action"] == {"action": "none", "confirmation": False}
+    assert "confirm" not in items[2]
+    assert "confirm" not in items[3]
+    assert items[4]["confirm"] is True
+    assert items[4]["tap_action"] == {
+        "action": "perform-action",
+        "perform_action": "script.goodnight",
+        "confirmation": True,
+    }
+
+
+def test_compile_duplicate_entity_ors_confirm_into_flat_tile():
+    """If a later visible card sets confirmation: true for an entity, the deduplicated flat tile gets confirm: True."""
+    config = {
+        "views": [
+            {"title": "Home", "path": "home", "cards": [{"type": "tile", "entity": "switch.boiler"}]},
+            {
+                "title": "Utility",
+                "path": "utility",
+                "cards": [
+                    {
+                        "type": "tile",
+                        "entity": "switch.boiler",
+                        "tap_action": {"action": "toggle", "confirmation": True},
+                    }
+                ],
+            },
+        ]
+    }
+    result = compile_lovelace_dashboard(config)
+    assert result["tiles"] == [{"entity": "switch.boiler", "type": "switch", "confirm": True}]
+    assert "confirm" not in result["views"][0]["sections"][0]["groups"][0]["items"][0]
+    assert result["views"][1]["sections"][0]["groups"][0]["items"][0]["confirm"] is True
+
+
+def test_layout_schema_validates_confirm_flag():
+    """TILE_SCHEMA and VIEW_ITEM_SCHEMA accept boolean confirm and reject non-booleans."""
+    import voluptuous as vol
+
+    valid = LAYOUT_SCHEMA(
+        {
+            "version": 1,
+            "theme": "minimal",
+            "tiles": [{"entity": "script.goodnight", "type": "script", "confirm": True}],
+            "views": [
+                {
+                    "path": "home",
+                    "title": "Home",
+                    "sections": [
+                        {
+                            "title": "",
+                            "groups": [
+                                {
+                                    "heading": "Scripts",
+                                    "items": [{"entity": "script.goodnight", "type": "script", "confirm": False}],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    assert valid["tiles"][0]["confirm"] is True
+    assert valid["views"][0]["sections"][0]["groups"][0]["items"][0]["confirm"] is False
+
+    for bad_confirm in (1, "true", None):
+        with pytest.raises(vol.Invalid):
+            LAYOUT_SCHEMA(
+                {
+                    "version": 1,
+                    "theme": "minimal",
+                    "tiles": [{"entity": "script.goodnight", "type": "script", "confirm": bad_confirm}],
+                }
+            )
+        with pytest.raises(vol.Invalid):
+            LAYOUT_SCHEMA(
+                {
+                    "version": 1,
+                    "theme": "minimal",
+                    "tiles": [{"entity": "script.goodnight", "type": "script"}],
+                    "views": [
+                        {
+                            "path": "home",
+                            "title": "Home",
+                            "sections": [
+                                {
+                                    "title": "",
+                                    "groups": [
+                                        {
+                                            "heading": "Scripts",
+                                            "items": [
+                                                {
+                                                    "entity": "script.goodnight",
+                                                    "type": "script",
+                                                    "confirm": bad_confirm,
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )

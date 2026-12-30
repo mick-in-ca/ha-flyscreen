@@ -454,6 +454,7 @@ def _compile_view_groups(
             icon_tap_action = (
                 _sanitize_action(raw_icon_tap_action) if raw_icon_tap_action is not None else card_icon_tap_action
             )
+            confirm = bool(tap_action is not None and tap_action.get("confirmation") is True)
 
             if entity_id not in kept_entity_ids:
                 if len(kept_flat_tiles) >= max_tiles:
@@ -466,7 +467,14 @@ def _compile_view_groups(
                     flat_tile["name"] = name
                 if span is not None:
                     flat_tile["span"] = span
+                if confirm:
+                    flat_tile["confirm"] = True
                 kept_flat_tiles.append(flat_tile)
+            elif confirm:
+                for existing in kept_flat_tiles:
+                    if existing["entity"] == entity_id:
+                        existing["confirm"] = True
+                        break
 
             if state_counters["view_items"] < MAX_VIEW_ITEMS:
                 item: dict[str, Any] = {"entity": entity_id, "type": domain}
@@ -476,6 +484,8 @@ def _compile_view_groups(
                     item["icon"] = icon
                 if span is not None:
                     item["span"] = span
+                if confirm:
+                    item["confirm"] = True
                 if tap_action is not None:
                     item["tap_action"] = tap_action
                 if icon_tap_action is not None:
