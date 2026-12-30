@@ -6,13 +6,14 @@ from pathlib import Path
 import pytest
 from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.const import EVENT_CALL_SERVICE
+from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import async_mock_service
 
 from custom_components.flyscreen.const import DOMAIN
 from custom_components.flyscreen.http import _SET
-from custom_components.flyscreen.panel import Panel, percentile
+from custom_components.flyscreen.panel import Panel, describe, percentile
 
 from .conftest import KEY, LIGHT
 
@@ -47,7 +48,11 @@ async def test_welcome_and_live_states(hass, entry, open_socket):
     assert welcome["page_version"]
     assert welcome["states"] == {LIGHT: {"state": "off"}}
     hass.states.async_set(LIGHT, "on", {"brightness": 153})
-    assert await socket.receive_json() == {"type": "state", "entity": LIGHT, "state": {"state": "on", "brightness": 60}}
+    assert await socket.receive_json() == {
+        "type": "state",
+        "entity": LIGHT,
+        "state": {"state": "on", "brightness": 60, "dimmable": True},
+    }
 
 
 async def test_set_switches_the_light(hass, entry, open_socket):
@@ -278,3 +283,241 @@ def test_translations_match():
     """Custom integrations are read from translations/, so the two files must agree."""
     root = Path(__file__).parents[2] / "custom_components/flyscreen"
     assert json.loads((root / "strings.json").read_text()) == json.loads((root / "translations/en.json").read_text())
+
+
+def test_describe_light_dimmable_and_new_domains():
+    """describe() serializes light dimmable metadata and all 5 new tile domains accurately."""
+    # Light: dimmable when off with brightness-capable color mode, absent for onoff
+    assert describe(State("light.dimmer", "off", {"supported_color_modes": ["brightness"]})) == {
+        "state": "off",
+        "dimmable": True,
+    }
+    assert describe(State("light.rgb", "off", {"supported_color_modes": {"rgb"}})) == {
+        "state": "off",
+        "dimmable": True,
+    }
+    assert describe(State("light.relay", "off", {"supported_color_modes": ["onoff"]})) == {"state": "off"}
+    assert describe(State("light.on_bright", "on", {"brightness": 128})) == {
+        "state": "on",
+        "brightness": 50,
+        "dimmable": True,
+    }
+
+    # input_boolean: matches switch
+    assert describe(State("input_boolean.guest", "on")) == {"state": "on"}
+    assert describe(State("input_boolean.guest", "off")) == {"state": "off"}
+
+    # binary_sensor: includes non-empty string device_class
+    assert describe(State("binary_sensor.front_door", "on", {"device_class": "door"})) == {
+        "state": "on",
+        "device_class": "door",
+    }
+    assert describe(State("binary_sensor.plain", "off", {"device_class": ""})) == {"state": "off"}
+    assert describe(State("binary_sensor.plain", "off")) == {"state": "off"}
+
+    # script: ready unless unavailable or unknown
+    assert describe(State("script.goodnight", "off")) == {"state": "ready"}
+    assert describe(State("script.goodnight", "on")) == {"state": "ready"}
+    assert describe(State("script.goodnight", "unavailable")) == {"state": "unavailable"}
+    assert describe(State("script.goodnight", "unknown")) == {"state": "unknown"}
+
+    # input_number: value, min, max, step (defaulting to 1.0), and unit
+    assert describe(
+        State(
+            "input_number.volume",
+            "42.5",
+            {"min": 0, "max": 100, "step": 0.5, "unit_of_measurement": "%"},
+        )
+    ) == {"state": "42.5", "min": 0.0, "max": 100.0, "step": 0.5, "unit": "%", "value": 42.5}
+    assert describe(
+        State("input_number.target", "10", {"min": 5, "max": 20, "unit_of_measurement": "min"}),
+        tile={"entity": "input_number.target", "type": "input_number", "unit": "m"},
+    ) == {"state": "10", "min": 5.0, "max": 20.0, "step": 1.0, "unit": "m", "value": 10.0}
+    assert describe(State("input_number.bad", "unavailable", {"min": float("nan"), "max": True, "step": 0})) == {
+        "state": "unavailable",
+        "step": 1.0,
+    }
+    assert describe(State("input_number.nan_state", "nan")) == {"state": "nan", "step": 1.0}
+    assert describe(State("input_number.inf_state", "inf")) == {"state": "inf", "step": 1.0}
+
+    # timer: finishes_at (non-empty string), remaining, duration
+    assert describe(
+        State(
+            "timer.tea",
+            "active",
+            {
+                "finishes_at": "2026-12-30T13:05:00+00:00",
+                "remaining": "0:05:00",
+                "duration": "0:10:00",
+            },
+        )
+    ) == {
+        "state": "active",
+        "finishes_at": "2026-12-30T13:05:00+00:00",
+        "remaining": "0:05:00",
+        "duration": "0:10:00",
+    }
+    assert describe(State("timer.tea", "idle", {"finishes_at": "", "duration": "0:10:00"})) == {
+        "state": "idle",
+        "duration": "0:10:00",
+    }
+    assert describe(State("timer.tea", "paused", {"finishes_at": 12345, "remaining": "0:02:30"})) == {
+        "state": "paused",
+        "remaining": "0:02:30",
+    }
+
+
+async def test_domain_allowlist_for_new_tile_types(hass, entry):
+    """All 5 new domains enforce strict service allowlists and bounds validation."""
+    layout = {
+        "version": 1,
+        "theme": "minimal",
+        "tiles": [
+            {"entity": "input_boolean.guest", "type": "input_boolean"},
+            {"entity": "input_number.level", "type": "input_number"},
+            {"entity": "timer.tea", "type": "timer"},
+            {"entity": "binary_sensor.door", "type": "binary_sensor"},
+            {"entity": "script.goodnight", "type": "script"},
+        ],
+    }
+    hass.states.async_set("input_number.level", "50", {"min": 10, "max": 80, "step": 5})
+    hass.states.async_set("binary_sensor.door", "off", {"device_class": "door"})
+    panel = Panel(hass, entry, layout=layout, theme={"id": "minimal", "name": "Minimal", "version": 1})
+
+    ib_on = async_mock_service(hass, "input_boolean", "turn_on")
+    ib_off = async_mock_service(hass, "input_boolean", "turn_off")
+    in_set = async_mock_service(hass, "input_number", "set_value")
+    timer_start = async_mock_service(hass, "timer", "start")
+    timer_cancel = async_mock_service(hass, "timer", "cancel")
+    script_on = async_mock_service(hass, "script", "turn_on")
+
+    # input_boolean: on/off work; other actions rejected
+    assert await panel.async_set("input_boolean.guest", state="on")
+    assert await panel.async_set("input_boolean.guest", state="off")
+    assert await panel.async_set("input_boolean.guest", action="turn_on")
+    assert await panel.async_set("input_boolean.guest", action="turn_off")
+    assert len(ib_on) == 2
+    assert len(ib_off) == 2
+    assert not await panel.async_set("input_boolean.guest", action="start")
+    assert not await panel.async_set("input_boolean.guest", action="set_value", value=1)
+
+    # script: turn_on works; turn_off and other actions rejected
+    assert await panel.async_set("script.goodnight", action="turn_on")
+    assert script_on[0].data == {"entity_id": "script.goodnight"}
+    assert not await panel.async_set("script.goodnight", action="turn_off")
+    assert not await panel.async_set("script.goodnight", state="off")
+    assert not await panel.async_set("script.goodnight", action="start")
+
+    # binary_sensor: read-only, rejects all commands
+    assert not await panel.async_set("binary_sensor.door", state="on")
+    assert not await panel.async_set("binary_sensor.door", action="turn_on")
+    assert not await panel.async_set("binary_sensor.door", action="turn_off")
+    assert not await panel.async_set("binary_sensor.door", action="start")
+
+    # timer: start and cancel work; other actions rejected
+    assert await panel.async_set("timer.tea", action="start")
+    assert timer_start[0].data == {"entity_id": "timer.tea"}
+    assert await panel.async_set("timer.tea", action="cancel")
+    assert timer_cancel[0].data == {"entity_id": "timer.tea"}
+    assert not await panel.async_set("timer.tea", action="turn_on")
+    assert not await panel.async_set("timer.tea", action="pause")
+    assert not await panel.async_set("timer.tea", state="on")
+
+    # input_number: set_value within [min, max] works; rejects out-of-range, bools, NaN/inf, wrong actions
+    assert await panel.async_set("input_number.level", action="set_value", value=10)
+    assert await panel.async_set("input_number.level", action="set_value", value=55.5)
+    assert await panel.async_set("input_number.level", action="set_value", value=80)
+    assert [c.data for c in in_set] == [
+        {"entity_id": "input_number.level", "value": 10.0},
+        {"entity_id": "input_number.level", "value": 55.5},
+        {"entity_id": "input_number.level", "value": 80.0},
+    ]
+    for bad_value in (9.9, 80.1, True, False, float("nan"), float("inf"), float("-inf"), None):
+        assert not await panel.async_set("input_number.level", action="set_value", value=bad_value)
+    assert not await panel.async_set("input_number.level", action="turn_on")
+    assert not await panel.async_set("input_number.level", state="on", value=50)
+    assert len(in_set) == 3
+
+
+async def test_tablet_ws_supports_value_and_new_domain_actions(hass, entry, open_socket):
+    """Tablet WebSocket accepts value/start/cancel and enforces allowlist and bounds."""
+    panel = entry.runtime_data
+    layout = {
+        "version": 1,
+        "theme": "minimal",
+        "tiles": [
+            {"entity": "input_number.level", "type": "input_number"},
+            {"entity": "timer.tea", "type": "timer"},
+            {"entity": "binary_sensor.door", "type": "binary_sensor"},
+            {"entity": "script.goodnight", "type": "script"},
+            {"entity": "input_boolean.guest", "type": "input_boolean"},
+        ],
+    }
+    hass.states.async_set("input_number.level", "20", {"min": 0, "max": 100, "step": 1})
+    hass.states.async_set("timer.tea", "idle", {"duration": "0:05:00"})
+    hass.states.async_set("binary_sensor.door", "off", {"device_class": "door"})
+    hass.states.async_set("script.goodnight", "off")
+    hass.states.async_set("input_boolean.guest", "off")
+    panel._async_apply_layout(layout, panel.theme)
+
+    in_set = async_mock_service(hass, "input_number", "set_value")
+    timer_start = async_mock_service(hass, "timer", "start")
+    timer_cancel = async_mock_service(hass, "timer", "cancel")
+    script_on = async_mock_service(hass, "script", "turn_on")
+    ib_on = async_mock_service(hass, "input_boolean", "turn_on")
+
+    socket = await open_socket()
+    welcome = await socket.receive_json()
+    assert welcome["states"]["input_number.level"]["value"] == 20.0
+    assert welcome["states"]["binary_sensor.door"] == {"state": "off", "device_class": "door"}
+    assert welcome["states"]["script.goodnight"] == {"state": "ready"}
+
+    # Valid commands succeed
+    await socket.send_json(
+        {"type": "set", "id": 1, "entity": "input_number.level", "action": "set_value", "value": 75.5}
+    )
+    assert await socket.receive_json() == {"type": "result", "id": 1, "ok": True}
+    assert in_set[0].data == {"entity_id": "input_number.level", "value": 75.5}
+
+    await socket.send_json({"type": "set", "id": 2, "entity": "timer.tea", "action": "start"})
+    assert await socket.receive_json() == {"type": "result", "id": 2, "ok": True}
+    assert timer_start[0].data == {"entity_id": "timer.tea"}
+
+    await socket.send_json({"type": "set", "id": 3, "entity": "timer.tea", "action": "cancel"})
+    assert await socket.receive_json() == {"type": "result", "id": 3, "ok": True}
+    assert timer_cancel[0].data == {"entity_id": "timer.tea"}
+
+    await socket.send_json({"type": "set", "id": 4, "entity": "script.goodnight", "action": "turn_on"})
+    assert await socket.receive_json() == {"type": "result", "id": 4, "ok": True}
+    assert script_on[0].data == {"entity_id": "script.goodnight"}
+
+    await socket.send_json({"type": "set", "id": 5, "entity": "input_boolean.guest", "state": "on"})
+    assert await socket.receive_json() == {"type": "result", "id": 5, "ok": True}
+    assert ib_on[0].data == {"entity_id": "input_boolean.guest"}
+
+    # Out-of-range value, read-only binary_sensor, and unallowlisted entity return ok=False
+    await socket.send_json(
+        {"type": "set", "id": 6, "entity": "input_number.level", "action": "set_value", "value": 150}
+    )
+    assert await socket.receive_json() == {"type": "result", "id": 6, "ok": False}
+
+    await socket.send_json({"type": "set", "id": 7, "entity": "binary_sensor.door", "action": "turn_on"})
+    assert await socket.receive_json() == {"type": "result", "id": 7, "ok": False}
+
+    await socket.send_json({"type": "set", "id": 8, "entity": "input_number.other", "action": "set_value", "value": 10})
+    assert await socket.receive_json() == {"type": "result", "id": 8, "ok": False}
+
+    # Malformed value types (bool/NaN/Infinity) are rejected by _SET schema and ignored cleanly
+    for bad in (
+        '{"type":"set","id":9,"entity":"input_number.level","action":"set_value","value":true}',
+        '{"type":"set","id":10,"entity":"input_number.level","action":"set_value","value":NaN}',
+        '{"type":"set","id":11,"entity":"input_number.level","action":"set_value","value":Infinity}',
+    ):
+        await socket.send_str(bad)
+    hass.states.async_set("input_boolean.guest", "on")
+    assert await socket.receive_json() == {
+        "type": "state",
+        "entity": "input_boolean.guest",
+        "state": {"state": "on"},
+    }
+    assert len(in_set) == 1

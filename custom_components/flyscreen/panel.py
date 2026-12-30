@@ -13,9 +13,10 @@ from typing import Any
 from aiohttp import web
 from homeassistant.components.climate import ATTR_CURRENT_TEMPERATURE, ATTR_HVAC_MODES, ATTR_MAX_TEMP, ATTR_MIN_TEMP
 from homeassistant.components.cover import ATTR_CURRENT_POSITION
-from homeassistant.components.light import ATTR_BRIGHTNESS
+from homeassistant.components.light import ATTR_BRIGHTNESS, ATTR_SUPPORTED_COLOR_MODES
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
+    ATTR_DEVICE_CLASS,
     ATTR_ENTITY_ID,
     ATTR_TEMPERATURE,
     ATTR_UNIT_OF_MEASUREMENT,
@@ -83,6 +84,8 @@ MAX_QUEUED = 100
 DEFAULT_MIN_TEMP = 5.0
 DEFAULT_MAX_TEMP = 40.0
 COVER_ACTIONS = ("open_cover", "close_cover", "stop_cover")
+TIMER_ACTIONS = ("start", "cancel")
+DIMMABLE_COLOR_MODES = frozenset({"brightness", "color_temp", "hs", "rgb", "rgbw", "rgbww", "xy"})
 EVENT_LOVELACE_UPDATED = "lovelace_updated"
 SIDEBAR_ICON_RE = re.compile(r"^mdi:[a-z0-9-]+$")
 
@@ -176,18 +179,33 @@ def percentile(samples: list[float], percent: int) -> float:
     return sorted(samples)[max(0, math.ceil(len(samples) * percent / 100) - 1)]
 
 
+def _finite_number(value: Any) -> float | None:
+    """Return float(value) when value is a finite int or float (excluding booleans)."""
+    if type(value) in (int, float) and math.isfinite(value):
+        return float(value)
+    return None
+
+
 def describe(state: State | None, tile: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return what the page needs to draw an entity state."""
     if state is None:
         return {"state": STATE_UNAVAILABLE}
     domain = state.domain
     attrs = state.attributes
-    if domain == "scene":
+    if domain in ("scene", "script"):
         return {"state": state.state if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) else "ready"}
     drawn: dict[str, Any] = {"state": state.state}
     if domain == "light":
-        if (brightness := attrs.get(ATTR_BRIGHTNESS)) is not None:
+        brightness = attrs.get(ATTR_BRIGHTNESS)
+        if type(brightness) in (int, float) and math.isfinite(brightness):
             drawn["brightness"] = max(1, round(brightness / 255 * 100))
+            drawn["dimmable"] = True
+        else:
+            modes = attrs.get(ATTR_SUPPORTED_COLOR_MODES)
+            if isinstance(modes, (list, set, tuple, frozenset)) and any(
+                isinstance(mode, str) and mode in DIMMABLE_COLOR_MODES for mode in modes
+            ):
+                drawn["dimmable"] = True
     elif domain == "cover":
         if (position := attrs.get(ATTR_CURRENT_POSITION)) is not None:
             drawn["position"] = position
@@ -206,6 +224,33 @@ def describe(state: State | None, tile: dict[str, Any] | None = None) -> dict[st
         unit = tile.get("unit") if tile and "unit" in tile else attrs.get(ATTR_UNIT_OF_MEASUREMENT)
         if unit:
             drawn["unit"] = str(unit)
+    elif domain == "binary_sensor":
+        dc = attrs.get(ATTR_DEVICE_CLASS)
+        if isinstance(dc, str) and dc.strip():
+            drawn["device_class"] = str(dc)
+    elif domain == "input_number":
+        for key in ("min", "max"):
+            if (num := _finite_number(attrs.get(key))) is not None:
+                drawn[key] = num
+        step_val = _finite_number(attrs.get("step"))
+        drawn["step"] = step_val if step_val is not None and step_val > 0 else 1.0
+        unit = tile.get("unit") if tile and "unit" in tile else attrs.get(ATTR_UNIT_OF_MEASUREMENT)
+        if unit:
+            drawn["unit"] = str(unit)
+        try:
+            parsed = float(state.state)
+        except TypeError, ValueError:
+            parsed = None
+        if parsed is not None and math.isfinite(parsed):
+            drawn["value"] = parsed
+    elif domain == "timer":
+        finishes_at = attrs.get("finishes_at")
+        if isinstance(finishes_at, str) and finishes_at:
+            drawn["finishes_at"] = str(finishes_at)
+        for key in ("remaining", "duration"):
+            val = attrs.get(key)
+            if val is not None and str(val):
+                drawn[key] = str(val)
     return drawn
 
 
@@ -767,6 +812,7 @@ class Panel:
         brightness_pct: int | None = None,
         temperature: float | None = None,
         hvac_mode: str | None = None,
+        value: float | None = None,
     ) -> tuple[str, dict[str, Any]] | None:
         """Return (service, service_data) if permitted for this entity's domain."""
         domain = entity.partition(".")[0]
@@ -786,16 +832,36 @@ class Panel:
                 return ("turn_on", data)
             return None
 
-        if domain == "switch":
+        if domain in ("switch", "input_boolean"):
             if resolved_action in ("turn_on", "turn_off"):
                 return (resolved_action, data)
             return None
 
-        if domain == "scene":
+        if domain in ("scene", "script"):
             return ("turn_on", data) if resolved_action == "turn_on" else None
 
         if domain == "cover":
             return (resolved_action, data) if resolved_action in COVER_ACTIONS else None
+
+        if domain == "timer":
+            return (resolved_action, data) if resolved_action in TIMER_ACTIONS else None
+
+        if domain == "input_number":
+            if resolved_action != "set_value" or value is None:
+                return None
+            if type(value) not in (int, float) or not math.isfinite(value):
+                return None
+            numeric_value = float(value)
+            current = self.hass.states.get(entity)
+            attrs = current.attributes if current else {}
+            min_val = _finite_number(attrs.get("min"))
+            max_val = _finite_number(attrs.get("max"))
+            if min_val is not None and numeric_value < min_val:
+                return None
+            if max_val is not None and numeric_value > max_val:
+                return None
+            data["value"] = numeric_value
+            return ("set_value", data)
 
         if domain == "climate":
             current = self.hass.states.get(entity)
@@ -828,6 +894,7 @@ class Panel:
         brightness_pct: int | None = None,
         temperature: float | None = None,
         hvac_mode: str | None = None,
+        value: float | None = None,
         context: Context | None = None,
     ) -> bool:
         """Run an allowed action on one of this panel's entities. Returns whether it worked.
@@ -844,6 +911,7 @@ class Panel:
             brightness_pct=brightness_pct,
             temperature=temperature,
             hvac_mode=hvac_mode,
+            value=value,
         )
         if call is None:
             return False

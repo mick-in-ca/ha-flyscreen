@@ -735,7 +735,11 @@ async def test_self_conditioned_tile_emits_state_when_visible_and_hides_cleanly(
     hass.states.async_set("light.beacon", "on", {"brightness": 255})
     await hass.async_block_till_done()
     msg = await _recv_with_timeout(socket)
-    assert msg == {"type": "state", "entity": "light.beacon", "state": {"state": "on", "brightness": 100}}
+    assert msg == {
+        "type": "state",
+        "entity": "light.beacon",
+        "state": {"state": "on", "brightness": 100, "dimmable": True},
+    }
     with pytest.raises(TimeoutError):
         await _recv_with_timeout(socket, wait_seconds=0.05)
 

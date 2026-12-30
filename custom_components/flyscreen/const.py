@@ -41,7 +41,19 @@ DEFAULT_SIDEBAR_ADMIN_ONLY: Final = True
 DATA_PAIRING: HassKey[set[str]] = HassKey("flyscreen_pairing")
 
 TIMING_KINDS: Final = ("load", "tap_feedback", "tap_result", "reconnect")
-TILE_TYPES: Final = ("light", "switch", "scene", "climate", "sensor", "cover")
+TILE_TYPES: Final = (
+    "light",
+    "switch",
+    "scene",
+    "climate",
+    "sensor",
+    "cover",
+    "input_boolean",
+    "input_number",
+    "timer",
+    "binary_sensor",
+    "script",
+)
 THEMES: Final = ("comic", "minimal")
 DEFAULT_THEME: Final = "minimal"
 COLOR_MODES: Final = ("auto", "light", "dark")

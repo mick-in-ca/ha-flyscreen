@@ -57,6 +57,7 @@ TILE_SCHEMA = vol.All(
             vol.Optional("unit"): vol.All(str, vol.Length(max=16)),
             vol.Optional("step"): vol.All(_strict_number, vol.Range(min=0.1, max=10.0)),
             vol.Optional("span"): vol.All(_strict_int, vol.Range(min=1, max=2)),
+            vol.Optional("confirm"): bool,
         }
     ),
     _validate_tile_domain,
@@ -70,6 +71,7 @@ VIEW_ITEM_SCHEMA = vol.All(
             vol.Optional("name"): vol.All(str, vol.Length(min=1, max=80)),
             vol.Optional("icon"): vol.All(str, vol.Length(min=1, max=64)),
             vol.Optional("span"): vol.All(_strict_int, vol.Range(min=1, max=2)),
+            vol.Optional("confirm"): bool,
             vol.Optional("tap_action"): dict,
             vol.Optional("icon_tap_action"): dict,
             vol.Optional("screen_conditions"): [dict],
