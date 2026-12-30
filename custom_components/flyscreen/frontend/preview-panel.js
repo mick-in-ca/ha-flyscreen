@@ -1,35 +1,18 @@
-function cloneLayout(layout) {
-  return JSON.parse(JSON.stringify(layout));
-}
-
-function cleanTileForSave(tile) {
-  const out = { entity: tile.entity, type: tile.type };
-  if (typeof tile.name === 'string' && tile.name.trim()) {
-    out.name = tile.name.trim().slice(0, 80);
-  }
-  if (tile.span === 2) out.span = 2;
-  if (typeof tile.unit === 'string' && tile.unit) out.unit = tile.unit.slice(0, 16);
-  if (typeof tile.step === 'number') out.step = tile.step;
-  return out;
-}
-
 class FlyscreenPreviewPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
     this._hass = null;
     this._panels = [];
-    this._entities = [];
     this._dashboards = [];
     this._selectedId = null;
-    this._draft = null;
-    this._dirty = false;
-    this._mode = 'preview'; // 'preview' (unsaved edits, taps off) | 'dashboard' (saved layout, taps on)
+    this._mode = 'preview'; // 'preview' | 'dashboard' | 'inspect'
     this._matchTablet = false;
-    this._editorOpen = true;
-    this._entityFilter = '';
-    this._notice = '';
-    this._noticeError = false;
+    this._inspectData = null;
+    this._inspectError = '';
+    this._inspectLoading = false;
+    this._inspectSeq = 0;
+    this._bindInFlight = false;
     this._unsubStates = null;
     this._rendered = false;
     this._resizeObserver = null;
@@ -73,35 +56,27 @@ class FlyscreenPreviewPanel extends HTMLElement {
   }
 
   async _loadAll() {
-    await Promise.all([this._loadPanels(true), this._loadEntities(), this._loadDashboards()]);
+    await Promise.all([this._loadPanels(), this._loadDashboards()]);
   }
 
-  async _loadPanels(resetDraft = false) {
+  async _loadPanels() {
     try {
       const res = await this._hass.callWS({ type: 'flyscreen/panels' });
       this._panels = res.panels || [];
       if (this._panels.length && !this._panels.some((p) => p.entry_id === this._selectedId)) {
         this._selectedId = this._panels[0].entry_id;
-        resetDraft = true;
-      }
-      if (resetDraft || !this._dirty) {
-        this._resetDraftFromPanel();
       }
       this._updateUI();
       this._pushPreview();
+      if (this._mode === 'inspect') {
+        await this._loadInspect();
+      }
     } catch (err) {
       const msg = this.shadowRoot.getElementById('empty');
-      if (msg) msg.textContent = `Could not load Flyscreen panels: ${err.message || err}`;
-    }
-  }
-
-  async _loadEntities() {
-    try {
-      const res = await this._hass.callWS({ type: 'flyscreen/entities' });
-      this._entities = res.entities || [];
-      this._renderEntityPicker();
-    } catch {
-      this._entities = [];
+      if (msg) {
+        msg.hidden = false;
+        msg.textContent = `Could not load Flyscreen panels: ${err.message || err}`;
+      }
     }
   }
 
@@ -109,22 +84,44 @@ class FlyscreenPreviewPanel extends HTMLElement {
     try {
       const res = await this._hass.callWS({ type: 'flyscreen/dashboards' });
       this._dashboards = res.dashboards || [];
-      this._renderDashboardSelect();
     } catch {
       this._dashboards = [];
     }
+    this._renderDashboardSelect();
   }
 
-  _resetDraftFromPanel() {
+  async _loadInspect() {
     const panel = this._selectedPanel();
     if (!panel) {
-      this._draft = null;
-      this._dirty = false;
+      this._inspectData = null;
+      this._inspectError = '';
+      this._inspectLoading = false;
+      this._renderInspect();
       return;
     }
-    this._draft = cloneLayout(panel.layout);
-    this._draft.theme = panel.settings.theme || panel.layout.theme || 'minimal';
-    this._dirty = false;
+    const seq = ++this._inspectSeq;
+    const entryId = panel.entry_id;
+    this._inspectLoading = true;
+    this._inspectError = '';
+    this._renderInspect();
+    try {
+      const data = await this._hass.callWS({
+        type: 'flyscreen/inspect',
+        entry_id: entryId,
+      });
+      if (seq !== this._inspectSeq || this._selectedId !== entryId) return;
+      this._inspectData = data;
+      this._inspectError = '';
+    } catch (err) {
+      if (seq !== this._inspectSeq || this._selectedId !== entryId) return;
+      this._inspectData = null;
+      this._inspectError = err.message || 'Could not load inspect data.';
+    } finally {
+      if (seq === this._inspectSeq) {
+        this._inspectLoading = false;
+        this._renderInspect();
+      }
+    }
   }
 
   async _subscribeStates() {
@@ -133,29 +130,23 @@ class FlyscreenPreviewPanel extends HTMLElement {
       const panel = this._selectedPanel();
       if (!panel) return;
       const entityId = event.data.entity_id;
-      const activeLayout = this._activeLayout();
-      if (!activeLayout || !activeLayout.tiles.some((t) => t.entity === entityId)) return;
+      const tiles = panel.layout?.tiles || [];
+      const condEntities = this._inspectData?.condition_entities || [];
+      if (!tiles.some((t) => t.entity === entityId) && !condEntities.includes(entityId)) return;
       if (this._refreshTimer) clearTimeout(this._refreshTimer);
       this._refreshTimer = setTimeout(() => {
         this._refreshTimer = null;
-        this._loadPanels(false);
+        this._loadPanels();
       }, 200);
     }, 'state_changed');
-  }
-
-  _activeLayout() {
-    const panel = this._selectedPanel();
-    if (!panel) return null;
-    if (this._mode === 'dashboard') return panel.layout;
-    return this._draft || panel.layout;
   }
 
   _mergedStates() {
     const panel = this._selectedPanel();
     const out = panel ? { ...panel.states } : {};
-    const layout = this._activeLayout();
-    if (!layout || !this._hass?.states) return out;
-    layout.tiles.forEach((tile) => {
+    const tiles = panel?.layout?.tiles || [];
+    if (!tiles.length || !this._hass?.states) return out;
+    tiles.forEach((tile) => {
       if (out[tile.entity]) return;
       const st = this._hass.states[tile.entity];
       if (!st) {
@@ -188,9 +179,10 @@ class FlyscreenPreviewPanel extends HTMLElement {
 
   _resolvedLayout(layout) {
     const states = this._hass?.states || {};
+    const tiles = Array.isArray(layout?.tiles) ? layout.tiles : [];
     return {
       ...layout,
-      tiles: layout.tiles.map((tile) => {
+      tiles: tiles.map((tile) => {
         if (typeof tile.name === 'string' && tile.name.trim()) return tile;
         const st = states[tile.entity];
         return { ...tile, name: st?.attributes?.friendly_name || tile.entity };
@@ -233,24 +225,29 @@ class FlyscreenPreviewPanel extends HTMLElement {
   _pushPreview() {
     const panel = this._selectedPanel();
     const stage = this.shadowRoot.getElementById('stage');
+    const inspect = this.shadowRoot.getElementById('inspect');
     const empty = this.shadowRoot.getElementById('empty');
     const frame = this.shadowRoot.getElementById('frame');
     if (!panel) {
       if (stage) stage.hidden = true;
+      if (inspect) inspect.hidden = true;
       if (empty) empty.hidden = false;
       return;
     }
-    if (stage) stage.hidden = false;
     if (empty) empty.hidden = true;
+    const inInspect = this._mode === 'inspect';
+    if (stage) stage.hidden = inInspect;
+    if (inspect) inspect.hidden = !inInspect;
+    if (inInspect) return;
+
     this._fitFrame();
-    const layout = this._activeLayout();
-    const themeId = this._mode === 'dashboard' ? panel.settings.theme : layout.theme;
+    const themeId = panel.settings?.theme || panel.layout?.theme || 'minimal';
     if (frame && frame.contentWindow && this._iframeReady) {
       frame.contentWindow.postMessage(
         {
           type: 'flyscreen-preview',
           interactive: this._mode === 'dashboard',
-          layout: this._resolvedLayout(layout),
+          layout: this._resolvedLayout(panel.layout),
           theme: { ...panel.theme, id: themeId },
           settings: { ...panel.settings, theme: themeId },
           page_version: panel.page_version,
@@ -262,6 +259,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
   }
 
   _fitFrame() {
+    if (this._mode === 'inspect') return;
     const panel = this._selectedPanel();
     const wrap = this.shadowRoot.getElementById('stage');
     const box = this.shadowRoot.getElementById('frame-box');
@@ -288,8 +286,6 @@ class FlyscreenPreviewPanel extends HTMLElement {
   }
 
   _setNotice(text, isError = false) {
-    this._notice = text;
-    this._noticeError = isError;
     const el = this.shadowRoot.getElementById('notice');
     if (!el) return;
     el.textContent = text;
@@ -297,11 +293,14 @@ class FlyscreenPreviewPanel extends HTMLElement {
     el.classList.toggle('is-error', isError);
   }
 
-  _markDirty() {
-    this._dirty = true;
-    this._mode = 'preview';
-    this._updateUI();
-    this._pushPreview();
+  _dashboardLabel(dashboardId) {
+    if (!dashboardId) return 'Unbound (auto / file)';
+    if (dashboardId === '__default__') {
+      const def = this._dashboards.find((d) => d.url_path === null);
+      return def?.title ? `${def.title} (default)` : 'Overview (default)';
+    }
+    const match = this._dashboards.find((d) => d.url_path === dashboardId);
+    return match?.title ? `${match.title} (${dashboardId})` : dashboardId;
   }
 
   _updateUI() {
@@ -309,21 +308,20 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const select = this.shadowRoot.getElementById('panel-select');
     const badge = this.shadowRoot.getElementById('meta');
     const modePill = this.shadowRoot.getElementById('mode-pill');
-    const dirtyPill = this.shadowRoot.getElementById('dirty-pill');
     const previewBtn = this.shadowRoot.getElementById('mode-preview');
     const dashBtn = this.shadowRoot.getElementById('mode-dashboard');
+    const inspectBtn = this.shadowRoot.getElementById('mode-inspect');
     const matchBtn = this.shadowRoot.getElementById('match-tablet');
-    const editor = this.shadowRoot.getElementById('editor');
+    const sidebar = this.shadowRoot.getElementById('sidebar');
+    const reloadBtn = this.shadowRoot.getElementById('reload-btn');
     const comicBtn = this.shadowRoot.getElementById('theme-comic');
     const minimalBtn = this.shadowRoot.getElementById('theme-minimal');
     const modeSel = this.shadowRoot.getElementById('color-mode-select');
     const seasonSel = this.shadowRoot.getElementById('season-select');
     const effectsSel = this.shadowRoot.getElementById('effects-select');
-    const saveBtn = this.shadowRoot.getElementById('save-btn');
-    const discardBtn = this.shadowRoot.getElementById('discard-btn');
 
     if (select) {
-      select.innerHTML = '';
+      select.replaceChildren();
       this._panels.forEach((p) => {
         const opt = document.createElement('option');
         opt.value = p.entry_id;
@@ -331,26 +329,36 @@ class FlyscreenPreviewPanel extends HTMLElement {
         opt.selected = p.entry_id === this._selectedId;
         select.appendChild(opt);
       });
+      select.hidden = this._panels.length <= 1;
     }
-    if (panel && badge) {
-      const vw = panel.viewport?.width || 1280;
-      const vh = panel.viewport?.height || 800;
-      const conn = panel.connected ? 'Connected' : 'Offline';
-      badge.textContent = `${conn} · ${vw}×${vh} · v${panel.layout.version}`;
+    if (badge) {
+      if (panel) {
+        const vw = panel.viewport?.width || 1280;
+        const vh = panel.viewport?.height || 800;
+        const conn = panel.connected ? 'Connected' : 'Offline';
+        badge.textContent = `${conn} · ${vw}×${vh} · v${panel.layout.version}`;
+      } else {
+        badge.textContent = '';
+      }
     }
     if (modePill) {
-      modePill.textContent = this._mode === 'dashboard' ? 'Live taps' : 'Taps disabled';
+      if (this._mode === 'dashboard') modePill.textContent = 'Live taps';
+      else if (this._mode === 'inspect') modePill.textContent = 'Read-only';
+      else modePill.textContent = 'Taps disabled';
       modePill.classList.toggle('is-live', this._mode === 'dashboard');
+      modePill.classList.toggle('is-inspect', this._mode === 'inspect');
     }
-    if (dirtyPill) dirtyPill.hidden = !this._dirty;
     if (previewBtn) previewBtn.classList.toggle('is-active', this._mode === 'preview');
     if (dashBtn) dashBtn.classList.toggle('is-active', this._mode === 'dashboard');
+    if (inspectBtn) inspectBtn.classList.toggle('is-active', this._mode === 'inspect');
     if (matchBtn) {
       matchBtn.hidden = this._mode !== 'dashboard';
       matchBtn.classList.toggle('is-active', this._matchTablet);
     }
-    if (editor) editor.hidden = !this._editorOpen || !panel;
-    const activeTheme = this._draft?.theme || panel?.settings?.theme || 'minimal';
+    if (reloadBtn) reloadBtn.disabled = !panel;
+    if (sidebar) sidebar.hidden = !panel;
+
+    const activeTheme = panel?.settings?.theme || panel?.layout?.theme || 'minimal';
     if (comicBtn && minimalBtn) {
       comicBtn.classList.toggle('is-active', activeTheme === 'comic');
       minimalBtn.classList.toggle('is-active', activeTheme === 'minimal');
@@ -358,158 +366,154 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (panel && modeSel) modeSel.value = panel.settings.color_mode || 'auto';
     if (panel && seasonSel) seasonSel.value = panel.settings.season || 'auto';
     if (panel && effectsSel) effectsSel.value = panel.settings.effects || 'on';
-    if (saveBtn) saveBtn.disabled = !this._dirty || !this._draft || this._draft.tiles.length === 0;
-    if (discardBtn) discardBtn.disabled = !this._dirty;
-    this._renderTileList();
-    this._renderEntityPicker();
+
+    this._renderDashboardSelect();
+    this._renderInspect();
   }
 
   _renderDashboardSelect() {
     const sel = this.shadowRoot.getElementById('dashboard-select');
     if (!sel) return;
-    sel.innerHTML = '';
-    if (!this._dashboards.length) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = 'No dashboards found';
-      sel.appendChild(opt);
-      return;
-    }
+    const panel = this._selectedPanel();
+    const current = panel?.dashboard || '';
+    sel.replaceChildren();
+
+    const unbound = document.createElement('option');
+    unbound.value = '';
+    unbound.textContent = 'Unbound (auto / file)';
+    sel.appendChild(unbound);
+
+    const seen = new Set(['']);
     this._dashboards.forEach((d) => {
+      const value = d.url_path === null ? '__default__' : d.url_path;
       const opt = document.createElement('option');
-      opt.value = d.url_path === null ? '__default__' : d.url_path;
-      opt.textContent = d.title;
+      opt.value = value;
+      opt.textContent = d.url_path === null ? d.title || 'Overview (default)' : d.title || value;
       sel.appendChild(opt);
+      seen.add(value);
     });
+
+    if (current && !seen.has(current)) {
+      const missing = document.createElement('option');
+      missing.value = current;
+      missing.textContent = current === '__default__' ? 'Overview (default)' : `${current} (missing)`;
+      sel.appendChild(missing);
+    }
+
+    sel.value = current;
+    sel.disabled = !panel || this._bindInFlight;
   }
 
-  _renderEntityPicker() {
-    const sel = this.shadowRoot.getElementById('add-entity-select');
-    if (!sel) return;
-    const used = new Set((this._draft?.tiles || []).map((t) => t.entity));
-    const needle = this._entityFilter.trim().toLowerCase();
-    sel.innerHTML = '';
-    const matches = this._entities.filter((e) => {
-      if (used.has(e.entity_id)) return false;
-      if (!needle) return true;
-      return `${e.name} ${e.entity_id} ${e.area} ${e.domain}`.toLowerCase().includes(needle);
-    });
-    if (!matches.length) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = 'No matching entities';
-      sel.appendChild(opt);
+  _renderDiagnosticList(containerId, items) {
+    const container = this.shadowRoot.getElementById(containerId);
+    if (!container) return;
+    container.replaceChildren();
+    if (!Array.isArray(items) || !items.length) {
+      const none = document.createElement('div');
+      none.className = 'diag-empty';
+      none.textContent = 'None';
+      container.appendChild(none);
       return;
     }
-    matches.slice(0, 200).forEach((e) => {
-      const opt = document.createElement('option');
-      opt.value = e.entity_id;
-      const areaPrefix = e.area ? `${e.area} · ` : '';
-      opt.textContent = `${areaPrefix}${e.name} (${e.domain})`;
-      sel.appendChild(opt);
+    const list = document.createElement('ul');
+    list.className = 'diag-list';
+    items.forEach((item) => {
+      const li = document.createElement('li');
+      li.textContent = typeof item === 'string' ? item : JSON.stringify(item);
+      list.appendChild(li);
     });
+    container.appendChild(list);
   }
 
-  _renderTileList() {
-    const list = this.shadowRoot.getElementById('tile-list');
-    if (!list) return;
-    list.innerHTML = '';
-    const tiles = this._draft?.tiles || [];
-    if (!tiles.length) {
-      const empty = document.createElement('div');
-      empty.className = 'hint';
-      empty.textContent = 'No tiles yet. Add an entity below, generate from areas, or import a dashboard.';
-      list.appendChild(empty);
+  _renderInspect() {
+    const status = this.shadowRoot.getElementById('inspect-status');
+    const content = this.shadowRoot.getElementById('inspect-content');
+    const dashboardEl = this.shadowRoot.getElementById('inspect-dashboard');
+    const countsEl = this.shadowRoot.getElementById('inspect-counts');
+    const yamlEl = this.shadowRoot.getElementById('inspect-yaml');
+    if (!status || !content || !dashboardEl || !countsEl || !yamlEl) return;
+
+    if (this._inspectLoading) {
+      status.hidden = false;
+      status.classList.remove('is-error');
+      status.textContent = 'Loading inspect data…';
+      content.hidden = true;
       return;
     }
-    tiles.forEach((tile, idx) => {
-      const row = document.createElement('div');
-      row.className = 'tile-row';
+    if (this._inspectError) {
+      status.hidden = false;
+      status.classList.add('is-error');
+      status.textContent = this._inspectError;
+      content.hidden = true;
+      return;
+    }
+    if (!this._inspectData) {
+      status.hidden = false;
+      status.classList.remove('is-error');
+      status.textContent = 'Select Inspect to load compiled layout YAML and diagnostics.';
+      content.hidden = true;
+      return;
+    }
 
-      const top = document.createElement('div');
-      top.className = 'tile-row-top';
-      const meta = document.createElement('span');
-      meta.className = 'tile-entity';
-      meta.textContent = `${tile.type} · ${tile.entity}`;
-      top.appendChild(meta);
+    status.hidden = true;
+    content.hidden = false;
 
-      const controls = document.createElement('div');
-      controls.className = 'tile-row-actions';
+    const data = this._inspectData;
+    const diag = data.diagnostics || {};
+    const allowedCount = Array.isArray(data.allowed_entities) ? data.allowed_entities.length : 0;
+    const conditionCount = Array.isArray(data.condition_entities) ? data.condition_entities.length : 0;
 
-      const spanBtn = document.createElement('button');
-      spanBtn.type = 'button';
-      spanBtn.className = 'mini' + (tile.span === 2 ? ' is-active' : '');
-      spanBtn.textContent = tile.span === 2 ? '2×' : '1×';
-      spanBtn.title = 'Toggle wide tile';
-      spanBtn.addEventListener('click', () => {
-        tile.span = tile.span === 2 ? 1 : 2;
-        if (tile.span === 1) delete tile.span;
-        this._markDirty();
-      });
+    dashboardEl.textContent = this._dashboardLabel(data.dashboard || '');
 
-      const upBtn = document.createElement('button');
-      upBtn.type = 'button';
-      upBtn.className = 'mini';
-      upBtn.textContent = '↑';
-      upBtn.disabled = idx === 0;
-      upBtn.title = 'Move up';
-      upBtn.addEventListener('click', () => {
-        const tmp = tiles[idx - 1];
-        tiles[idx - 1] = tiles[idx];
-        tiles[idx] = tmp;
-        this._markDirty();
-      });
-
-      const downBtn = document.createElement('button');
-      downBtn.type = 'button';
-      downBtn.className = 'mini';
-      downBtn.textContent = '↓';
-      downBtn.disabled = idx === tiles.length - 1;
-      downBtn.title = 'Move down';
-      downBtn.addEventListener('click', () => {
-        const tmp = tiles[idx + 1];
-        tiles[idx + 1] = tiles[idx];
-        tiles[idx] = tmp;
-        this._markDirty();
-      });
-
-      const rmBtn = document.createElement('button');
-      rmBtn.type = 'button';
-      rmBtn.className = 'mini danger';
-      rmBtn.textContent = '×';
-      rmBtn.title = 'Remove tile';
-      rmBtn.addEventListener('click', () => {
-        tiles.splice(idx, 1);
-        this._markDirty();
-      });
-
-      controls.append(spanBtn, upBtn, downBtn, rmBtn);
-      top.appendChild(controls);
-
-      const nameInput = document.createElement('input');
-      nameInput.type = 'text';
-      nameInput.className = 'tile-name';
-      nameInput.placeholder = this._hass?.states?.[tile.entity]?.attributes?.friendly_name || tile.entity;
-      nameInput.value = tile.name || '';
-      nameInput.maxLength = 80;
-      nameInput.addEventListener('input', (e) => {
-        const val = e.target.value;
-        if (val.trim()) tile.name = val;
-        else delete tile.name;
-        this._dirty = true;
-        this._mode = 'preview';
-        const saveBtn = this.shadowRoot.getElementById('save-btn');
-        const discardBtn = this.shadowRoot.getElementById('discard-btn');
-        const dirtyPill = this.shadowRoot.getElementById('dirty-pill');
-        if (saveBtn) saveBtn.disabled = this._draft.tiles.length === 0;
-        if (discardBtn) discardBtn.disabled = false;
-        if (dirtyPill) dirtyPill.hidden = false;
-        this._pushPreview();
-      });
-
-      row.append(top, nameInput);
-      list.appendChild(row);
+    countsEl.replaceChildren();
+    const parts = [
+      `Allowed entities: ${allowedCount}`,
+      `Condition entities: ${conditionCount}`,
+    ];
+    if (typeof diag.imported_count === 'number') {
+      parts.push(`Compiled tiles: ${diag.imported_count}`);
+    }
+    if (typeof diag.truncated_count === 'number' && diag.truncated_count > 0) {
+      parts.push(`Truncated: ${diag.truncated_count}`);
+    }
+    parts.forEach((text) => {
+      const chip = document.createElement('span');
+      chip.className = 'stat-chip';
+      chip.textContent = text;
+      countsEl.appendChild(chip);
     });
+
+    this._renderDiagnosticList('inspect-warnings', diag.warnings);
+    this._renderDiagnosticList('inspect-skipped-cards', diag.skipped_cards);
+    this._renderDiagnosticList('inspect-skipped-entities', diag.skipped_entities);
+
+    yamlEl.textContent = typeof data.yaml === 'string' ? data.yaml : '';
+  }
+
+  async _bindDashboard(dashboardId) {
+    const panel = this._selectedPanel();
+    if (!panel || this._bindInFlight) return;
+    this._bindInFlight = true;
+    this._renderDashboardSelect();
+    try {
+      const updated = await this._hass.callWS({
+        type: 'flyscreen/bind_dashboard',
+        entry_id: panel.entry_id,
+        dashboard: dashboardId,
+      });
+      this._replacePanel(updated);
+      this._setNotice(
+        dashboardId
+          ? `Bound to ${this._dashboardLabel(dashboardId)} and pushed to panel.`
+          : 'Unbound dashboard. Using auto / file layout.',
+      );
+      await this._loadInspect();
+    } catch (err) {
+      this._setNotice(err.message || 'Could not bind dashboard.', true);
+    } finally {
+      this._bindInFlight = false;
+      this._renderDashboardSelect();
+    }
   }
 
   async _setAppearance(changes) {
@@ -521,104 +525,14 @@ class FlyscreenPreviewPanel extends HTMLElement {
         entry_id: panel.entry_id,
         ...changes,
       });
-      this._replacePanel(updated, false);
+      this._replacePanel(updated);
+      if (this._mode === 'inspect') {
+        await this._loadInspect();
+      } else {
+        this._inspectData = null;
+      }
     } catch (err) {
       this._setNotice(err.message || 'Could not update appearance.', true);
-    }
-  }
-
-  _setDraftTheme(theme) {
-    if (!this._draft) return;
-    this._draft.theme = theme;
-    this._setNotice('');
-    this._markDirty();
-  }
-
-  _addSelectedEntity() {
-    const sel = this.shadowRoot.getElementById('add-entity-select');
-    const entityId = sel?.value;
-    if (!entityId || !this._draft) return;
-    if (this._draft.tiles.some((t) => t.entity === entityId)) return;
-    if (this._draft.tiles.length >= 64) {
-      this._setNotice('Maximum of 64 tiles reached.', true);
-      return;
-    }
-    const domain = entityId.split('.')[0];
-    const tile = { entity: entityId, type: domain };
-    if (domain === 'climate') tile.span = 2;
-    this._draft.tiles.push(tile);
-    this._setNotice('');
-    this._markDirty();
-  }
-
-  async _generateFromAreas() {
-    if (!this._draft) return;
-    try {
-      const res = await this._hass.callWS({
-        type: 'flyscreen/generate_layout',
-        theme: this._draft.theme || 'minimal',
-      });
-      if (!res.layout) {
-        this._setNotice('No eligible entities found in Home Assistant.', true);
-        return;
-      }
-      this._draft = cloneLayout(res.layout);
-      this._setNotice(`Generated ${res.layout.tiles.length} tiles from HA areas. Review and click Save.`);
-      this._markDirty();
-    } catch (err) {
-      this._setNotice(err.message || 'Could not generate layout.', true);
-    }
-  }
-
-  async _importDashboard() {
-    if (!this._draft) return;
-    const sel = this.shadowRoot.getElementById('dashboard-select');
-    const rawVal = sel?.value;
-    if (!rawVal) {
-      this._setNotice('No Lovelace dashboard selected.', true);
-      return;
-    }
-    const urlPath = rawVal === '__default__' ? null : rawVal;
-    try {
-      const res = await this._hass.callWS({
-        type: 'flyscreen/import_dashboard',
-        url_path: urlPath,
-        theme: this._draft.theme || 'minimal',
-      });
-      if (!res.layout) {
-        this._setNotice('No supported entities found in that dashboard.', true);
-        return;
-      }
-      this._draft = cloneLayout(res.layout);
-      const parts = [`Imported ${res.imported_count} tiles`];
-      if (res.skipped_entities?.length) parts.push(`${res.skipped_entities.length} unsupported entities skipped`);
-      if (res.truncated_count) parts.push(`${res.truncated_count} truncated`);
-      this._setNotice(`${parts.join(', ')}. Review and click Save.`);
-      this._markDirty();
-    } catch (err) {
-      this._setNotice(err.message || 'Dashboard import failed.', true);
-    }
-  }
-
-  async _saveLayout() {
-    const panel = this._selectedPanel();
-    if (!panel || !this._draft || !this._draft.tiles.length) return;
-    const payload = {
-      version: Math.min(10000, (panel.layout.version || 1) + 1),
-      theme: this._draft.theme || 'minimal',
-      tiles: this._draft.tiles.map(cleanTileForSave),
-    };
-    if (typeof this._draft.columns === 'number') payload.columns = this._draft.columns;
-    try {
-      const updated = await this._hass.callWS({
-        type: 'flyscreen/save_layout',
-        entry_id: panel.entry_id,
-        layout: payload,
-      });
-      this._replacePanel(updated, true);
-      this._setNotice(`Saved layout v${updated.layout.version} and pushed to panel.`);
-    } catch (err) {
-      this._setNotice(err.message || 'Could not save layout.', true);
     }
   }
 
@@ -630,17 +544,25 @@ class FlyscreenPreviewPanel extends HTMLElement {
         type: 'flyscreen/reload',
         entry_id: panel.entry_id,
       });
-      this._replacePanel(updated, true);
-      this._setNotice(`Reloaded layout v${updated.layout.version} from disk.`);
+      this._replacePanel(updated);
+      this._setNotice(
+        updated.dashboard
+          ? `Reloaded ${this._dashboardLabel(updated.dashboard)}.`
+          : `Reloaded layout v${updated.layout.version}.`,
+      );
+      if (this._mode === 'inspect') {
+        await this._loadInspect();
+      } else {
+        this._inspectData = null;
+      }
     } catch (err) {
       this._setNotice(err.message || 'Layout reload failed.', true);
     }
   }
 
-  _replacePanel(updated, resetDraft) {
+  _replacePanel(updated) {
     const idx = this._panels.findIndex((p) => p.entry_id === updated.entry_id);
     if (idx >= 0) this._panels[idx] = updated;
-    if (resetDraft) this._resetDraftFromPanel();
     this._updateUI();
     this._pushPreview();
   }
@@ -679,12 +601,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
           background: rgba(34, 197, 94, 0.18);
           color: #22c55e;
         }
-        .pill.is-dirty {
+        .pill.is-inspect {
           background: rgba(59, 130, 246, 0.2);
           color: #60a5fa;
         }
         .meta { font-size: 12px; opacity: 0.78; margin-left: auto; }
-        select, button, input {
+        select, button {
           font: inherit;
           font-size: 13px;
           padding: 6px 10px;
@@ -694,34 +616,26 @@ class FlyscreenPreviewPanel extends HTMLElement {
           color: inherit;
         }
         button { cursor: pointer; }
-        button:disabled { opacity: 0.45; cursor: not-allowed; }
+        button:disabled, select:disabled { opacity: 0.45; cursor: not-allowed; }
         button.is-active {
           background: #ffb81c;
           border-color: #ffb81c;
           color: #111315;
           font-weight: 700;
         }
-        button.primary {
-          background: #22c55e;
-          border-color: #22c55e;
-          color: #0b1910;
-          font-weight: 700;
-        }
-        button.mini { padding: 3px 7px; font-size: 12px; }
-        button.danger { color: #f87171; }
         .main {
           flex: 1 1 auto;
           display: flex;
           min-height: 0;
         }
-        #editor {
-          width: 340px;
+        #sidebar {
+          width: 290px;
           max-width: 100%;
           flex: 0 0 auto;
           display: flex;
           flex-direction: column;
-          gap: 12px;
-          padding: 12px;
+          gap: 14px;
+          padding: 14px;
           overflow-y: auto;
           background: var(--card-background-color, #1c1f24);
           border-right: 1px solid var(--divider-color, #2c313a);
@@ -730,27 +644,19 @@ class FlyscreenPreviewPanel extends HTMLElement {
           display: flex;
           flex-direction: column;
           gap: 8px;
-          padding-bottom: 10px;
+          padding-bottom: 12px;
           border-bottom: 1px solid var(--divider-color, #2c313a);
         }
         .section:last-child { border-bottom: 0; }
-        .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.72; font-weight: 700; }
-        .row { display: flex; gap: 6px; align-items: center; }
-        .row > select, .row > input { flex: 1 1 auto; min-width: 0; }
-        #tile-list { display: flex; flex-direction: column; gap: 6px; }
-        .tile-row {
-          padding: 8px;
-          border-radius: 8px;
-          background: var(--primary-background-color, #111315);
-          border: 1px solid var(--divider-color, #2c313a);
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
+        .label {
+          font-size: 11px;
+          text-transform: uppercase;
+          letter-spacing: 0.06em;
+          opacity: 0.72;
+          font-weight: 700;
         }
-        .tile-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-        .tile-entity { font-size: 11px; opacity: 0.72; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .tile-row-actions { display: flex; gap: 4px; flex: 0 0 auto; }
-        .tile-name { padding: 4px 8px; font-size: 13px; }
+        .row { display: flex; gap: 6px; align-items: center; }
+        .row > select, .row > button { flex: 1 1 auto; min-width: 0; }
         .hint { font-size: 12px; opacity: 0.72; line-height: 1.4; }
         .notice {
           font-size: 12px;
@@ -784,6 +690,75 @@ class FlyscreenPreviewPanel extends HTMLElement {
           transform-origin: 0 0;
           display: block;
         }
+        #inspect {
+          flex: 1 1 auto;
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+          padding: 18px;
+          overflow-y: auto;
+          min-width: 0;
+        }
+        #inspect-content {
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+          min-height: 0;
+        }
+        .inspect-card {
+          background: var(--card-background-color, #1c1f24);
+          border: 1px solid var(--divider-color, #2c313a);
+          border-radius: 10px;
+          padding: 12px 14px;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .inspect-title {
+          font-size: 16px;
+          font-weight: 700;
+        }
+        .stat-row {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        .stat-chip {
+          font-size: 12px;
+          padding: 3px 9px;
+          border-radius: 999px;
+          background: var(--primary-background-color, #111315);
+          border: 1px solid var(--divider-color, #2c313a);
+        }
+        .diag-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+          gap: 12px;
+        }
+        .diag-list {
+          margin: 0;
+          padding-left: 18px;
+          font-size: 13px;
+          line-height: 1.5;
+          word-break: break-word;
+        }
+        .diag-empty {
+          font-size: 13px;
+          opacity: 0.65;
+        }
+        .yaml-pre {
+          margin: 0;
+          padding: 12px;
+          max-height: 52vh;
+          overflow: auto;
+          border-radius: 8px;
+          background: var(--primary-background-color, #111315);
+          border: 1px solid var(--divider-color, #2c313a);
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 12px;
+          line-height: 1.5;
+          white-space: pre;
+        }
         #empty {
           flex: 1 1 auto;
           display: flex;
@@ -794,27 +769,36 @@ class FlyscreenPreviewPanel extends HTMLElement {
         }
         @media (max-width: 820px) {
           .main { flex-direction: column; }
-          #editor { width: 100%; max-height: 46vh; border-right: 0; border-bottom: 1px solid var(--divider-color, #2c313a); }
+          #sidebar {
+            width: 100%;
+            max-height: 44vh;
+            border-right: 0;
+            border-bottom: 1px solid var(--divider-color, #2c313a);
+          }
         }
       </style>
       <div class="bar">
         <span class="title">Flyscreen</span>
         <span id="mode-pill" class="pill">Taps disabled</span>
-        <span id="dirty-pill" class="pill is-dirty" hidden>Unsaved</span>
-        <select id="panel-select" aria-label="Panel"></select>
+        <select id="panel-select" aria-label="Panel" hidden></select>
         <button id="mode-preview" type="button" class="is-active">Preview</button>
-        <button id="mode-dashboard" type="button">Dashboard</button>
+        <button id="mode-dashboard" type="button">Interactive</button>
+        <button id="mode-inspect" type="button">Inspect</button>
         <button id="match-tablet" type="button" hidden>Match tablet</button>
-        <button id="toggle-editor" type="button">Editor</button>
         <button id="reload-btn" type="button">Reload</button>
         <span id="meta" class="meta"></span>
       </div>
       <div id="empty" hidden>No paired Flyscreen panels yet.</div>
       <div class="main">
-        <aside id="editor" hidden>
+        <aside id="sidebar" hidden>
           <div id="notice" class="notice" hidden></div>
           <div class="section">
-            <span class="label">Theme (live preview)</span>
+            <span class="label">HA Dashboard</span>
+            <select id="dashboard-select" aria-label="Bound Home Assistant dashboard"></select>
+            <div class="hint">Edit cards in Home Assistant; changes recompile and push automatically.</div>
+          </div>
+          <div class="section">
+            <span class="label">Appearance</span>
             <div class="row">
               <button id="theme-comic" type="button">Comic</button>
               <button id="theme-minimal" type="button">Minimal</button>
@@ -840,36 +824,40 @@ class FlyscreenPreviewPanel extends HTMLElement {
               </select>
             </div>
           </div>
-          <div class="section">
-            <span class="label">Start from</span>
-            <button id="generate-btn" type="button">Generate from HA areas</button>
-            <div class="row">
-              <select id="dashboard-select" aria-label="Dashboard to import"></select>
-              <button id="import-btn" type="button">Import</button>
-            </div>
-          </div>
-          <div class="section">
-            <span class="label">Tiles</span>
-            <div id="tile-list"></div>
-          </div>
-          <div class="section">
-            <span class="label">Add entity</span>
-            <input id="entity-filter" type="text" placeholder="Filter by name, area or domain">
-            <div class="row">
-              <select id="add-entity-select" aria-label="Entity to add"></select>
-              <button id="add-entity-btn" type="button">Add</button>
-            </div>
-          </div>
-          <div class="row">
-            <button id="save-btn" type="button" class="primary" disabled>Save &amp; push</button>
-            <button id="discard-btn" type="button" disabled>Discard</button>
-          </div>
         </aside>
         <div id="stage" hidden>
           <div id="frame-box">
             <iframe id="frame" src="/flyscreen/?preview=1" title="Flyscreen preview"></iframe>
           </div>
         </div>
+        <section id="inspect" hidden>
+          <div id="inspect-status" class="notice" hidden></div>
+          <div id="inspect-content" hidden>
+            <div class="inspect-card">
+              <span class="label">Bound Dashboard</span>
+              <div id="inspect-dashboard" class="inspect-title"></div>
+              <div id="inspect-counts" class="stat-row"></div>
+            </div>
+            <div class="diag-grid">
+              <div class="inspect-card">
+                <span class="label">Warnings</span>
+                <div id="inspect-warnings"></div>
+              </div>
+              <div class="inspect-card">
+                <span class="label">Skipped Cards</span>
+                <div id="inspect-skipped-cards"></div>
+              </div>
+              <div class="inspect-card">
+                <span class="label">Skipped Entities</span>
+                <div id="inspect-skipped-entities"></div>
+              </div>
+            </div>
+            <div class="inspect-card">
+              <span class="label">Compiled Layout YAML</span>
+              <pre id="inspect-yaml" class="yaml-pre"></pre>
+            </div>
+          </div>
+        </section>
       </div>
     `;
 
@@ -880,10 +868,14 @@ class FlyscreenPreviewPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById('panel-select').addEventListener('change', (e) => {
       this._selectedId = e.target.value;
-      this._resetDraftFromPanel();
+      this._inspectData = null;
+      this._inspectError = '';
       this._setNotice('');
       this._updateUI();
       this._pushPreview();
+      if (this._mode === 'inspect') {
+        this._loadInspect();
+      }
     });
     this.shadowRoot.getElementById('mode-preview').addEventListener('click', () => {
       this._mode = 'preview';
@@ -895,18 +887,26 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._updateUI();
       this._pushPreview();
     });
+    this.shadowRoot.getElementById('mode-inspect').addEventListener('click', () => {
+      this._mode = 'inspect';
+      this._updateUI();
+      this._pushPreview();
+      this._loadInspect();
+    });
     this.shadowRoot.getElementById('match-tablet').addEventListener('click', () => {
       this._matchTablet = !this._matchTablet;
       this._updateUI();
       this._fitFrame();
     });
-    this.shadowRoot.getElementById('toggle-editor').addEventListener('click', () => {
-      this._editorOpen = !this._editorOpen;
-      this._updateUI();
-      setTimeout(() => this._fitFrame(), 0);
+    this.shadowRoot.getElementById('dashboard-select').addEventListener('change', (e) => {
+      this._bindDashboard(e.target.value);
     });
-    this.shadowRoot.getElementById('theme-comic').addEventListener('click', () => this._setDraftTheme('comic'));
-    this.shadowRoot.getElementById('theme-minimal').addEventListener('click', () => this._setDraftTheme('minimal'));
+    this.shadowRoot.getElementById('theme-comic').addEventListener('click', () => {
+      this._setAppearance({ theme: 'comic' });
+    });
+    this.shadowRoot.getElementById('theme-minimal').addEventListener('click', () => {
+      this._setAppearance({ theme: 'minimal' });
+    });
     this.shadowRoot.getElementById('color-mode-select').addEventListener('change', (e) => {
       this._setAppearance({ color_mode: e.target.value });
     });
@@ -915,20 +915,6 @@ class FlyscreenPreviewPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById('effects-select').addEventListener('change', (e) => {
       this._setAppearance({ effects: e.target.value });
-    });
-    this.shadowRoot.getElementById('generate-btn').addEventListener('click', () => this._generateFromAreas());
-    this.shadowRoot.getElementById('import-btn').addEventListener('click', () => this._importDashboard());
-    this.shadowRoot.getElementById('entity-filter').addEventListener('input', (e) => {
-      this._entityFilter = e.target.value;
-      this._renderEntityPicker();
-    });
-    this.shadowRoot.getElementById('add-entity-btn').addEventListener('click', () => this._addSelectedEntity());
-    this.shadowRoot.getElementById('save-btn').addEventListener('click', () => this._saveLayout());
-    this.shadowRoot.getElementById('discard-btn').addEventListener('click', () => {
-      this._resetDraftFromPanel();
-      this._setNotice('Changes discarded.');
-      this._updateUI();
-      this._pushPreview();
     });
     this.shadowRoot.getElementById('reload-btn').addEventListener('click', () => this._reloadLayout());
 

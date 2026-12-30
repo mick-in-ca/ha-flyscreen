@@ -18,15 +18,13 @@ from .const import (
     CONF_EFFECTS,
     CONF_SEASON,
     CONF_THEME,
-    DEFAULT_THEME,
     DOMAIN,
     EFFECT_MODES,
     SEASONS,
     THEMES,
 )
 from .http import ALLOWED_ACTIONS, strict_int, strict_number
-from .importer import async_import_dashboard, list_dashboards
-from .layout import build_area_layout, list_eligible_entities
+from .importer import list_dashboards
 
 DATA_PREVIEW: HassKey[bool] = HassKey("flyscreen_preview_setup")
 
@@ -37,6 +35,7 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "entry_id": entry_id,
         "title": title,
         "connected": panel.connected,
+        "dashboard": panel.dashboard,
         "viewport": panel.viewport,
         "layout": welcome["layout"],
         "theme": welcome["theme"],
@@ -75,7 +74,7 @@ async def ws_reload(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Reload one panel's layout from disk and push it live to the tablet."""
+    """Reload one panel's bound dashboard or disk layout and push it live to the tablet."""
     entry = hass.config_entries.async_get_entry(msg["entry_id"])
     if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
         connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
@@ -148,91 +147,63 @@ def ws_dashboards(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """List Lovelace dashboards available to import."""
+    """List Lovelace dashboards available to bind."""
     connection.send_result(msg["id"], {"dashboards": list_dashboards(hass)})
 
 
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): "flyscreen/import_dashboard",
-        vol.Optional("url_path", default=None): vol.Any(str, None),
-        vol.Optional("theme", default=DEFAULT_THEME): vol.In(THEMES),
-    }
-)
-@websocket_api.async_response
-async def ws_import_dashboard(
-    hass: HomeAssistant,
-    connection: websocket_api.ActiveConnection,
-    msg: dict[str, Any],
-) -> None:
-    """Import supported tiles from a Lovelace dashboard without overwriting disk."""
-    try:
-        result = await async_import_dashboard(hass, msg["url_path"], theme=msg["theme"])
-    except ValueError as err:
-        connection.send_error(msg["id"], str(err), "Could not import dashboard.")
-        return
-    connection.send_result(msg["id"], result)
-
-
-@websocket_api.require_admin
-@websocket_api.websocket_command(
-    {
-        vol.Required("type"): "flyscreen/generate_layout",
-        vol.Optional("theme", default=DEFAULT_THEME): vol.In(THEMES),
-    }
-)
-@websocket_api.callback
-def ws_generate_layout(
-    hass: HomeAssistant,
-    connection: websocket_api.ActiveConnection,
-    msg: dict[str, Any],
-) -> None:
-    """Generate a candidate first layout from Home Assistant areas."""
-    connection.send_result(msg["id"], {"layout": build_area_layout(hass, theme=msg["theme"])})
-
-
-@websocket_api.require_admin
-@websocket_api.websocket_command({vol.Required("type"): "flyscreen/entities"})
-@websocket_api.callback
-def ws_entities(
-    hass: HomeAssistant,
-    connection: websocket_api.ActiveConnection,
-    msg: dict[str, Any],
-) -> None:
-    """List eligible entities for the sidebar layout editor."""
-    connection.send_result(msg["id"], {"entities": list_eligible_entities(hass)})
-
-
-@websocket_api.require_admin
-@websocket_api.websocket_command(
-    {
-        vol.Required("type"): "flyscreen/save_layout",
+        vol.Required("type"): "flyscreen/bind_dashboard",
         vol.Required("entry_id"): str,
-        vol.Required("layout"): dict,
+        vol.Required("dashboard"): str,
     }
 )
 @websocket_api.async_response
-async def ws_save_layout(
+async def ws_bind_dashboard(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Validate, persist and push a panel layout live to connected tablets."""
+    """Bind one panel live to a Lovelace dashboard (or '' to unbind)."""
     entry = hass.config_entries.async_get_entry(msg["entry_id"])
     if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
         connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
         return
     panel = entry.runtime_data
     try:
-        await panel.async_save_layout(msg["layout"])
-    except vol.Invalid as err:
-        connection.send_error(msg["id"], "invalid_layout", str(err))
+        bound = await panel.async_bind_dashboard(msg["dashboard"])
+    except ValueError as err:
+        connection.send_error(msg["id"], str(err), "Could not bind dashboard.")
         return
     except OSError as err:
-        connection.send_error(msg["id"], "save_failed", str(err))
+        connection.send_error(msg["id"], "bind_failed", str(err))
+        return
+    if not bound:
+        connection.send_error(msg["id"], "bind_cancelled", "Dashboard binding was superseded.")
         return
     connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/inspect",
+        vol.Required("entry_id"): str,
+    }
+)
+@websocket_api.callback
+def ws_inspect(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return read-only compiled layout YAML, allowlist and diagnostics for one panel."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    connection.send_result(msg["id"], entry.runtime_data.inspect_data())
 
 
 @websocket_api.require_admin
@@ -282,10 +253,8 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_set_theme)
     websocket_api.async_register_command(hass, ws_set_appearance)
     websocket_api.async_register_command(hass, ws_dashboards)
-    websocket_api.async_register_command(hass, ws_import_dashboard)
-    websocket_api.async_register_command(hass, ws_generate_layout)
-    websocket_api.async_register_command(hass, ws_entities)
-    websocket_api.async_register_command(hass, ws_save_layout)
+    websocket_api.async_register_command(hass, ws_bind_dashboard)
+    websocket_api.async_register_command(hass, ws_inspect)
     websocket_api.async_register_command(hass, ws_command)
 
     if "frontend" in hass.config.components:

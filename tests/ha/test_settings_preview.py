@@ -2,12 +2,15 @@
 
 import json
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
+import yaml
+from homeassistant.components.lovelace import LOVELACE_DATA
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
-from custom_components.flyscreen.const import DOMAIN
+from custom_components.flyscreen.const import DASHBOARD_DEFAULT, DOMAIN
 from custom_components.flyscreen.panel import Panel, resolve_season
 
 from .conftest import KEY
@@ -191,13 +194,14 @@ async def test_reload_layout_keeps_existing_when_file_invalid(hass, entry, tmp_p
 
 
 async def test_preview_ws_commands(hass, entry, hass_ws_client):
-    """Admin WebSocket commands return panels and switch theme live."""
+    """Admin WebSocket commands return panels (with dashboard) and switch theme live."""
     ws = await hass_ws_client(hass)
     await ws.send_json({"id": 1, "type": "flyscreen/panels"})
     res = await ws.receive_json()
     assert res["success"] is True
     assert len(res["result"]["panels"]) == 1
     assert res["result"]["panels"][0]["viewport"] == {"width": 1280, "height": 800}
+    assert res["result"]["panels"][0]["dashboard"] == ""
 
     await ws.send_json({"id": 2, "type": "flyscreen/set_theme", "entry_id": entry.entry_id, "theme": "comic"})
     res = await ws.receive_json()
@@ -205,58 +209,36 @@ async def test_preview_ws_commands(hass, entry, hass_ws_client):
     assert res["result"]["settings"]["theme"] == "comic"
 
 
-async def test_editor_ws_entities_save_and_command(hass, entry, tmp_path, hass_ws_client, hass_client_no_auth):
-    """Editor WS commands list entities, save/push layouts and run allowlisted dashboard commands."""
-    hass.config.config_dir = str(tmp_path)
+async def test_removed_editor_ws_commands_rejected(hass, entry, hass_ws_client):
+    """Removed tile-editor WS commands are no longer registered."""
+    ws = await hass_ws_client(hass)
+    for req_id, cmd in enumerate(
+        (
+            {"type": "flyscreen/entities"},
+            {"type": "flyscreen/save_layout", "entry_id": entry.entry_id, "layout": {}},
+            {"type": "flyscreen/import_dashboard", "url_path": None},
+            {"type": "flyscreen/generate_layout"},
+        ),
+        start=1,
+    ):
+        await ws.send_json({"id": req_id, **cmd})
+        res = await ws.receive_json()
+        assert res["success"] is False
+        assert res["error"]["code"] == "unknown_command"
+
+
+async def test_command_ws_enforces_allowlist(hass, entry, hass_ws_client):
+    """Interactive WS commands only run allowlisted entities with valid state or action."""
     calls = []
 
     async def handle_call(call):
         calls.append((call.domain, call.service, dict(call.data)))
 
     hass.services.async_register("light", "turn_on", handle_call)
-    hass.states.async_set("switch.fan", "off", {"friendly_name": "Desk fan"})
-
     ws = await hass_ws_client(hass)
-    socket, _ = await _connect(hass_client_no_auth)
-
-    await ws.send_json({"id": 1, "type": "flyscreen/entities"})
-    res = await ws.receive_json()
-    assert res["success"] is True
-    ids = {item["entity_id"] for item in res["result"]["entities"]}
-    assert {"light.sofa", "switch.fan"} <= ids
-
-    new_layout = {
-        "version": 2,
-        "theme": "comic",
-        "tiles": [
-            {"entity": "light.sofa", "type": "light", "name": "Sofa"},
-            {"entity": "switch.fan", "type": "switch", "name": "Fan"},
-        ],
-    }
-    await ws.send_json({"id": 2, "type": "flyscreen/save_layout", "entry_id": entry.entry_id, "layout": new_layout})
-    res = await ws.receive_json()
-    assert res["success"] is True
-    assert res["result"]["layout"]["version"] == 2
-    assert res["result"]["settings"]["theme"] == "comic"
-    assert (tmp_path / "flyscreen" / "panel-0001.json").is_file()
-    pushed = await socket.receive_json()
-    assert pushed["type"] == "welcome"
-    assert len(pushed["layout"]["tiles"]) == 2
 
     await ws.send_json(
-        {
-            "id": 3,
-            "type": "flyscreen/save_layout",
-            "entry_id": entry.entry_id,
-            "layout": {"version": 3, "tiles": []},
-        }
-    )
-    res = await ws.receive_json()
-    assert res["success"] is False
-    assert res["error"]["code"] == "invalid_layout"
-
-    await ws.send_json(
-        {"id": 4, "type": "flyscreen/command", "entry_id": entry.entry_id, "entity": "light.sofa", "state": "on"}
+        {"id": 1, "type": "flyscreen/command", "entry_id": entry.entry_id, "entity": "light.sofa", "state": "on"}
     )
     res = await ws.receive_json()
     assert res["success"] is True
@@ -264,38 +246,167 @@ async def test_editor_ws_entities_save_and_command(hass, entry, tmp_path, hass_w
     assert calls == [("light", "turn_on", {"entity_id": "light.sofa"})]
 
     await ws.send_json(
-        {"id": 5, "type": "flyscreen/command", "entry_id": entry.entry_id, "entity": "light.other", "state": "on"}
+        {"id": 2, "type": "flyscreen/command", "entry_id": entry.entry_id, "entity": "light.other", "state": "on"}
     )
     res = await ws.receive_json()
     assert res["success"] is True
     assert res["result"] == {"ok": False}
 
-    await ws.send_json({"id": 6, "type": "flyscreen/command", "entry_id": entry.entry_id, "entity": "light.sofa"})
+    await ws.send_json({"id": 3, "type": "flyscreen/command", "entry_id": entry.entry_id, "entity": "light.sofa"})
     res = await ws.receive_json()
     assert res["success"] is False
     assert res["error"]["code"] == "invalid_command"
 
 
-async def test_save_layout_reports_write_errors(hass, entry, tmp_path, monkeypatch, hass_ws_client):
-    """Disk write failures return save_failed instead of falsely reporting success."""
+async def test_bind_dashboard_and_inspect_ws_commands(
+    hass, entry, tmp_path, hass_ws_client, hass_client_no_auth, hass_read_only_access_token
+):
+    """Admin WS commands bind named/default dashboards, unbind, inspect YAML and reject non-admins."""
     hass.config.config_dir = str(tmp_path)
 
-    def fail_write(_path, _layout):
-        raise OSError("disk full")
+    class FakeDashboard:
+        def __init__(self, title, mode, data, *, fail=False):
+            self.config = {"title": title}
+            self.mode = mode
+            self._data = data
+            self._fail = fail
 
-    monkeypatch.setattr("custom_components.flyscreen.layout._write_layout_sync", fail_write)
-    ws = await hass_ws_client(hass)
-    await ws.send_json(
-        {
-            "id": 1,
-            "type": "flyscreen/save_layout",
-            "entry_id": entry.entry_id,
-            "layout": {"version": 2, "tiles": [{"entity": "light.sofa", "type": "light"}]},
+        async def async_load(self, force=False):
+            if self._fail:
+                raise RuntimeError("boom")
+            return self._data
+
+    wall_data = {
+        "views": [
+            {
+                "path": "home",
+                "title": "Wall",
+                "max_columns": 2,
+                "sections": [
+                    {
+                        "title": "Living",
+                        "cards": [
+                            {"type": "tile", "entity": "light.sofa", "name": "Sofa"},
+                            {
+                                "type": "tile",
+                                "entity": "switch.alert",
+                                "visibility": [{"condition": "state", "entity": "binary_sensor.door", "state": "on"}],
+                            },
+                            {"type": "tile", "entity": "camera.front"},
+                            {"type": "markdown", "content": "note"},
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    overview_data = {
+        "views": [
+            {
+                "path": "overview",
+                "title": "Overview",
+                "sections": [{"title": "Main", "cards": [{"type": "tile", "entity": "switch.porch"}]}],
+            }
+        ]
+    }
+    hass.data[LOVELACE_DATA] = SimpleNamespace(
+        dashboards={
+            None: FakeDashboard("Overview", "storage", overview_data),
+            "wall": FakeDashboard("Wall", "yaml", wall_data),
+            "broken": FakeDashboard("Broken", "storage", {}, fail=True),
         }
+    )
+    hass.states.async_set("binary_sensor.door", "off")
+    hass.states.async_set("switch.porch", "on")
+
+    ws = await hass_ws_client(hass)
+    socket, _ = await _connect(hass_client_no_auth)
+
+    # Bind named dashboard
+    await ws.send_json({"id": 1, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": "wall"})
+    res = await ws.receive_json()
+    assert res["success"] is True
+    assert res["result"]["dashboard"] == "wall"
+    assert res["result"]["layout"]["tiles"] == [{"entity": "light.sofa", "type": "light", "name": "Sofa"}]
+    pushed = await socket.receive_json()
+    assert pushed["type"] == "welcome"
+    assert pushed["layout"]["views"][0]["title"] == "Wall"
+
+    # Panels summary reports the bound dashboard
+    await ws.send_json({"id": 2, "type": "flyscreen/panels"})
+    res = await ws.receive_json()
+    assert res["success"] is True
+    assert res["result"]["panels"][0]["dashboard"] == "wall"
+
+    # Inspect returns YAML, allowlist, condition_entities and diagnostics
+    await ws.send_json({"id": 3, "type": "flyscreen/inspect", "entry_id": entry.entry_id})
+    res = await ws.receive_json()
+    assert res["success"] is True
+    inspect = res["result"]
+    assert inspect["dashboard"] == "wall"
+    assert inspect["allowed_entities"] == ["light.sofa"]
+    assert inspect["condition_entities"] == ["binary_sensor.door"]
+    assert inspect["diagnostics"]["skipped_entities"] == ["camera.front"]
+    assert inspect["diagnostics"]["skipped_cards"] == ["markdown"]
+    assert inspect["yaml"].startswith("# Compiled from: wall\n")
+    parsed = yaml.safe_load(inspect["yaml"])
+    assert parsed["allowed_entities"] == ["light.sofa"]
+    assert parsed["condition_entities"] == ["binary_sensor.door"]
+
+    # Bind default Overview (__default__)
+    await ws.send_json(
+        {"id": 4, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": DASHBOARD_DEFAULT}
+    )
+    res = await ws.receive_json()
+    assert res["success"] is True
+    assert res["result"]["dashboard"] == DASHBOARD_DEFAULT
+    assert res["result"]["layout"]["tiles"] == [{"entity": "switch.porch", "type": "switch", "name": "porch"}]
+    await socket.receive_json()
+
+    # Invalid and failing dashboards return clear WS errors
+    await ws.send_json(
+        {"id": 5, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": "missing"}
     )
     res = await ws.receive_json()
     assert res["success"] is False
-    assert res["error"]["code"] == "save_failed"
+    assert res["error"]["code"] == "dashboard_not_found"
+
+    await ws.send_json({"id": 6, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": "broken"})
+    res = await ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "dashboard_load_failed"
+
+    # Unbind back to disk/area fallback
+    await ws.send_json({"id": 7, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": ""})
+    res = await ws.receive_json()
+    assert res["success"] is True
+    assert res["result"]["dashboard"] == ""
+    await socket.receive_json()
+
+    # Unknown entry_id returns not_found
+    await ws.send_json({"id": 8, "type": "flyscreen/bind_dashboard", "entry_id": "nope", "dashboard": ""})
+    res = await ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "not_found"
+
+    await ws.send_json({"id": 9, "type": "flyscreen/inspect", "entry_id": "nope"})
+    res = await ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "not_found"
+
+    # Non-admin user is rejected for bind_dashboard and inspect
+    ro_ws = await hass_ws_client(hass, access_token=hass_read_only_access_token)
+    await ro_ws.send_json(
+        {"id": 1, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": "wall"}
+    )
+    res = await ro_ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "unauthorized"
+
+    await ro_ws.send_json({"id": 2, "type": "flyscreen/inspect", "entry_id": entry.entry_id})
+    res = await ro_ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "unauthorized"
 
 
 def test_resolve_season_dates_and_overrides():

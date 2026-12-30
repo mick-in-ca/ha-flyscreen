@@ -266,8 +266,8 @@ def test_extract_tiles_caps_nesting_depth():
     assert result["imported_count"] == 0
 
 
-async def test_import_and_generate_ws_commands(hass, entry, hass_ws_client):
-    """Admin WS commands list dashboards, import one, and generate an area layout."""
+async def test_dashboards_ws_and_async_import(hass, entry, hass_ws_client):
+    """Admin WS command lists Lovelace dashboards and async_import_dashboard handles missing ones."""
 
     class FakeDashboard:
         def __init__(self, title, mode, data):
@@ -287,10 +287,6 @@ async def test_import_and_generate_ws_commands(hass, entry, hass_ws_client):
         }
     )
 
-    entity_reg = er.async_get(hass)
-    ent = entity_reg.async_get_or_create("light", "test", "hall", suggested_object_id="hall")
-    hass.states.async_set(ent.entity_id, "on")
-
     ws = await hass_ws_client(hass)
     await ws.send_json({"id": 1, "type": "flyscreen/dashboards"})
     msg = await ws.receive_json()
@@ -300,21 +296,9 @@ async def test_import_and_generate_ws_commands(hass, entry, hass_ws_client):
         {"url_path": "wall", "title": "Wall", "mode": "yaml"},
     ]
 
-    await ws.send_json({"id": 2, "type": "flyscreen/import_dashboard", "url_path": "wall", "theme": "comic"})
-    msg = await ws.receive_json()
-    assert msg["success"] is True
-    assert msg["result"]["layout"]["tiles"] == [{"entity": "switch.lamp", "type": "switch"}]
-    assert msg["result"]["layout"]["theme"] == "comic"
-
-    await ws.send_json({"id": 3, "type": "flyscreen/import_dashboard", "url_path": "missing"})
-    msg = await ws.receive_json()
-    assert msg["success"] is False
-    assert msg["error"]["code"] == "dashboard_not_found"
-
-    await ws.send_json({"id": 4, "type": "flyscreen/generate_layout", "theme": "minimal"})
-    msg = await ws.receive_json()
-    assert msg["success"] is True
-    assert msg["result"]["layout"]["tiles"] == [{"entity": "light.hall", "type": "light"}]
+    imported = await async_import_dashboard(hass, "wall", theme="comic")
+    assert imported["layout"]["tiles"] == [{"entity": "switch.lamp", "type": "switch"}]
+    assert imported["layout"]["theme"] == "comic"
 
     with pytest.raises(ValueError, match="dashboard_not_found"):
         await async_import_dashboard(hass, "missing")
