@@ -12,6 +12,11 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._inspectError = '';
     this._inspectLoading = false;
     this._inspectSeq = 0;
+    this._recipeData = null;
+    this._recipeError = '';
+    this._recipeLoading = false;
+    this._recipeSeq = 0;
+    this._recipeNotice = '';
     this._bindInFlight = false;
     this._sidebarDirty = false;
     this._sidebarSaving = false;
@@ -363,6 +368,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           page_version: panel.page_version,
           states: this._mergedStates(),
           trends: panel.trends || {},
+          custom_css: panel.custom_css || '',
         },
         window.location.origin,
       );
@@ -582,6 +588,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const status = this.shadowRoot.getElementById('inspect-status');
     const content = this.shadowRoot.getElementById('inspect-content');
     const dashboardEl = this.shadowRoot.getElementById('inspect-dashboard');
+    const overlayPathEl = this.shadowRoot.getElementById('inspect-overlay-path');
     const countsEl = this.shadowRoot.getElementById('inspect-counts');
     const yamlEl = this.shadowRoot.getElementById('inspect-yaml');
     if (!status || !content || !dashboardEl || !countsEl || !yamlEl) return;
@@ -617,6 +624,11 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const conditionCount = Array.isArray(data.condition_entities) ? data.condition_entities.length : 0;
 
     dashboardEl.textContent = this._dashboardLabel(data.dashboard || '');
+    if (overlayPathEl) {
+      overlayPathEl.textContent = data.overlay_path
+        ? `Overlay: ${data.overlay_path}`
+        : 'Overlay: None';
+    }
 
     countsEl.replaceChildren();
     const parts = [
@@ -629,6 +641,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (typeof diag.truncated_count === 'number' && diag.truncated_count > 0) {
       parts.push(`Truncated: ${diag.truncated_count}`);
     }
+    parts.push(data.has_custom_css ? 'Custom CSS: Active' : 'Custom CSS: None');
     parts.forEach((text) => {
       const chip = document.createElement('span');
       chip.className = 'stat-chip';
@@ -639,8 +652,130 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._renderDiagnosticList('inspect-warnings', diag.warnings);
     this._renderDiagnosticList('inspect-skipped-cards', diag.skipped_cards);
     this._renderDiagnosticList('inspect-skipped-entities', diag.skipped_entities);
+    this._renderDiagnosticList('inspect-matched-rules', data.matched_rules);
+    this._renderDiagnosticList('inspect-unmatched-rules', data.unmatched_rules);
 
     yamlEl.textContent = typeof data.yaml === 'string' ? data.yaml : '';
+    this._renderRecipeExport();
+  }
+
+  _resetRecipeExport() {
+    this._recipeSeq += 1;
+    this._recipeData = null;
+    this._recipeError = '';
+    this._recipeLoading = false;
+    this._recipeNotice = '';
+    this._renderRecipeExport();
+  }
+
+  _renderRecipeExport() {
+    const exportBtn = this.shadowRoot.getElementById('export-recipe-btn');
+    const copyYamlBtn = this.shadowRoot.getElementById('copy-recipe-yaml-btn');
+    const copyCssBtn = this.shadowRoot.getElementById('copy-recipe-css-btn');
+    const statusEl = this.shadowRoot.getElementById('recipe-status');
+    const yamlEl = this.shadowRoot.getElementById('recipe-yaml');
+    const cssWrap = this.shadowRoot.getElementById('recipe-css-wrap');
+    const cssEl = this.shadowRoot.getElementById('recipe-css');
+    if (!exportBtn || !copyYamlBtn || !copyCssBtn || !statusEl || !yamlEl || !cssWrap || !cssEl) return;
+
+    const panel = this._selectedPanel();
+    exportBtn.disabled = !panel || this._recipeLoading;
+    exportBtn.textContent = this._recipeLoading ? 'Exporting…' : 'Export shareable recipe';
+
+    if (this._recipeError) {
+      statusEl.hidden = false;
+      statusEl.classList.add('is-error');
+      statusEl.textContent = this._recipeError;
+      copyYamlBtn.hidden = true;
+      copyCssBtn.hidden = true;
+      yamlEl.hidden = true;
+      yamlEl.textContent = '';
+      cssWrap.hidden = true;
+      cssEl.textContent = '';
+      return;
+    }
+
+    if (!this._recipeData) {
+      statusEl.hidden = !this._recipeNotice;
+      statusEl.classList.remove('is-error');
+      statusEl.textContent = this._recipeNotice;
+      copyYamlBtn.hidden = true;
+      copyCssBtn.hidden = true;
+      yamlEl.hidden = true;
+      yamlEl.textContent = '';
+      cssWrap.hidden = true;
+      cssEl.textContent = '';
+      return;
+    }
+
+    const recipeYaml = typeof this._recipeData.yaml === 'string' ? this._recipeData.yaml : '';
+    const recipeCss = typeof this._recipeData.custom_css === 'string' ? this._recipeData.custom_css : '';
+    const warnings = Array.isArray(this._recipeData.warnings) ? this._recipeData.warnings : [];
+
+    yamlEl.textContent = recipeYaml;
+    yamlEl.hidden = !recipeYaml;
+    copyYamlBtn.hidden = !recipeYaml;
+
+    cssEl.textContent = recipeCss;
+    cssWrap.hidden = !recipeCss;
+    copyCssBtn.hidden = !recipeCss;
+
+    if (this._recipeNotice) {
+      statusEl.hidden = false;
+      statusEl.classList.remove('is-error');
+      statusEl.textContent = this._recipeNotice;
+    } else if (warnings.length) {
+      statusEl.hidden = false;
+      statusEl.classList.remove('is-error');
+      statusEl.textContent = `Export warnings: ${warnings.join(' · ')}`;
+    } else {
+      statusEl.hidden = true;
+      statusEl.textContent = '';
+    }
+  }
+
+  async _exportRecipe() {
+    const panel = this._selectedPanel();
+    if (!panel || this._recipeLoading) return;
+    const seq = ++this._recipeSeq;
+    const entryId = panel.entry_id;
+    this._recipeLoading = true;
+    this._recipeError = '';
+    this._recipeNotice = '';
+    this._renderRecipeExport();
+    try {
+      const res = await this._hass.callWS({
+        type: 'flyscreen/export_recipe',
+        entry_id: entryId,
+      });
+      if (seq !== this._recipeSeq || this._selectedId !== entryId) return;
+      this._recipeData = res;
+      this._recipeError = '';
+    } catch (err) {
+      if (seq !== this._recipeSeq || this._selectedId !== entryId) return;
+      this._recipeData = null;
+      this._recipeError = err.message || 'Could not export shareable recipe.';
+    } finally {
+      if (seq === this._recipeSeq) {
+        this._recipeLoading = false;
+        this._renderRecipeExport();
+      }
+    }
+  }
+
+  async _copyRecipeText(text, label) {
+    if (!text) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        this._recipeNotice = `Copied ${label} to clipboard.`;
+      } else {
+        this._recipeNotice = `Clipboard unavailable; select and copy ${label} manually.`;
+      }
+    } catch {
+      this._recipeNotice = `Could not copy ${label}; select and copy manually.`;
+    }
+    this._renderRecipeExport();
   }
 
   async _bindDashboard(dashboardId) {
@@ -655,6 +790,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
         dashboard: dashboardId,
       });
       this._replacePanel(updated);
+      this._resetRecipeExport();
       this._setNotice(
         dashboardId
           ? `Bound to ${this._dashboardLabel(dashboardId)} and pushed to panel.`
@@ -736,6 +872,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
         entry_id: panel.entry_id,
       });
       this._replacePanel(updated);
+      this._resetRecipeExport();
       this._setNotice(
         updated.dashboard
           ? `Reloaded ${this._dashboardLabel(updated.dashboard)}.`
@@ -950,6 +1087,23 @@ class FlyscreenPreviewPanel extends HTMLElement {
           font-size: 13px;
           opacity: 0.65;
         }
+        .inspect-header-row {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 8px;
+          justify-content: space-between;
+        }
+        .inspect-actions {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        .inspect-sub {
+          font-size: 12px;
+          opacity: 0.78;
+          word-break: break-all;
+        }
         .yaml-pre {
           margin: 0;
           padding: 12px;
@@ -1055,6 +1209,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
             <div class="inspect-card">
               <span class="label">Bound Dashboard</span>
               <div id="inspect-dashboard" class="inspect-title"></div>
+              <div id="inspect-overlay-path" class="inspect-sub"></div>
               <div id="inspect-counts" class="stat-row"></div>
             </div>
             <div class="diag-grid">
@@ -1069,6 +1224,30 @@ class FlyscreenPreviewPanel extends HTMLElement {
               <div class="inspect-card">
                 <span class="label">Skipped Entities</span>
                 <div id="inspect-skipped-entities"></div>
+              </div>
+              <div class="inspect-card">
+                <span class="label">Matched Overlay Rules</span>
+                <div id="inspect-matched-rules"></div>
+              </div>
+              <div class="inspect-card">
+                <span class="label">Unmatched Overlay Rules</span>
+                <div id="inspect-unmatched-rules"></div>
+              </div>
+            </div>
+            <div class="inspect-card">
+              <div class="inspect-header-row">
+                <span class="label">Shareable Recipe</span>
+                <div class="inspect-actions">
+                  <button id="export-recipe-btn" type="button">Export shareable recipe</button>
+                  <button id="copy-recipe-yaml-btn" type="button" hidden>Copy YAML</button>
+                  <button id="copy-recipe-css-btn" type="button" hidden>Copy CSS</button>
+                </div>
+              </div>
+              <div id="recipe-status" class="notice" hidden></div>
+              <pre id="recipe-yaml" class="yaml-pre" hidden></pre>
+              <div id="recipe-css-wrap" hidden>
+                <span class="label">Sanitized Custom CSS</span>
+                <pre id="recipe-css" class="yaml-pre"></pre>
               </div>
             </div>
             <div class="inspect-card">
@@ -1089,6 +1268,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._selectedId = e.target.value;
       this._inspectData = null;
       this._inspectError = '';
+      this._resetRecipeExport();
       this._sidebarDirty = false;
       this._setNotice('');
       this._updateUI();
@@ -1153,6 +1333,13 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._saveSidebar();
     });
     this.shadowRoot.getElementById('reload-btn').addEventListener('click', () => this._reloadLayout());
+    this.shadowRoot.getElementById('export-recipe-btn').addEventListener('click', () => this._exportRecipe());
+    this.shadowRoot.getElementById('copy-recipe-yaml-btn').addEventListener('click', () => {
+      this._copyRecipeText(this._recipeData?.yaml || '', 'recipe YAML');
+    });
+    this.shadowRoot.getElementById('copy-recipe-css-btn').addEventListener('click', () => {
+      this._copyRecipeText(this._recipeData?.custom_css || '', 'custom CSS');
+    });
 
     const stage = this.shadowRoot.getElementById('stage');
     if (window.ResizeObserver) {

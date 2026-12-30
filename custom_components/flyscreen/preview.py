@@ -102,6 +102,7 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "page_version": welcome["page_version"],
         "states": welcome["states"],
         "trends": welcome.get("trends", {}),
+        "custom_css": welcome.get("custom_css", ""),
     }
 
 
@@ -307,6 +308,27 @@ def ws_inspect(
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "flyscreen/export_recipe",
+        vol.Required("entry_id"): str,
+    }
+)
+@websocket_api.callback
+def ws_export_recipe(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return a privacy-scrubbed shareable recipe YAML and optional sanitized CSS."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    connection.send_result(msg["id"], entry.runtime_data.export_recipe_data())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "flyscreen/command",
         vol.Required("entry_id"): str,
         vol.Required("entity"): str,
@@ -446,6 +468,7 @@ def ws_sidebar_panel(
             "page_version": welcome["page_version"],
             "states": states,
             "trends": trends,
+            "custom_css": welcome.get("custom_css", ""),
         },
     )
 
@@ -514,6 +537,7 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_dashboards)
     websocket_api.async_register_command(hass, ws_bind_dashboard)
     websocket_api.async_register_command(hass, ws_inspect)
+    websocket_api.async_register_command(hass, ws_export_recipe)
     websocket_api.async_register_command(hass, ws_command)
     websocket_api.async_register_command(hass, ws_set_sidebar)
     websocket_api.async_register_command(hass, ws_sidebar_panel)

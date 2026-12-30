@@ -85,6 +85,7 @@ from .const import (
     TIMING_KINDS,
 )
 from .layout import async_load_layout, async_load_theme, async_save_layout, default_layout, resolve_tile_names
+from .overlay import apply_overlay, async_load_overlay, export_recipe
 from .trends import async_fetch_trends
 
 _LOGGER = logging.getLogger(__name__)
@@ -132,6 +133,64 @@ def _copy_diagnostics(diagnostics: dict[str, Any]) -> dict[str, Any]:
         "imported_count": int(diagnostics.get("imported_count", 0)),
         "truncated_count": int(diagnostics.get("truncated_count", 0)),
     }
+
+
+def _merge_warnings(diagnostics: dict[str, Any], extra_warnings: list[str]) -> dict[str, Any]:
+    merged = _copy_diagnostics(diagnostics)
+    seen = set(merged["warnings"])
+    for warning in extra_warnings:
+        if warning not in seen:
+            seen.add(warning)
+            merged["warnings"].append(warning)
+    return merged
+
+
+def explicit_entry_theme(entry: ConfigEntry) -> str | None:
+    """Return CONF_THEME from entry.options only when explicitly set to a valid theme."""
+    raw = entry.options.get(CONF_THEME)
+    return raw if isinstance(raw, str) and raw in THEMES else None
+
+
+def effective_overlay_for_entry(entry: ConfigEntry, overlay: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return overlay with theme omitted when CONF_THEME is explicitly set in entry.options."""
+    if not overlay or explicit_entry_theme(entry) is None or "theme" not in overlay:
+        return overlay
+    return {k: v for k, v in overlay.items() if k != "theme"}
+
+
+def apply_overlay_to_standalone_layout(
+    layout: dict[str, Any],
+    overlay: dict[str, Any] | None,
+    *,
+    explicit_theme: str | None = None,
+) -> tuple[dict[str, Any], list[str], list[str], list[str]]:
+    """Apply an overlay to an unbound disk/area layout, preserving empty layouts safely."""
+    tiles = layout.get("tiles", [])
+    views = layout.get("views", [])
+    compiled_stub: dict[str, Any] = {
+        "layout": layout if tiles else None,
+        "tiles": list(tiles),
+        "views": list(views) if isinstance(views, list) else [],
+        "allowed_entities": [t["entity"] for t in tiles if isinstance(t, dict) and isinstance(t.get("entity"), str)],
+        "condition_entities": [],
+        "diagnostics": _empty_diagnostics(),
+    }
+    applied = apply_overlay(compiled_stub, overlay)
+    if isinstance(applied.get("layout"), dict):
+        next_layout = applied["layout"]
+    else:
+        next_layout = dict(layout)
+        overlay_theme = overlay.get("theme") if isinstance(overlay, dict) else None
+        if explicit_theme is None and isinstance(overlay_theme, str) and overlay_theme in THEMES:
+            next_layout["theme"] = overlay_theme
+    if explicit_theme is not None:
+        next_layout["theme"] = explicit_theme
+    return (
+        next_layout,
+        list(applied.get("matched_rules", ())),
+        list(applied.get("unmatched_rules", ())),
+        list(applied.get("diagnostics", {}).get("warnings", ())),
+    )
 
 
 def compiled_layout_or_empty(compiled: dict[str, Any], theme_id: str) -> dict[str, Any]:
@@ -312,6 +371,12 @@ class Panel:
         dashboard: str | None = None,
         compiled: dict[str, Any] | None = None,
         raw_dashboard_config: dict[str, Any] | None = None,
+        overlay: dict[str, Any] | None = None,
+        overlay_path: str | None = None,
+        custom_css: str = "",
+        overlay_warnings: list[str] | None = None,
+        matched_rules: list[str] | None = None,
+        unmatched_rules: list[str] | None = None,
     ) -> None:
         """Prepare the panel described by a config entry and layout."""
         self.hass = hass
@@ -321,10 +386,15 @@ class Panel:
         else:
             raw_dashboard = entry.options.get(CONF_DASHBOARD, "")
             self.dashboard = raw_dashboard if isinstance(raw_dashboard, str) else ""
+        self._overlay: dict[str, Any] | None = overlay
+        self._overlay_path: str | None = overlay_path
+        self._custom_css: str = custom_css
+        self._overlay_warnings: list[str] = list(overlay_warnings) if overlay_warnings else []
+        self._matched_rules: list[str] = list(matched_rules) if matched_rules else []
+        self._unmatched_rules: list[str] = list(unmatched_rules) if unmatched_rules else []
         self._compiled_views: list[dict[str, Any]] = list(compiled.get("views", ())) if compiled is not None else []
-        self._diagnostics: dict[str, Any] = (
-            _copy_diagnostics(compiled.get("diagnostics", {})) if compiled is not None else _empty_diagnostics()
-        )
+        base_diag = compiled.get("diagnostics", {}) if compiled is not None else _empty_diagnostics()
+        self._diagnostics: dict[str, Any] = _merge_warnings(base_diag, self._overlay_warnings)
         self._condition_entities: list[str] = (
             list(compiled.get("condition_entities", ())) if compiled is not None else []
         )
@@ -631,16 +701,18 @@ class Panel:
 
     @callback
     def _async_condition_state_changed(self, _event: Event[EventStateChangedData]) -> None:
-        # In 4d, visibility flips intentionally recompile in memory and push a full
-        # `welcome` (unchanged evaluations emit nothing); incremental in-place
-        # hide/show diffs are deferred to 4e alongside frontend `views` rendering.
+        # Visibility flips recompile in memory (reusing cached self._overlay without disk I/O)
+        # and push an updated `welcome` only when tiles or views change.
         if not self.dashboard or self._raw_dashboard_config is None:
             return
-        theme_id = self.settings[CONF_THEME]
+        explicit_theme = explicit_entry_theme(self.entry)
+        base_theme = explicit_theme or DEFAULT_THEME
+        eff_overlay = effective_overlay_for_entry(self.entry, self._overlay)
         try:
             compiled = compile_lovelace_dashboard(
-                self._raw_dashboard_config, state_getter=self.hass.states.get, theme=theme_id
+                self._raw_dashboard_config, state_getter=self.hass.states.get, theme=base_theme
             )
+            compiled = apply_overlay(compiled, eff_overlay)
         except Exception as err:
             _LOGGER.warning(
                 "Keeping existing layout for %s after visibility re-evaluation of %r failed: %s",
@@ -649,10 +721,18 @@ class Panel:
                 err,
             )
             return
-        new_layout = compiled_layout_or_empty(compiled, theme_id)
+        overlay_theme = eff_overlay.get("theme") if isinstance(eff_overlay, dict) else None
+        resolved_theme = explicit_theme or (
+            compiled["layout"]["theme"]
+            if isinstance(compiled.get("layout"), dict)
+            else (overlay_theme if overlay_theme in THEMES else base_theme)
+        )
+        new_layout = compiled_layout_or_empty(compiled, resolved_theme)
         new_views = list(compiled.get("views", ()))
         new_condition_entities = list(compiled.get("condition_entities", ()))
-        self._diagnostics = _copy_diagnostics(compiled.get("diagnostics", {}))
+        self._diagnostics = _merge_warnings(compiled.get("diagnostics", {}), self._overlay_warnings)
+        self._matched_rules = list(compiled.get("matched_rules", ()))
+        self._unmatched_rules = list(compiled.get("unmatched_rules", ()))
         condition_entities_changed = new_condition_entities != self._condition_entities
         if condition_entities_changed:
             self._condition_entities = new_condition_entities
@@ -703,6 +783,8 @@ class Panel:
         }
         if self._trends:
             payload["trends"] = dict(self._trends)
+        if self._custom_css:
+            payload["custom_css"] = self._custom_css
         return payload
 
     @callback
@@ -777,6 +859,21 @@ class Panel:
         return layout
 
     @callback
+    def _set_overlay_state(
+        self,
+        overlay_result: dict[str, Any],
+        *,
+        matched_rules: list[str],
+        unmatched_rules: list[str],
+    ) -> None:
+        self._overlay = overlay_result["overlay"]
+        self._overlay_path = overlay_result["path"]
+        self._custom_css = overlay_result["custom_css"]
+        self._overlay_warnings = list(overlay_result["warnings"])
+        self._matched_rules = list(matched_rules)
+        self._unmatched_rules = list(unmatched_rules)
+
+    @callback
     def _async_apply_compiled(
         self,
         raw_config: dict[str, Any],
@@ -786,7 +883,7 @@ class Panel:
         theme_id = theme["id"]
         self._raw_dashboard_config = raw_config
         self._compiled_views = list(compiled.get("views", ()))
-        self._diagnostics = _copy_diagnostics(compiled.get("diagnostics", {}))
+        self._diagnostics = _merge_warnings(compiled.get("diagnostics", {}), self._overlay_warnings)
         self._condition_entities = list(compiled.get("condition_entities", ()))
         layout = compiled_layout_or_empty(compiled, theme_id)
         self._subscribe_condition_states()
@@ -806,10 +903,22 @@ class Panel:
             return False
         if self._dashboard_generation != expected_gen or self.dashboard != dashboard_id:
             return False
-        theme_id = self.settings[CONF_THEME]
+        overlay_result = await async_load_overlay(self.hass, self.entry)
+        if self._dashboard_generation != expected_gen or self.dashboard != dashboard_id:
+            return False
+        explicit_theme = explicit_entry_theme(self.entry)
+        base_theme = explicit_theme or DEFAULT_THEME
+        eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
         try:
-            compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=theme_id)
-            theme = await async_load_theme(self.hass, theme_id)
+            compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=base_theme)
+            compiled = apply_overlay(compiled, eff_overlay)
+            overlay_theme = eff_overlay.get("theme") if isinstance(eff_overlay, dict) else None
+            resolved_theme = explicit_theme or (
+                compiled["layout"]["theme"]
+                if isinstance(compiled.get("layout"), dict)
+                else (overlay_theme if overlay_theme in THEMES else base_theme)
+            )
+            theme = await async_load_theme(self.hass, resolved_theme)
         except Exception as err:
             _LOGGER.warning(
                 "Keeping existing layout for %s after dashboard %r compile failed: %s",
@@ -820,6 +929,11 @@ class Panel:
             return False
         if self._dashboard_generation != expected_gen or self.dashboard != dashboard_id:
             return False
+        self._set_overlay_state(
+            overlay_result,
+            matched_rules=list(compiled.get("matched_rules", ())),
+            unmatched_rules=list(compiled.get("unmatched_rules", ())),
+        )
         self._async_apply_compiled(raw_config, compiled, theme)
         return True
 
@@ -829,9 +943,20 @@ class Panel:
             raise ValueError("invalid_dashboard")
 
         expected_gen = self._dashboard_generation
+        explicit_theme = explicit_entry_theme(self.entry)
 
         if dashboard_id == "":
-            layout, theme = await async_load_layout(self.hass, self.entry)
+            layout, _theme = await async_load_layout(self.hass, self.entry)
+            if self._dashboard_generation != expected_gen:
+                return False
+            overlay_result = await async_load_overlay(self.hass, self.entry)
+            if self._dashboard_generation != expected_gen:
+                return False
+            eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
+            layout, matched_rules, unmatched_rules, extra_warnings = apply_overlay_to_standalone_layout(
+                layout, eff_overlay, explicit_theme=explicit_theme
+            )
+            theme = await async_load_theme(self.hass, explicit_theme or layout["theme"])
             if self._dashboard_generation != expected_gen:
                 return False
             self.hass.config_entries.async_update_entry(self.entry, options={**self.entry.options, CONF_DASHBOARD: ""})
@@ -840,7 +965,12 @@ class Panel:
             self._raw_dashboard_config = None
             self._compiled_views = []
             self._condition_entities = []
-            self._diagnostics = _empty_diagnostics()
+            self._set_overlay_state(
+                overlay_result,
+                matched_rules=matched_rules,
+                unmatched_rules=unmatched_rules,
+            )
+            self._diagnostics = _merge_warnings(_empty_diagnostics(), [*self._overlay_warnings, *extra_warnings])
             self._subscribe_lovelace()
             self._subscribe_condition_states()
             self._async_apply_layout(layout, theme)
@@ -850,10 +980,21 @@ class Panel:
         raw_config = await async_load_lovelace_dashboard(self.hass, url_path, force=True)
         if self._dashboard_generation != expected_gen:
             return False
-        theme_id = self.settings[CONF_THEME]
+        overlay_result = await async_load_overlay(self.hass, self.entry)
+        if self._dashboard_generation != expected_gen:
+            return False
+        base_theme = explicit_theme or DEFAULT_THEME
+        eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
         try:
-            compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=theme_id)
-            theme = await async_load_theme(self.hass, theme_id)
+            compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=base_theme)
+            compiled = apply_overlay(compiled, eff_overlay)
+            overlay_theme = eff_overlay.get("theme") if isinstance(eff_overlay, dict) else None
+            resolved_theme = explicit_theme or (
+                compiled["layout"]["theme"]
+                if isinstance(compiled.get("layout"), dict)
+                else (overlay_theme if overlay_theme in THEMES else base_theme)
+            )
+            theme = await async_load_theme(self.hass, resolved_theme)
         except Exception as err:
             _LOGGER.warning("Could not compile dashboard %r for %s: %s", dashboard_id, self.entry.title, err)
             raise ValueError("dashboard_compile_failed") from err
@@ -865,6 +1006,11 @@ class Panel:
         )
         self._dashboard_generation += 1
         self.dashboard = dashboard_id
+        self._set_overlay_state(
+            overlay_result,
+            matched_rules=list(compiled.get("matched_rules", ())),
+            unmatched_rules=list(compiled.get("unmatched_rules", ())),
+        )
         self._subscribe_lovelace()
         self._async_apply_compiled(raw_config, compiled, theme)
         return True
@@ -876,28 +1022,46 @@ class Panel:
             return "Overview (__default__)"
         return self.dashboard
 
-    def inspect_data(self) -> dict[str, Any]:
-        """Return compiled layout YAML, allowlist, condition entities and diagnostics."""
-        compiled = {
+    def _current_compiled_snapshot(self) -> dict[str, Any]:
+        views = self._compiled_views or (
+            list(self.layout["views"]) if isinstance(self.layout.get("views"), list) else []
+        )
+        return {
             "layout": {
                 "version": self.layout.get("version", 1),
                 "theme": self.settings[CONF_THEME],
                 "tiles": self.layout.get("tiles", []),
-                "views": self._compiled_views,
+                "views": views,
             },
-            "views": self._compiled_views,
+            "views": views,
             "tiles": self.layout.get("tiles", []),
             "allowed_entities": list(self.entities),
             "condition_entities": list(self._condition_entities),
             "diagnostics": _copy_diagnostics(self._diagnostics),
         }
+
+    def inspect_data(self) -> dict[str, Any]:
+        """Return compiled layout YAML, allowlist, condition entities, overlay rules and diagnostics."""
+        compiled = self._current_compiled_snapshot()
         return {
             "dashboard": self.dashboard,
             "yaml": format_compiled_yaml(compiled, dashboard_label=self._dashboard_label()),
             "allowed_entities": list(self.entities),
             "condition_entities": list(self._condition_entities),
             "diagnostics": _copy_diagnostics(self._diagnostics),
+            "overlay_path": self._overlay_path,
+            "matched_rules": list(self._matched_rules),
+            "unmatched_rules": list(self._unmatched_rules),
+            "has_custom_css": bool(self._custom_css),
         }
+
+    def export_recipe_data(self) -> dict[str, Any]:
+        """Return a privacy-scrubbed shareable recipe YAML and optional sanitized custom CSS."""
+        return export_recipe(
+            self._current_compiled_snapshot(),
+            self._overlay,
+            custom_css=self._custom_css,
+        )
 
     async def async_reload_layout(self) -> bool:
         """Reload the bound Lovelace dashboard (force=True) or disk layout and push live.
@@ -910,7 +1074,20 @@ class Panel:
         if loaded is None:
             _LOGGER.warning("Keeping existing layout for %s after reload failed", self.entry.title)
             return False
-        layout, theme = loaded
+        layout, _theme = loaded
+        overlay_result = await async_load_overlay(self.hass, self.entry)
+        explicit_theme = explicit_entry_theme(self.entry)
+        eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
+        layout, matched_rules, unmatched_rules, extra_warnings = apply_overlay_to_standalone_layout(
+            layout, eff_overlay, explicit_theme=explicit_theme
+        )
+        theme = await async_load_theme(self.hass, explicit_theme or layout["theme"])
+        self._set_overlay_state(
+            overlay_result,
+            matched_rules=matched_rules,
+            unmatched_rules=unmatched_rules,
+        )
+        self._diagnostics = _merge_warnings(_empty_diagnostics(), [*self._overlay_warnings, *extra_warnings])
         self._async_apply_layout(layout, theme)
         return True
 
