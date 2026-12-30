@@ -86,6 +86,7 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "settings": welcome["settings"],
         "page_version": welcome["page_version"],
         "states": welcome["states"],
+        "trends": welcome.get("trends", {}),
     }
 
 
@@ -394,6 +395,7 @@ def ws_sidebar_panel(
     welcome = panel.welcome_payload()
     layout = welcome["layout"]
     states = welcome["states"]
+    trends = welcome.get("trends", {})
     condition_entities = list(panel.condition_entities)
 
     if not user.is_admin:
@@ -403,6 +405,7 @@ def ws_sidebar_panel(
             return bool(perms.check_entity(entity_id, POLICY_READ))
 
         states = {entity_id: state for entity_id, state in states.items() if can_read(entity_id)}
+        trends = {entity_id: trend for entity_id, trend in trends.items() if can_read(entity_id)}
         filtered_layout: dict[str, Any] = {
             **layout,
             "tiles": [tile for tile in layout.get("tiles", ()) if can_read(tile["entity"])],
@@ -425,6 +428,7 @@ def ws_sidebar_panel(
             "settings": welcome["settings"],
             "page_version": welcome["page_version"],
             "states": states,
+            "trends": trends,
         },
     )
 

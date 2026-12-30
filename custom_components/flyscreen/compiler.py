@@ -347,6 +347,22 @@ class _SectionAccumulator:
         self._current_items = []
 
 
+def _card_sparkline(card: dict[str, Any]) -> str | None:
+    """Detect built-in HA sparkline cards (sensor line graph and statistics-graph)."""
+    card_type = card.get("type")
+    if card_type == "sensor":
+        graph = card.get("graph")
+        if isinstance(graph, str) and graph.strip().lower() == "line":
+            return "hourly_line"
+        return None
+    if card_type == "statistics-graph":
+        period = card.get("period")
+        stat_types = card.get("stat_types")
+        has_change = isinstance(stat_types, (list, tuple)) and "change" in stat_types
+        return "daily_bars" if (period == "day" or has_change) else "hourly_line"
+    return None
+
+
 def _extract_card_conditions(card: dict[str, Any]) -> list[dict[str, Any]]:
     combined: list[dict[str, Any]] = []
     raw_visibility = card.get("visibility")
@@ -425,6 +441,7 @@ def _compile_view_groups(
         card_tap_action = _sanitize_action(card.get("tap_action"))
         card_icon_tap_action = _sanitize_action(card.get("icon_tap_action"))
         card_icon = _clean_text(card.get("icon"), max_len=64)
+        card_sparkline = _card_sparkline(card)
 
         def record_entity(
             raw_entity: Any,
@@ -455,6 +472,7 @@ def _compile_view_groups(
                 _sanitize_action(raw_icon_tap_action) if raw_icon_tap_action is not None else card_icon_tap_action
             )
             confirm = bool(tap_action is not None and tap_action.get("confirmation") is True)
+            sparkline = card_sparkline if domain == "sensor" else None
 
             if entity_id not in kept_entity_ids:
                 if len(kept_flat_tiles) >= max_tiles:
@@ -469,11 +487,16 @@ def _compile_view_groups(
                     flat_tile["span"] = span
                 if confirm:
                     flat_tile["confirm"] = True
+                if sparkline is not None:
+                    flat_tile["sparkline"] = sparkline
                 kept_flat_tiles.append(flat_tile)
-            elif confirm:
+            elif confirm or sparkline is not None:
                 for existing in kept_flat_tiles:
                     if existing["entity"] == entity_id:
-                        existing["confirm"] = True
+                        if confirm:
+                            existing["confirm"] = True
+                        if sparkline is not None and "sparkline" not in existing:
+                            existing["sparkline"] = sparkline
                         break
 
             if state_counters["view_items"] < MAX_VIEW_ITEMS:
@@ -486,6 +509,8 @@ def _compile_view_groups(
                     item["span"] = span
                 if confirm:
                     item["confirm"] = True
+                if sparkline is not None:
+                    item["sparkline"] = sparkline
                 if tap_action is not None:
                     item["tap_action"] = tap_action
                 if icon_tap_action is not None:

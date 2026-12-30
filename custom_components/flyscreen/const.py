@@ -54,6 +54,7 @@ TILE_TYPES: Final = (
     "binary_sensor",
     "script",
 )
+SPARKLINE_TYPES: Final = ("hourly_line", "daily_bars")
 THEMES: Final = ("comic", "minimal")
 DEFAULT_THEME: Final = "minimal"
 COLOR_MODES: Final = ("auto", "light", "dark")

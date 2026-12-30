@@ -910,3 +910,159 @@ def test_layout_schema_validates_confirm_flag():
                     ],
                 }
             )
+
+
+def test_compile_sparkline_defaults_for_sensor_and_statistics_graph():
+    """Built-in sensor line graphs and statistics-graph cards compile with sparkline defaults."""
+    config = {
+        "views": [
+            {
+                "title": "Energy",
+                "path": "energy",
+                "sections": [
+                    {
+                        "title": "Solar",
+                        "cards": [
+                            {"type": "sensor", "entity": "sensor.solar_power", "name": "Solar", "graph": "line"},
+                            {"type": "sensor", "entity": "sensor.temp_plain", "graph": "none"},
+                            {"type": "sensor", "entity": "sensor.temp_default"},
+                            {
+                                "type": "statistics-graph",
+                                "period": "day",
+                                "entities": ["sensor.daily_kwh", {"entity": "sensor.export_kwh", "name": "Export"}],
+                            },
+                            {
+                                "type": "statistics-graph",
+                                "period": "hour",
+                                "stat_types": ["change"],
+                                "entities": ["sensor.hourly_change_kwh"],
+                            },
+                            {
+                                "type": "statistics-graph",
+                                "period": "hour",
+                                "stat_types": ["mean"],
+                                "entities": ["sensor.grid_power", "light.kitchen"],
+                            },
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+    result = compile_lovelace_dashboard(config)
+    assert result["layout"] is not None
+    assert LAYOUT_SCHEMA(result["layout"]) == result["layout"]
+    assert result["tiles"] == [
+        {"entity": "sensor.solar_power", "type": "sensor", "name": "Solar", "sparkline": "hourly_line"},
+        {"entity": "sensor.temp_plain", "type": "sensor"},
+        {"entity": "sensor.temp_default", "type": "sensor"},
+        {"entity": "sensor.daily_kwh", "type": "sensor", "sparkline": "daily_bars"},
+        {"entity": "sensor.export_kwh", "type": "sensor", "name": "Export", "sparkline": "daily_bars"},
+        {"entity": "sensor.hourly_change_kwh", "type": "sensor", "sparkline": "daily_bars"},
+        {"entity": "sensor.grid_power", "type": "sensor", "sparkline": "hourly_line"},
+        {"entity": "light.kitchen", "type": "light"},
+    ]
+    items = result["views"][0]["sections"][0]["groups"][0]["items"]
+    assert items[0]["sparkline"] == "hourly_line"
+    assert "sparkline" not in items[1]
+    assert "sparkline" not in items[2]
+    assert items[3]["sparkline"] == "daily_bars"
+    assert items[4]["sparkline"] == "daily_bars"
+    assert items[5]["sparkline"] == "daily_bars"
+    assert items[6]["sparkline"] == "hourly_line"
+    assert "sparkline" not in items[7]
+
+
+def test_compile_duplicate_entity_merges_sparkline_and_resolve_tile_names_preserves_it(hass):
+    """Duplicate sensor merges sparkline onto flat tile, and resolve_tile_names keeps sparkline intact."""
+    from custom_components.flyscreen.layout import resolve_tile_names
+
+    config = {
+        "views": [
+            {"title": "Home", "path": "home", "cards": [{"type": "tile", "entity": "sensor.power"}]},
+            {
+                "title": "Energy",
+                "path": "energy",
+                "cards": [{"type": "sensor", "entity": "sensor.power", "graph": "line"}],
+            },
+        ]
+    }
+    result = compile_lovelace_dashboard(config)
+    assert result["tiles"] == [{"entity": "sensor.power", "type": "sensor", "sparkline": "hourly_line"}]
+    assert "sparkline" not in result["views"][0]["sections"][0]["groups"][0]["items"][0]
+    assert result["views"][1]["sections"][0]["groups"][0]["items"][0]["sparkline"] == "hourly_line"
+
+    hass.states.async_set("sensor.power", "420", {"friendly_name": "House Power"})
+    resolved = resolve_tile_names(hass, result["layout"])
+    assert resolved["tiles"][0]["name"] == "House Power"
+    assert resolved["tiles"][0]["sparkline"] == "hourly_line"
+    assert resolved["views"][1]["sections"][0]["groups"][0]["items"][0]["name"] == "House Power"
+    assert resolved["views"][1]["sections"][0]["groups"][0]["items"][0]["sparkline"] == "hourly_line"
+
+
+def test_layout_schema_validates_sparkline():
+    """TILE_SCHEMA and VIEW_ITEM_SCHEMA accept valid sparkline types and reject unknown values."""
+    import voluptuous as vol
+
+    valid = LAYOUT_SCHEMA(
+        {
+            "version": 1,
+            "theme": "minimal",
+            "tiles": [{"entity": "sensor.power", "type": "sensor", "sparkline": "hourly_line"}],
+            "views": [
+                {
+                    "path": "home",
+                    "title": "Home",
+                    "sections": [
+                        {
+                            "title": "",
+                            "groups": [
+                                {
+                                    "heading": "Energy",
+                                    "items": [{"entity": "sensor.power", "type": "sensor", "sparkline": "daily_bars"}],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    assert valid["tiles"][0]["sparkline"] == "hourly_line"
+    assert valid["views"][0]["sections"][0]["groups"][0]["items"][0]["sparkline"] == "daily_bars"
+
+    for bad in ("weekly", "", True, 123):
+        with pytest.raises(vol.Invalid):
+            LAYOUT_SCHEMA(
+                {
+                    "version": 1,
+                    "theme": "minimal",
+                    "tiles": [{"entity": "sensor.power", "type": "sensor", "sparkline": bad}],
+                }
+            )
+        with pytest.raises(vol.Invalid):
+            LAYOUT_SCHEMA(
+                {
+                    "version": 1,
+                    "theme": "minimal",
+                    "tiles": [{"entity": "sensor.power", "type": "sensor"}],
+                    "views": [
+                        {
+                            "path": "home",
+                            "title": "Home",
+                            "sections": [
+                                {
+                                    "title": "",
+                                    "groups": [
+                                        {
+                                            "heading": "Energy",
+                                            "items": [{"entity": "sensor.power", "type": "sensor", "sparkline": bad}],
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )

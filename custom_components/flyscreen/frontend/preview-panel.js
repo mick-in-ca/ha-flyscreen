@@ -341,6 +341,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           settings: { ...panel.settings, theme: themeId },
           page_version: panel.page_version,
           states: this._mergedStates(),
+          trends: panel.trends || {},
         },
         window.location.origin,
       );

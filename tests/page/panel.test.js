@@ -1126,3 +1126,115 @@ test('read-only preview mode ignores double-tap confirm and brightness popup', (
   tile.querySelector('.tile-dim-btn').click();
   assert.equal(doc.querySelector('.pop-bg'), null);
 });
+
+test('renders hourly_line and daily_bars inline SVG sparklines and updates in place on trends message', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'comic',
+      tiles: [
+        { entity: 'sensor.solar_net', type: 'sensor', name: 'Solar Net', sparkline: 'hourly_line' },
+        { entity: 'sensor.temp', type: 'sensor', name: 'Temp', sparkline: 'hourly_line' },
+        { entity: 'sensor.daily_kwh', type: 'sensor', name: 'Daily Energy', sparkline: 'daily_bars' },
+        { entity: 'sensor.plain', type: 'sensor', name: 'Plain' },
+      ],
+    },
+    theme: { id: 'comic', name: 'Comic', version: 1 },
+    states: {
+      'sensor.solar_net': { state: '-1.5', unit: 'kW' },
+      'sensor.temp': { state: '21.5', unit: '°C' },
+      'sensor.daily_kwh': { state: '14.2', unit: 'kWh' },
+      'sensor.plain': { state: '50', unit: '%' },
+    },
+    trends: {
+      'sensor.solar_net': { kind: 'hourly_line', values: [-2.0, 0.5, 3.0, -1.5] },
+      'sensor.temp': { kind: 'hourly_line', values: [20.0, 21.0, 21.5] },
+      'sensor.daily_kwh': { kind: 'daily_bars', values: [8.0, 12.5, 6.0, 14.2] },
+    },
+  });
+
+  const doc = window.document;
+  const sensorTiles = doc.querySelectorAll('.tile-sensor');
+  assert.equal(sensorTiles.length, 4);
+
+  // Tiles with sparkline have .has-spark and .spark-wrap; plain sensor does not.
+  assert.ok(sensorTiles[0].classList.contains('has-spark'));
+  assert.ok(sensorTiles[1].classList.contains('has-spark'));
+  assert.ok(sensorTiles[2].classList.contains('has-spark'));
+  assert.ok(!sensorTiles[3].classList.contains('has-spark'));
+  assert.equal(sensorTiles[3].querySelector('.spark-wrap'), null);
+
+  // hourly_line crossing zero renders svg.spark, area, zero-line, ink+line polylines, and HTML .spark-dot.
+  const solarWrap = sensorTiles[0].querySelector('.spark-wrap');
+  const solarSvg = solarWrap.querySelector('svg.spark');
+  assert.ok(solarSvg);
+  assert.equal(solarSvg.getAttribute('viewBox'), '0 0 100 30');
+  assert.equal(solarSvg.getAttribute('preserveAspectRatio'), 'none');
+  assert.ok(solarSvg.querySelector('polygon.spark-area'));
+  assert.ok(solarSvg.querySelector('line.spark-zero'));
+  assert.ok(solarSvg.querySelector('polyline.spark-line-ink'));
+  const solarLine = solarSvg.querySelector('polyline.spark-line');
+  assert.ok(solarLine);
+  assert.equal(solarLine.getAttribute('vector-effect'), 'non-scaling-stroke');
+  const solarDot = solarWrap.querySelector('span.spark-dot');
+  assert.ok(solarDot);
+  assert.equal(solarDot.style.left, '100%');
+
+  // Positive-only hourly_line omits the zero line.
+  const tempSvg = sensorTiles[1].querySelector('svg.spark');
+  assert.ok(tempSvg);
+  assert.equal(tempSvg.querySelector('line.spark-zero'), null);
+  assert.ok(sensorTiles[1].querySelector('span.spark-dot'));
+
+  // daily_bars renders one rect.spark-bar per day.
+  const energySvg = sensorTiles[2].querySelector('svg.spark');
+  assert.ok(energySvg);
+  const bars = energySvg.querySelectorAll('rect.spark-bar');
+  assert.equal(bars.length, 4);
+  assert.ok(bars[3].classList.contains('is-last'));
+
+  // Live trends message updates .spark-wrap in place without rebuilding the tile DOM.
+  const solarTileBefore = sensorTiles[0];
+  const energyTileBefore = sensorTiles[2];
+  socket.receive({
+    type: 'trends',
+    trends: {
+      'sensor.solar_net': { kind: 'hourly_line', values: [1.0, 2.0, 3.0] },
+      'sensor.daily_kwh': { kind: 'daily_bars', values: [5.0, 10.0, 15.0, 20.0, 25.0, 12.0, 18.0] },
+    },
+  });
+  const afterTiles = doc.querySelectorAll('.tile-sensor');
+  assert.equal(afterTiles[0], solarTileBefore);
+  assert.equal(afterTiles[2], energyTileBefore);
+  // Solar no longer crosses zero -> zero-line removed.
+  assert.equal(solarTileBefore.querySelector('line.spark-zero'), null);
+  assert.ok(solarTileBefore.querySelector('polyline.spark-line'));
+  // Daily bars updated to 7 bars in place.
+  assert.equal(energyTileBefore.querySelectorAll('rect.spark-bar').length, 7);
+});
+
+test('preview mode renders forwarded trends on sparkline sensor tiles', () => {
+  boot('http://192.0.2.10:8123/flyscreen/?preview=1');
+  window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    data: {
+      type: 'flyscreen-preview',
+      interactive: false,
+      layout: {
+        version: 1,
+        theme: 'minimal',
+        tiles: [{ entity: 'sensor.grid', type: 'sensor', name: 'Grid', sparkline: 'hourly_line' }],
+      },
+      theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+      settings: { theme: 'minimal' },
+      page_version: '0.3.0',
+      states: { 'sensor.grid': { state: '500', unit: 'W' } },
+      trends: { 'sensor.grid': { kind: 'hourly_line', values: [300, 420, 500] } },
+    },
+  }));
+  const tile = window.document.querySelector('.tile-sensor.has-spark');
+  assert.ok(tile);
+  assert.ok(tile.querySelector('svg.spark polyline.spark-line'));
+  assert.ok(tile.querySelector('.spark-dot'));
+});
