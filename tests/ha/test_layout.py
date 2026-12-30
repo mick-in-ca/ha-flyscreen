@@ -161,3 +161,40 @@ def test_bundled_layout_example_is_valid():
     path = Path(__file__).parents[2] / "dev/config/flyscreen/layout.json"
     data = LAYOUT_SCHEMA(json.loads(path.read_text(encoding="utf-8")))
     assert {tile["type"] for tile in data["tiles"]} == {"light", "switch", "scene", "climate", "sensor", "cover"}
+
+
+def test_layout_schema_accepts_group_layout_and_style_fields():
+    """TILE_SCHEMA, VIEW_ITEM_SCHEMA, and VIEW_GROUP_SCHEMA accept overlay style and layout fields."""
+    raw = {
+        "version": 1,
+        "theme": "comic",
+        "tiles": [{"entity": "cover.blinds", "type": "cover", "style": "alert"}],
+        "views": [
+            {
+                "path": "home",
+                "title": "Home",
+                "sections": [
+                    {
+                        "title": "Blinds",
+                        "groups": [
+                            {
+                                "heading": "Blinds",
+                                "layout": "chips",
+                                "style": "alert",
+                                "items": [{"entity": "cover.blinds", "type": "cover", "style": "default"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    validated = LAYOUT_SCHEMA(raw)
+    group = validated["views"][0]["sections"][0]["groups"][0]
+    assert group["layout"] == "chips"
+    assert group["style"] == "alert"
+    assert group["items"][0]["style"] == "default"
+    assert validated["tiles"][0]["style"] == "alert"
+
+    with pytest.raises(vol.Invalid):
+        LAYOUT_SCHEMA({**raw, "tiles": [{"entity": "cover.blinds", "type": "cover", "style": "neon"}]})
