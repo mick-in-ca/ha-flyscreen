@@ -10,6 +10,7 @@ import yaml
 from custom_components.flyscreen.compiler import compile_lovelace_dashboard
 from custom_components.flyscreen.const import MAX_CUSTOM_CSS_BYTES
 from custom_components.flyscreen.overlay import (
+    MAX_OVERLAY_YAML_BYTES,
     OVERLAY_SCHEMA,
     apply_overlay,
     export_recipe,
@@ -245,6 +246,15 @@ def test_load_overlay_sync_loads_valid_css_and_blocks_escapes(tmp_path):
     assert res["custom_css"] == ""
     assert res["warnings"]
 
+    # Oversized overlay YAML
+    big_yaml = base / "big.yaml"
+    big_yaml.write_text(
+        "version: 1\n" + ("# " + "a" * 100 + "\n") * (MAX_OVERLAY_YAML_BYTES // 100 + 2), encoding="utf-8"
+    )
+    res = load_overlay_sync([big_yaml], base)
+    assert res["overlay"] is None
+    assert res["warnings"]
+
     # Symlinked overlay YAML escaping base_dir
     outside_yaml = tmp_path / "outside.yaml"
     outside_yaml.write_text("version: 1\ntheme: comic\n", encoding="utf-8")
@@ -299,6 +309,12 @@ def test_validate_custom_css_accepts_safe_local_and_data_image_urls():
         ".x { background: url(data:text/html,<script>alert(1)</script>); }",
         ".x { background: url(data:image/jpeg;base64,AAAA); }",
         ".x { background: url(javascript:alert(1)); }",
+        ".x { background: image-set('https://evil.example/x.png' 1x); }",
+        ".x { background: -webkit-image-set('https://evil.example/x.png' 1x); }",
+        ".x { background: image('https://evil.example/x.png'); }",
+        ".x { background: cross-fade('https://evil.example/a.png', 'https://evil.example/b.png'); }",
+        "@font-face { src: src('https://evil.example/font.woff2'); }",
+        "@namespace svg 'http://www.w3.org/2000/svg';",
         ".x { background: url(); }",
         ".x { background: url('/flyscreen/unclosed.png; }",
         ".x { color: red; }\x00",
@@ -470,7 +486,7 @@ def test_export_recipe_scrubs_all_personal_identifiers_consistently():
         }
     )
     applied = apply_overlay(compiled, overlay)
-    safe_css = ".tile.is-alert { border-color: #d93025; }\n"
+    safe_css = ".tile.is-alert { border-color: #d93025; }"
 
     exported = export_recipe(applied, overlay, custom_css=safe_css)
     assert exported["warnings"] == []
@@ -538,3 +554,46 @@ def test_export_recipe_rejects_unsafe_custom_css():
     assert exported["custom_css"] == ""
     assert "css" not in exported["recipe"]["overlay"]
     assert exported["warnings"]
+
+
+def test_export_recipe_scrubs_css_comments_entities_and_warns_on_names():
+    """Exported CSS strips comments, replaces entity IDs, and warns if personal section/view names remain."""
+    compiled = _sample_compiled()
+    css = (
+        "/* Mike's secret house styling */\n"
+        '[data-entity="light.sofa_lamp"] { border-color: red; }\n'
+        '.blinds-header::after { content: "Blinds"; }\n'
+    )
+    exported = export_recipe(compiled, None, custom_css=css)
+    assert "Mike" not in exported["custom_css"]
+    assert "sofa_lamp" not in exported["custom_css"]
+    assert '[data-entity="light.example_light_1"]' in exported["custom_css"]
+    assert any("personal view or section names" in w for w in exported["warnings"])
+
+
+def test_apply_overlay_validates_non_layout_tiles_branch():
+    """When compiled lacks a layout dict, apply_overlay still validates tiles/views with LAYOUT_SCHEMA."""
+    compiled = {
+        "layout": None,
+        "tiles": [{"entity": "light.sofa", "type": "light"}],
+        "views": [],
+        "allowed_entities": ["light.sofa"],
+        "condition_entities": [],
+        "diagnostics": {"warnings": []},
+    }
+    overlay = OVERLAY_SCHEMA({"version": 1, "entities": {"light.sofa": {"name": "Sofa", "style": "alert"}}})
+    applied = apply_overlay(compiled, overlay)
+    assert applied["tiles"] == [{"entity": "light.sofa", "type": "light", "name": "Sofa", "style": "alert"}]
+
+    # Invalid tile shape in non-layout branch is caught and discarded safely
+    bad_compiled = {
+        "layout": None,
+        "tiles": [{"entity": "switch.fan", "type": "light"}],
+        "views": [],
+        "allowed_entities": ["switch.fan"],
+        "condition_entities": [],
+        "diagnostics": {"warnings": []},
+    }
+    discarded = apply_overlay(bad_compiled, OVERLAY_SCHEMA({"version": 1}))
+    assert discarded["matched_rules"] == []
+    assert any("discarded" in w for w in discarded["diagnostics"]["warnings"])

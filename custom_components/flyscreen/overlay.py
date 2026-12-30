@@ -19,11 +19,12 @@ from .const import (
     THEMES,
     TILE_STYLES,
 )
-from .layout import LAYOUT_DIR, LAYOUT_SCHEMA
+from .layout import LAYOUT_DIR, LAYOUT_SCHEMA, VIEW_SCHEMA
 
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_OVERLAY_FILE = "overlay.yaml"
+MAX_OVERLAY_YAML_BYTES = 64 * 1024
 OVERLAY_SPARKLINE_VALUES = (*SPARKLINE_TYPES, "none")
 
 _UNIQUE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -32,6 +33,7 @@ _CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\r\n\f]?|\r\n|[\r\n\f]|
 _STYLE_CLOSE_RE = re.compile(r"</\s*style")
 _EXPRESSION_RE = re.compile(r"expression\s*\(")
 _BEHAVIOR_RE = re.compile(r"behavior\s*:")
+_FORBIDDEN_CSS_FUNC_RE = re.compile(r"(?:^|[^a-z0-9_-])(?:-webkit-image-set|image-set|image|cross-fade|src)\s*\(")
 _URL_CALL_RE = re.compile(r"url\s*\(")
 _SAFE_DATA_IMAGE_RE = re.compile(r"^data:image/(?:svg\+xml|png|webp)[;,]")
 
@@ -254,12 +256,16 @@ def validate_custom_css(raw_css: str) -> tuple[str | None, list[str]]:
         warnings.append("Custom CSS contains forbidden '</style' sequence")
     if "@import" in normalized:
         warnings.append("Custom CSS contains forbidden '@import' rule")
+    if "@namespace" in normalized:
+        warnings.append("Custom CSS contains forbidden '@namespace' rule")
     if _EXPRESSION_RE.search(normalized):
         warnings.append("Custom CSS contains forbidden 'expression(' construct")
     if "-moz-binding" in normalized:
         warnings.append("Custom CSS contains forbidden '-moz-binding' property")
     if _BEHAVIOR_RE.search(normalized):
         warnings.append("Custom CSS contains forbidden 'behavior:' property")
+    if _FORBIDDEN_CSS_FUNC_RE.search(normalized):
+        warnings.append("Custom CSS contains forbidden external resource function")
 
     urls, malformed = _extract_css_urls(normalized)
     if malformed:
@@ -344,7 +350,16 @@ def load_overlay_sync(paths: list[Path], base_dir: Path) -> dict[str, Any]:
         if not resolved_path.is_file():
             continue
         try:
-            raw_text = resolved_path.read_text(encoding="utf-8")
+            if resolved_path.stat().st_size > MAX_OVERLAY_YAML_BYTES:
+                warning = f"Flyscreen overlay {path.name} exceeds maximum size of {MAX_OVERLAY_YAML_BYTES} bytes"
+                _LOGGER.warning("%s", warning)
+                return {"overlay": None, "path": str(path), "custom_css": "", "warnings": [warning]}
+            raw_bytes = resolved_path.read_bytes()
+            if len(raw_bytes) > MAX_OVERLAY_YAML_BYTES:
+                warning = f"Flyscreen overlay {path.name} exceeds maximum size of {MAX_OVERLAY_YAML_BYTES} bytes"
+                _LOGGER.warning("%s", warning)
+                return {"overlay": None, "path": str(path), "custom_css": "", "warnings": [warning]}
+            raw_text = raw_bytes.decode("utf-8")
             parsed = yaml.safe_load(raw_text)
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
             warning = f"Could not parse Flyscreen overlay {path.name}: {err}"
@@ -571,6 +586,27 @@ def apply_overlay(compiled: dict[str, Any], overlay: dict[str, Any] | None) -> d
         if "views" in validated:
             result["views"] = copy.deepcopy(validated["views"])
     else:
+        if tiles or views:
+            try:
+                if tiles:
+                    validated_partial = LAYOUT_SCHEMA(
+                        {"version": 1, "theme": DEFAULT_THEME, "tiles": tiles, "views": views}
+                    )
+                    tiles = copy.deepcopy(validated_partial["tiles"])
+                    views = copy.deepcopy(validated_partial.get("views", []))
+                else:
+                    views = [VIEW_SCHEMA(view) for view in views]
+            except vol.Invalid as err:
+                warning = f"Overlay produced invalid tiles/views and was discarded: {err}"
+                _LOGGER.warning("%s", warning)
+                fallback = copy.deepcopy(compiled)
+                diagnostics = fallback.setdefault("diagnostics", {})
+                warnings_list = diagnostics.setdefault("warnings", [])
+                if isinstance(warnings_list, list):
+                    warnings_list.append(warning)
+                fallback["matched_rules"] = []
+                fallback["unmatched_rules"] = unmatched_rules
+                return fallback
         result["tiles"] = tiles
         result["views"] = views
 
@@ -763,6 +799,35 @@ def export_recipe(
                 scrubbed_overlay["entities"] = ov_entities
     elif exported_css:
         scrubbed_overlay["css"] = "custom.css"
+
+    # Scrub custom CSS comments and registered entity IDs, and warn if personal names remain.
+    if exported_css:
+        scrubbed_css = _CSS_COMMENT_RE.sub("", exported_css).strip()
+        if scrubbed_css:
+            for orig_eid in sorted(entity_map, key=len, reverse=True):
+                scrubbed_css = re.sub(re.escape(orig_eid), entity_map[orig_eid], scrubbed_css, flags=re.IGNORECASE)
+            revalidated_css, reval_warnings = validate_custom_css(scrubbed_css)
+            if revalidated_css is None:
+                exported_css = ""
+                scrubbed_overlay.pop("css", None)
+                warnings.extend(reval_warnings)
+            else:
+                exported_css = revalidated_css
+                personal_terms: set[str] = set()
+                for key in view_path_map:
+                    if len(key) >= 3:
+                        personal_terms.add(key)
+                for key in section_map:
+                    if len(key) >= 3:
+                        personal_terms.add(key)
+                css_lower = exported_css.lower()
+                if any(term in css_lower for term in personal_terms):
+                    warnings.append(
+                        "Custom CSS may still reference personal view or section names; review before sharing"
+                    )
+        else:
+            exported_css = ""
+            scrubbed_overlay.pop("css", None)
 
     theme = layout.get("theme", DEFAULT_THEME) if isinstance(layout, dict) else DEFAULT_THEME
     reference_dashboard: dict[str, Any] = {"theme": theme, "views": scrubbed_views}
