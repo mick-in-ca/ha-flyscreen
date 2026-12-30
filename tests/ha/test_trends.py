@@ -102,12 +102,12 @@ async def test_async_fetch_trends_queries_recorder_and_handles_errors(hass, monk
         "sensor.energy": {"kind": "daily_bars", "values": [2.0]},
     }
 
-    # Recorder runtime failure returns {} without raising.
+    # Recorder runtime failure returns None so callers keep cached sparklines.
     def broken_instance(_hass):
         raise RuntimeError("recorder unavailable")
 
     monkeypatch.setattr(recorder_mod, "get_instance", broken_instance)
-    assert await async_fetch_trends(hass, {"sensor.power": "hourly_line"}) == {}
+    assert await async_fetch_trends(hass, {"sensor.power": "hourly_line"}) is None
 
 
 async def test_panel_trends_lifecycle_welcome_broadcast_and_cleanup(hass, entry, monkeypatch):
@@ -240,3 +240,76 @@ async def test_panel_stop_cancels_in_flight_trends_fetch(hass, entry, monkeypatc
     assert panel._unsub_trends is None
     assert panel._trends_task is None
     assert "trends" not in panel.welcome_payload()
+
+
+async def test_panel_trends_failure_keeps_cache_and_warns_once(hass, entry, monkeypatch, caplog):
+    """A failed recorder refresh preserves cached sparklines, skips broadcast, and logs warning once."""
+    responses: list[dict | None] = [
+        {"sensor.power": {"kind": "hourly_line", "values": [10.0, 20.0]}},
+        None,
+        None,
+        {"sensor.power": {"kind": "hourly_line", "values": [20.0, 30.0]}},
+        None,
+    ]
+
+    async def fake_fetch(_hass, _specs):
+        return responses.pop(0)
+
+    monkeypatch.setattr(panel_mod, "async_fetch_trends", fake_fetch)
+
+    class FakeConnection:
+        def __init__(self):
+            self.sent = []
+
+        def send(self, msg):
+            self.sent.append(msg)
+
+        def close(self):
+            pass
+
+    layout = {
+        "version": 1,
+        "theme": "minimal",
+        "tiles": [{"entity": "sensor.power", "type": "sensor", "sparkline": "hourly_line"}],
+    }
+    panel = Panel(hass, entry, layout=layout, theme={"id": "minimal", "name": "Minimal", "version": 1})
+    conn = FakeConnection()
+    panel.async_connect(conn)
+
+    stop = panel.async_start()
+    try:
+        with caplog.at_level("WARNING"):
+            await hass.async_block_till_done()
+            assert panel.welcome_payload()["trends"] == {
+                "sensor.power": {"kind": "hourly_line", "values": [10.0, 20.0]}
+            }
+            sent_after_initial = len(conn.sent)
+
+            # Two consecutive failures keep cache intact, emit no broadcast, and warn only once.
+            async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=1, seconds=1))
+            await hass.async_block_till_done()
+            async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=2, seconds=2))
+            await hass.async_block_till_done()
+            assert len(conn.sent) == sent_after_initial
+            assert panel.welcome_payload()["trends"] == {
+                "sensor.power": {"kind": "hourly_line", "values": [10.0, 20.0]}
+            }
+            warnings = [r for r in caplog.records if "Could not refresh Flyscreen trends" in r.message]
+            assert len(warnings) == 1
+
+            # Recovery updates cache and resets warning state so a later outage warns once again.
+            async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=3, seconds=3))
+            await hass.async_block_till_done()
+            assert conn.sent[-1] == {
+                "type": "trends",
+                "trends": {"sensor.power": {"kind": "hourly_line", "values": [20.0, 30.0]}},
+            }
+            async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=4, seconds=4))
+            await hass.async_block_till_done()
+            warnings = [r for r in caplog.records if "Could not refresh Flyscreen trends" in r.message]
+            assert len(warnings) == 2
+            assert panel.welcome_payload()["trends"] == {
+                "sensor.power": {"kind": "hourly_line", "values": [20.0, 30.0]}
+            }
+    finally:
+        stop()

@@ -786,3 +786,19 @@ async def test_sidebar_panel_filters_trends_by_policy_read(hass, entry, hass_ws_
     assert user_res["result"]["trends"] == {
         "sensor.public_power": {"kind": "hourly_line", "values": [100.0, 240.0]},
     }
+
+    # Live panel trend refresh updates tablet connections only (not sidebar WS),
+    # and subsequent sidebar refreshes remain filtered by POLICY_READ.
+    assert not panel.connected
+    panel._trends = {
+        "sensor.public_power": {"kind": "hourly_line", "values": [150.0, 300.0]},
+        "sensor.secret_energy": {"kind": "daily_bars", "values": [6.0, 15.0]},
+    }
+    panel._broadcast({"type": "trends", "trends": dict(panel._trends)})
+
+    await user_ws.send_json({"id": 5, "type": "flyscreen/sidebar_panel", "entry_id": entry.entry_id})
+    user_res_2 = await user_ws.receive_json()
+    assert user_res_2["success"] is True
+    assert user_res_2["result"]["trends"] == {
+        "sensor.public_power": {"kind": "hourly_line", "values": [150.0, 300.0]},
+    }

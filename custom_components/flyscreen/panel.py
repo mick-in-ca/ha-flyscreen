@@ -358,6 +358,7 @@ class Panel:
         self._trends_task: asyncio.Task[None] | None = None
         self._trends: dict[str, dict[str, Any]] = {}
         self._trends_generation: int = 0
+        self._trends_warned: bool = False
         self._started: bool = False
         self._last_season: str | None = None
         self._dashboard_generation: int = 0
@@ -520,6 +521,15 @@ class Panel:
             trends = await async_fetch_trends(self.hass, specs)
             if not self._started or self._trends_generation != expected_gen:
                 return
+            if trends is None:
+                if not self._trends_warned:
+                    self._trends_warned = True
+                    _LOGGER.warning(
+                        "Could not refresh Flyscreen trends for %s; keeping cached sparklines",
+                        self.entry.title,
+                    )
+                return
+            self._trends_warned = False
             if trends != self._trends:
                 self._trends = trends
                 self._broadcast({"type": "trends", "trends": dict(self._trends)})

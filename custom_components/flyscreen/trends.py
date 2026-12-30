@@ -82,8 +82,13 @@ def aggregate_trends(
 async def async_fetch_trends(
     hass: HomeAssistant,
     sparkline_specs: dict[str, str],
-) -> dict[str, dict[str, Any]]:
-    """Fetch 7-day hourly recorder statistics for allowlisted sparkline entities."""
+) -> dict[str, dict[str, Any]] | None:
+    """Fetch 7-day hourly recorder statistics for allowlisted sparkline entities.
+
+    Returns {} when no sparklines are configured or recorder is not loaded, and
+    returns None when a recorder query fails at runtime so callers can retain
+    their last good cache.
+    """
     if not sparkline_specs or "recorder" not in hass.config.components:
         return {}
     try:
@@ -107,8 +112,8 @@ async def async_fetch_trends(
         )
     except Exception as err:
         _LOGGER.debug("Could not fetch Flyscreen recorder trends: %s", err)
-        return {}
+        return None
 
     if not isinstance(stats, dict):
-        return {}
+        return None
     return aggregate_trends(stats, sparkline_specs)
