@@ -348,7 +348,12 @@
     var enabled = isOnline() && available;
     if (tile.node.tagName === 'BUTTON') tile.node.disabled = !enabled;
     for (var i = 0; i < tile.controls.length; i += 1) {
-      tile.controls[i].disabled = !enabled;
+      if (tile.controls[i].tagName === 'BUTTON') {
+        tile.controls[i].disabled = !enabled;
+      } else {
+        tile.controls[i].classList.toggle('is-disabled', !enabled);
+        tile.controls[i].setAttribute('aria-disabled', String(!enabled));
+      }
     }
   }
 
@@ -1021,14 +1026,15 @@
     tiles[spec.entity].push(tile);
 
     if (kind === 'light') {
-      dimBtn = document.createElement('button');
-      dimBtn.type = 'button';
+      dimBtn = document.createElement('span');
+      dimBtn.setAttribute('role', 'button');
       dimBtn.className = 'ctrl tile-dim-btn';
       dimBtn.textContent = 'Dim';
       dimBtn.hidden = true;
       dimBtn.addEventListener('click', function (event) {
         event.stopPropagation();
-        openDimPopup(tile);
+        if (tile.node.disabled) return;
+        confirmOrRun(tile, 'dim', function () { openDimPopup(tile); });
       });
       tile.dimBtn = dimBtn;
       controls.push(dimBtn);
@@ -1466,6 +1472,10 @@
       renderViews(views);
     }
 
+    if (activePopup && !tiles[activePopup.entity]) {
+      closePopup();
+    }
+
     var states = data.states || {};
     Object.keys(states).forEach(function (entity) {
       var entries = tiles[entity];
@@ -1557,6 +1567,7 @@
       clearTimeout(silence);
       stopTimerInterval();
       disarm();
+      closePopup();
       if (stopped) return;
       if (loaded && disconnectedAt === 0) disconnectedAt = performance.now();
       setStatus('connecting');

@@ -125,7 +125,8 @@ button.tile { cursor: pointer; }
   cursor: pointer;
 }
 .ctrl:last-child { margin-right: 0; }
-.ctrl:disabled { opacity: 0.45; }
+.ctrl:disabled,
+.ctrl.is-disabled { opacity: 0.45; }
 
 .tile-confirm-badge {
   position: absolute;
@@ -140,6 +141,10 @@ button.tile { cursor: pointer; }
 }
 
 .tile-light .tile-dim-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   flex: 0 0 auto;
   align-self: flex-end;
   min-height: 34px;

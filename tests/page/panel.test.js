@@ -1036,6 +1036,66 @@ test('brightness slider popup works for dimmable lights while preserving 1-tap t
   assert.ok(popBg2);
   popBg2.click();
   assert.equal(doc.querySelector('.pop-bg'), null);
+
+  // Welcome update that removes the light closes its stale popup.
+  doc.querySelectorAll('.tile-light')[0].querySelector('.tile-dim-btn').click();
+  assert.ok(doc.querySelector('.pop-bg'));
+  socket.receive({
+    type: 'welcome',
+    layout: { version: 3, theme: 'minimal', tiles: [{ entity: 'light.relay', type: 'light', name: 'Relay' }] },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { 'light.relay': { state: 'off' } },
+  });
+  assert.equal(doc.querySelector('.pop-bg'), null);
+
+  // Socket disconnect closes an open popup.
+  socket.receive({
+    type: 'welcome',
+    layout: { version: 4, theme: 'minimal', tiles: [{ entity: 'light.dimmer', type: 'light', name: 'Dimmer' }] },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { 'light.dimmer': { state: 'on', brightness: 50, dimmable: true } },
+  });
+  doc.querySelector('.tile-dim-btn').click();
+  assert.ok(doc.querySelector('.pop-bg'));
+  socket.close();
+  assert.equal(doc.querySelector('.pop-bg'), null);
+});
+
+test('dimmable light with confirm: true requires double-tap before opening brightness popup', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [{ entity: 'light.porch', type: 'light', name: 'Porch', confirm: true }],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { 'light.porch': { state: 'on', brightness: 40, dimmable: true } },
+  });
+
+  const doc = window.document;
+  const tile = doc.querySelector('.tile-light');
+  const dimBtn = tile.querySelector('.tile-dim-btn');
+  assert.equal(dimBtn.tagName, 'SPAN');
+  assert.equal(dimBtn.getAttribute('role'), 'button');
+
+  // First click on Dim arms the tile without opening popup or sending commands.
+  dimBtn.click();
+  assert.ok(tile.classList.contains('is-armed'));
+  assert.equal(doc.querySelector('.pop-bg'), null);
+  assert.equal(socket.last('set'), undefined);
+
+  // Clicking main tile while armed for dim switches arm to tap without toggling.
+  tile.click();
+  assert.ok(tile.classList.contains('is-armed'));
+  assert.equal(socket.last('set'), undefined);
+
+  // Two clicks on Dim open the popup after confirming.
+  dimBtn.click();
+  assert.equal(doc.querySelector('.pop-bg'), null);
+  dimBtn.click();
+  assert.ok(!tile.classList.contains('is-armed'));
+  assert.ok(doc.querySelector('.pop-bg'));
 });
 
 test('read-only preview mode ignores double-tap confirm and brightness popup', () => {
