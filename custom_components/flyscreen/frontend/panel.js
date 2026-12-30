@@ -14,6 +14,8 @@
   var ALLOWED_MODES = { light: true, dark: true };
   var ALLOWED_SEASONS = { off: true, xmas: true, easter: true, halloween: true };
   var ALLOWED_EFFECTS = { on: true, off: true };
+  var ALLOWED_SPARKLINES = { hourly_line: true, daily_bars: true };
+  var SVG_NS = 'http://www.w3.org/2000/svg';
 
   var app = window.FlyscreenApp;
   var list = document.getElementById('tiles');
@@ -792,6 +794,218 @@
   }
 
   /**
+   * Creates an SVG element safely with stringified attributes.
+   * @param {string} tag
+   * @param {Object} attrs
+   * @returns {SVGElement}
+   */
+  function createSvgEl(tag, attrs) {
+    var el = document.createElementNS(SVG_NS, tag);
+    var keys = Object.keys(attrs);
+    for (var i = 0; i < keys.length; i += 1) {
+      el.setAttribute(keys[i], String(attrs[keys[i]]));
+    }
+    return el;
+  }
+
+  /**
+   * @param {number} n
+   * @returns {string}
+   */
+  function fmtCoord(n) {
+    return String(Math.round(n * 100) / 100);
+  }
+
+  /**
+   * Filters a trend values array down to finite numbers.
+   * @param {*} raw
+   * @returns {Array<number>}
+   */
+  function cleanTrendValues(raw) {
+    var out = [];
+    if (!raw || !raw.length) return out;
+    for (var i = 0; i < raw.length; i += 1) {
+      var n = raw[i];
+      if (typeof n === 'number' && !isNaN(n) && isFinite(n)) {
+        out.push(n);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Renders an inline SVG sparkline inside a tile's .spark-wrap in place.
+   * @param {HTMLElement} wrap
+   * @param {string} kind
+   * @param {Array<number>} values
+   */
+  function renderSparkline(wrap, kind, values) {
+    while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+
+    var W = 100;
+    var H = 30;
+    var i;
+
+    if (kind === 'hourly_line') {
+      if (values.length < 2) return;
+      var padY = 3;
+      var innerH = H - padY * 2;
+      var minVal = values[0];
+      var maxVal = values[0];
+      for (i = 1; i < values.length; i += 1) {
+        if (values[i] < minVal) minVal = values[i];
+        if (values[i] > maxVal) maxVal = values[i];
+      }
+      var span = maxVal - minVal;
+      var yFor = function (v) {
+        if (span === 0) return H / 2;
+        return padY + (1 - (v - minVal) / span) * innerH;
+      };
+      var pts = [];
+      var lastY = H / 2;
+      for (i = 0; i < values.length; i += 1) {
+        var px = (i / (values.length - 1)) * W;
+        var py = yFor(values[i]);
+        pts.push(fmtCoord(px) + ',' + fmtCoord(py));
+        lastY = py;
+      }
+      var linePts = pts.join(' ');
+      var crossesZero = minVal < 0 && maxVal > 0;
+      var baseY = crossesZero ? yFor(0) : H;
+      var areaPts = '0,' + fmtCoord(baseY) + ' ' + linePts + ' 100,' + fmtCoord(baseY);
+
+      var svg = createSvgEl('svg', {
+        'class': 'spark',
+        'viewBox': '0 0 100 30',
+        'preserveAspectRatio': 'none',
+        'aria-hidden': 'true'
+      });
+      svg.appendChild(createSvgEl('polygon', {
+        'class': 'spark-area',
+        'points': areaPts
+      }));
+      if (crossesZero) {
+        var zY = fmtCoord(baseY);
+        svg.appendChild(createSvgEl('line', {
+          'class': 'spark-zero',
+          'x1': '0',
+          'y1': zY,
+          'x2': '100',
+          'y2': zY,
+          'stroke-dasharray': '3,2',
+          'vector-effect': 'non-scaling-stroke'
+        }));
+      }
+      svg.appendChild(createSvgEl('polyline', {
+        'class': 'spark-line-ink',
+        'fill': 'none',
+        'points': linePts,
+        'vector-effect': 'non-scaling-stroke'
+      }));
+      svg.appendChild(createSvgEl('polyline', {
+        'class': 'spark-line',
+        'fill': 'none',
+        'points': linePts,
+        'vector-effect': 'non-scaling-stroke'
+      }));
+      wrap.appendChild(svg);
+
+      var dot = document.createElement('span');
+      dot.className = 'spark-dot';
+      dot.style.left = '100%';
+      dot.style.top = fmtCoord((lastY / H) * 100) + '%';
+      wrap.appendChild(dot);
+      return;
+    }
+
+    if (kind === 'daily_bars') {
+      if (values.length < 1) return;
+      var maxPos = 0;
+      var minNeg = 0;
+      for (i = 0; i < values.length; i += 1) {
+        if (values[i] > maxPos) maxPos = values[i];
+        if (values[i] < minNeg) minNeg = values[i];
+      }
+      var hasPos = maxPos > 0;
+      var hasNeg = minNeg < 0;
+      var barSvg = createSvgEl('svg', {
+        'class': 'spark',
+        'viewBox': '0 0 100 30',
+        'preserveAspectRatio': 'none',
+        'aria-hidden': 'true'
+      });
+
+      var zeroY = H;
+      var usable = H - 2;
+      var scale = maxPos;
+      if (hasPos && hasNeg) {
+        usable = H - 4;
+        scale = maxPos - minNeg;
+        zeroY = 2 + (maxPos / scale) * usable;
+        var barZeroY = fmtCoord(zeroY);
+        barSvg.appendChild(createSvgEl('line', {
+          'class': 'spark-zero',
+          'x1': '0',
+          'y1': barZeroY,
+          'x2': '100',
+          'y2': barZeroY,
+          'stroke-dasharray': '3,2',
+          'vector-effect': 'non-scaling-stroke'
+        }));
+      } else if (hasNeg) {
+        usable = H - 4;
+        scale = -minNeg;
+        zeroY = 2;
+      }
+
+      var count = values.length;
+      var slotW = W / count;
+      var barGap = Math.min(2.5, slotW * 0.22);
+      var barW = Math.max(1, slotW - barGap);
+      for (i = 0; i < count; i += 1) {
+        var val = values[i];
+        var bx = i * slotW + barGap / 2;
+        var bh = scale > 0 ? (Math.abs(val) / scale) * usable : 0;
+        if (val !== 0 && bh < 1) bh = 1;
+        var by = val >= 0 ? zeroY - bh : zeroY;
+        var cls = 'spark-bar' + (val < 0 ? ' is-neg' : '') + (i === count - 1 ? ' is-last' : '');
+        barSvg.appendChild(createSvgEl('rect', {
+          'class': cls,
+          'x': fmtCoord(bx),
+          'y': fmtCoord(by),
+          'width': fmtCoord(barW),
+          'height': fmtCoord(bh),
+          'rx': '1',
+          'ry': '1',
+          'vector-effect': 'non-scaling-stroke'
+        }));
+      }
+      wrap.appendChild(barSvg);
+    }
+  }
+
+  /**
+   * Updates all sparkline sensor tiles in place from a trends map.
+   * @param {Object} trendsMap
+   */
+  function drawTrends(trendsMap) {
+    if (!trendsMap || typeof trendsMap !== 'object') return;
+    var keys = Object.keys(tiles);
+    for (var i = 0; i < keys.length; i += 1) {
+      var entity = keys[i];
+      var entries = tiles[entity];
+      var trend = trendsMap[entity];
+      var values = trend ? cleanTrendValues(trend.values) : [];
+      for (var j = 0; j < entries.length; j += 1) {
+        var tile = entries[j];
+        if (!tile.sparkWrap) continue;
+        var kind = (trend && ALLOWED_SPARKLINES[trend.kind]) ? trend.kind : tile.spec.sparkline;
+        renderSparkline(tile.sparkWrap, kind, values);
+      }
+    }
+  }
+
+  /**
    * Sends a command with optimistic UI draw and automatic rollback on failure or timeout.
    * @param {string} entity
    * @param {Object} payload Fields to include in the set message.
@@ -989,9 +1203,11 @@
     var controls = [];
     var confirmBadge = null;
     var dimBtn = null;
+    var hasSpark = kind === 'sensor' && !!(spec.sparkline && ALLOWED_SPARKLINES[spec.sparkline]);
+    var sparkWrap = null;
 
     if (interactive) node.type = 'button';
-    node.className = 'tile tile-' + kind + (spec.span === 2 ? ' is-wide' : '');
+    node.className = 'tile tile-' + kind + (spec.span === 2 ? ' is-wide' : '') + (hasSpark ? ' has-spark' : '');
     typeLabel.className = 'tile-type';
     typeLabel.textContent = kind.replace(/_/g, ' ');
     name.className = 'name';
@@ -1012,6 +1228,11 @@
     if (kind === 'climate' || kind === 'timer') body.appendChild(sub);
     node.appendChild(header);
     node.appendChild(body);
+    if (hasSpark) {
+      sparkWrap = document.createElement('div');
+      sparkWrap.className = 'spark-wrap';
+      node.appendChild(sparkWrap);
+    }
 
     var tile = {
       spec: spec,
@@ -1021,6 +1242,7 @@
       controls: controls,
       confirmBadge: confirmBadge,
       dimBtn: null,
+      sparkWrap: sparkWrap,
       on: false,
       raw: { state: 'unavailable' },
       touched: 0,
@@ -1494,6 +1716,7 @@
         confirm(entity, states[entity]);
       }
     });
+    if (data.trends) drawTrends(data.trends);
     say('');
   }
 
@@ -1535,6 +1758,8 @@
       if (app && app.wake) app.wake();
     } else if (data.type === 'state') {
       confirm(data.entity, data.state);
+    } else if (data.type === 'trends') {
+      drawTrends(data.trends || {});
     } else if (data.type === 'result') {
       if (!data.ok) {
         giveUp(data.id);

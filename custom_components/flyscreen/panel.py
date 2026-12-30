@@ -6,7 +6,7 @@ import math
 import re
 from collections import deque
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from hashlib import sha256
 from typing import Any
 
@@ -35,7 +35,11 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_time_change,
+    async_track_time_interval,
+)
 from homeassistant.util import dt as dt_util
 
 from .compiler import async_load_lovelace_dashboard, compile_lovelace_dashboard, format_compiled_yaml
@@ -71,10 +75,12 @@ from .const import (
     DEFAULT_VIEWPORT_WIDTH,
     EFFECT_MODES,
     SEASONS,
+    SPARKLINE_TYPES,
     THEMES,
     TIMING_KINDS,
 )
 from .layout import async_load_layout, async_load_theme, async_save_layout, default_layout, resolve_tile_names
+from .trends import async_fetch_trends
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -348,6 +354,11 @@ class Panel:
         self._unsub_wake: CALLBACK_TYPE | None = None
         self._unsub_sun: CALLBACK_TYPE | None = None
         self._unsub_season: CALLBACK_TYPE | None = None
+        self._unsub_trends: CALLBACK_TYPE | None = None
+        self._trends_task: asyncio.Task[None] | None = None
+        self._trends: dict[str, dict[str, Any]] = {}
+        self._trends_generation: int = 0
+        self._started: bool = False
         self._last_season: str | None = None
         self._dashboard_generation: int = 0
 
@@ -456,6 +467,67 @@ class Panel:
         if self.settings[CONF_SEASON] == "auto":
             self._unsub_season = async_track_time_change(self.hass, self._async_season_tick, hour=0, minute=0, second=5)
 
+    def _sparkline_specs(self) -> dict[str, str]:
+        return {
+            entity_id: tile["sparkline"]
+            for entity_id, tile in self._tiles_by_entity.items()
+            if isinstance(tile.get("sparkline"), str) and tile["sparkline"] in SPARKLINE_TYPES
+        }
+
+    def _cancel_trends_task(self) -> None:
+        if self._trends_task is not None and not self._trends_task.done():
+            self._trends_task.cancel()
+        self._trends_task = None
+
+    def _subscribe_trends(self) -> None:
+        if self._unsub_trends:
+            self._unsub_trends()
+            self._unsub_trends = None
+        specs = self._sparkline_specs()
+        self._trends = {
+            entity_id: trend
+            for entity_id, trend in self._trends.items()
+            if entity_id in specs and trend.get("kind") == specs[entity_id]
+        }
+        if not specs:
+            self._trends_generation += 1
+            self._cancel_trends_task()
+            return
+        if not self._started:
+            return
+        self._unsub_trends = async_track_time_interval(self.hass, self._async_trends_interval, timedelta(hours=1))
+        self._schedule_trends_refresh()
+
+    @callback
+    def _async_trends_interval(self, _now: Any) -> None:
+        self._schedule_trends_refresh()
+
+    @callback
+    def _schedule_trends_refresh(self) -> None:
+        specs = self._sparkline_specs()
+        if not specs or not self._started:
+            return
+        self._trends_generation += 1
+        expected_gen = self._trends_generation
+        self._cancel_trends_task()
+        self._trends_task = self.hass.async_create_task(
+            self._async_refresh_trends(specs, expected_gen),
+            f"flyscreen trends {self.entry.entry_id}",
+        )
+
+    async def _async_refresh_trends(self, specs: dict[str, str], expected_gen: int) -> None:
+        try:
+            trends = await async_fetch_trends(self.hass, specs)
+            if not self._started or self._trends_generation != expected_gen:
+                return
+            if trends != self._trends:
+                self._trends = trends
+                self._broadcast({"type": "trends", "trends": dict(self._trends)})
+                self._async_notify()
+        finally:
+            if self._trends_task is asyncio.current_task():
+                self._trends_task = None
+
     @callback
     def _async_season_tick(self, _now: Any) -> None:
         current = self.settings["effective_season"]
@@ -474,16 +546,21 @@ class Panel:
 
     @callback
     def async_start(self) -> CALLBACK_TYPE:
-        """Follow the panel's entities, dashboard updates, wake sensor, sun.sun and date rollovers."""
+        """Follow the panel's entities, dashboard updates, wake sensor, sun.sun, date rollovers and trends."""
+        self._started = True
         self._subscribe_states()
         self._subscribe_condition_states()
         self._subscribe_lovelace()
         self._subscribe_wake()
         self._subscribe_sun()
         self._subscribe_season()
+        self._subscribe_trends()
 
         def stop() -> None:
+            self._started = False
             self._dashboard_generation += 1
+            self._trends_generation += 1
+            self._cancel_trends_task()
             if self._unsub_states:
                 self._unsub_states()
                 self._unsub_states = None
@@ -502,6 +579,9 @@ class Panel:
             if self._unsub_season:
                 self._unsub_season()
                 self._unsub_season = None
+            if self._unsub_trends:
+                self._unsub_trends()
+                self._unsub_trends = None
 
         return stop
 
@@ -594,7 +674,7 @@ class Panel:
         layout_payload = resolve_tile_names(self.hass, self.layout)
         if self._compiled_views and "views" not in layout_payload:
             layout_payload["views"] = self._compiled_views
-        return {
+        payload: dict[str, Any] = {
             "type": "welcome",
             "layout": layout_payload,
             "theme": theme_payload,
@@ -602,6 +682,9 @@ class Panel:
             "page_version": self.page_version,
             "states": self._states(),
         }
+        if self._trends:
+            payload["trends"] = dict(self._trends)
+        return payload
 
     @callback
     def async_connect(self, connection: Connection) -> None:
@@ -647,12 +730,21 @@ class Panel:
 
     @callback
     def _async_apply_layout(self, layout: dict[str, Any], theme: dict[str, Any]) -> None:
+        old_specs = self._sparkline_specs()
         self.layout = layout
         self.theme = theme
         self._tiles_by_entity = {tile["entity"]: tile for tile in self.layout["tiles"]}
         self.entities = list(self._tiles_by_entity.keys())
+        new_specs = self._sparkline_specs()
+        self._trends = {
+            entity_id: trend
+            for entity_id, trend in self._trends.items()
+            if entity_id in new_specs and trend.get("kind") == new_specs[entity_id]
+        }
         self._subscribe_states()
         self._broadcast(self.welcome_payload())
+        if new_specs != old_specs:
+            self._subscribe_trends()
         self._async_notify()
 
     async def async_save_layout(self, raw_layout: dict[str, Any]) -> dict[str, Any]:

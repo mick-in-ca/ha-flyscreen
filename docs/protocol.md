@@ -66,8 +66,9 @@ Home Assistant answers with `welcome`, or with `error` and closes:
 After that, Home Assistant sends:
 
 - `{"type": "state", "entity": "light.sofa", "state": {"state": "off"}}` on every change
-  - Supported tile types are `light`, `switch`, `scene`, `climate`, `sensor`, `cover`, `input_boolean`, `input_number`, `timer`, `binary_sensor`, and `script`; tile and view items may include `"confirm": true` when confirmation is required.
+  - Supported tile types are `light`, `switch`, `scene`, `climate`, `sensor`, `cover`, `input_boolean`, `input_number`, `timer`, `binary_sensor`, and `script`; tile and view items may include `"confirm": true` when confirmation is required, and `sensor` tiles may include `"sparkline": "hourly_line" | "daily_bars"`.
   - State payloads include domain-specific fields when present: `light` (`brightness` 1–100, `dimmable`: `true` when brightness-capable even while off), `cover` (`position`), `climate` (`current_temperature`, `temperature`, `min_temp`, `max_temp`, `hvac_modes`), `sensor` (`unit`), `binary_sensor` (`device_class`), `scene`/`script` (`state`: `"ready"` unless `unavailable`/`unknown`), `input_number` (`value`, `min`, `max`, `step`, `unit`), and `timer` (`finishes_at`, `remaining`, `duration`).
+- `{"type": "trends", "trends": {"sensor.power": {"kind": "hourly_line", "values": [1.2, 1.5]}}}` when recorder sparkline trend data is refreshed (also included as optional `"trends"` in `welcome` when non-empty)
 - `{"type": "settings", "settings": {...}}` when per-panel settings change in Home Assistant (`theme` applies immediately in the page; hardware settings take effect when the app implements optional `FlyscreenApp.settings(json)`)
 - `{"type": "wake"}` when the configured wake motion sensor turns on or the wake button is pressed (forwarded to optional `FlyscreenApp.wake()`)
 - `{"type": "result", "id": 1, "ok": false}` for each command

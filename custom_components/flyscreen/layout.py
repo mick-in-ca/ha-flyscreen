@@ -15,7 +15,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_LIGHT, DEFAULT_THEME, DOMAIN, MAX_TILES, THEMES, TILE_TYPES
+from .const import CONF_LIGHT, DEFAULT_THEME, DOMAIN, MAX_TILES, SPARKLINE_TYPES, THEMES, TILE_TYPES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +58,7 @@ TILE_SCHEMA = vol.All(
             vol.Optional("step"): vol.All(_strict_number, vol.Range(min=0.1, max=10.0)),
             vol.Optional("span"): vol.All(_strict_int, vol.Range(min=1, max=2)),
             vol.Optional("confirm"): bool,
+            vol.Optional("sparkline"): vol.In(SPARKLINE_TYPES),
         }
     ),
     _validate_tile_domain,
@@ -72,6 +73,7 @@ VIEW_ITEM_SCHEMA = vol.All(
             vol.Optional("icon"): vol.All(str, vol.Length(min=1, max=64)),
             vol.Optional("span"): vol.All(_strict_int, vol.Range(min=1, max=2)),
             vol.Optional("confirm"): bool,
+            vol.Optional("sparkline"): vol.In(SPARKLINE_TYPES),
             vol.Optional("tap_action"): dict,
             vol.Optional("icon_tap_action"): dict,
             vol.Optional("screen_conditions"): [dict],

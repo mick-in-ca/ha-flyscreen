@@ -719,3 +719,70 @@ async def test_sidebar_and_admin_commands_accept_value_and_enforce_permissions(
     assert res["success"] is True
     assert res["result"] == {"ok": True}
     assert calls == [("timer", "cancel", {"entity_id": "timer.tea"}, hass_admin_user.id)]
+
+
+async def test_sidebar_panel_filters_trends_by_policy_read(hass, entry, hass_ws_client):
+    """Non-admin flyscreen/sidebar_panel filters trends strictly by POLICY_READ; admin gets all."""
+    _enable_fake_frontend(hass)
+
+    hass.states.async_set("sensor.public_power", "240", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.secret_energy", "12.5", {"unit_of_measurement": "kWh"})
+
+    panel = entry.runtime_data
+    panel._async_apply_layout(
+        {
+            "version": 1,
+            "theme": "minimal",
+            "tiles": [
+                {"entity": "sensor.public_power", "type": "sensor", "sparkline": "hourly_line"},
+                {"entity": "sensor.secret_energy", "type": "sensor", "sparkline": "daily_bars"},
+            ],
+        },
+        panel.theme,
+    )
+    panel._trends = {
+        "sensor.public_power": {"kind": "hourly_line", "values": [100.0, 240.0]},
+        "sensor.secret_energy": {"kind": "daily_bars", "values": [5.0, 12.5]},
+    }
+
+    admin_ws = await hass_ws_client(hass)
+    await admin_ws.send_json(
+        {
+            "id": 1,
+            "type": "flyscreen/set_sidebar",
+            "entry_id": entry.entry_id,
+            "enabled": True,
+            "admin_only": False,
+        }
+    )
+    assert (await admin_ws.receive_json())["success"] is True
+
+    # Admin flyscreen/panels and flyscreen/sidebar_panel see both trend series.
+    await admin_ws.send_json({"id": 2, "type": "flyscreen/panels"})
+    panels_res = await admin_ws.receive_json()
+    assert panels_res["success"] is True
+    assert panels_res["result"]["panels"][0]["trends"] == panel._trends
+
+    await admin_ws.send_json({"id": 3, "type": "flyscreen/sidebar_panel", "entry_id": entry.entry_id})
+    admin_sidebar_res = await admin_ws.receive_json()
+    assert admin_sidebar_res["success"] is True
+    assert admin_sidebar_res["result"]["trends"] == panel._trends
+
+    # Non-admin with POLICY_READ only on sensor.public_power receives only that trend series.
+    _, user_ws = await _create_non_admin_ws(
+        hass,
+        hass_ws_client,
+        {
+            "entities": {
+                "entity_ids": {
+                    "sensor.public_power": {POLICY_READ: True},
+                }
+            }
+        },
+    )
+    await user_ws.send_json({"id": 4, "type": "flyscreen/sidebar_panel", "entry_id": entry.entry_id})
+    user_res = await user_ws.receive_json()
+    assert user_res["success"] is True
+    assert user_res["result"]["trends"] == {
+        "sensor.public_power": {"kind": "hourly_line", "values": [100.0, 240.0]},
+    }
