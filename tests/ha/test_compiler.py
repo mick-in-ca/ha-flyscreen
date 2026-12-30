@@ -815,6 +815,30 @@ def test_compile_new_domains_and_confirmation_metadata():
     }
 
 
+def test_compile_duplicate_entity_ors_confirm_into_flat_tile():
+    """If a later visible card sets confirmation: true for an entity, the deduplicated flat tile gets confirm: True."""
+    config = {
+        "views": [
+            {"title": "Home", "path": "home", "cards": [{"type": "tile", "entity": "switch.boiler"}]},
+            {
+                "title": "Utility",
+                "path": "utility",
+                "cards": [
+                    {
+                        "type": "tile",
+                        "entity": "switch.boiler",
+                        "tap_action": {"action": "toggle", "confirmation": True},
+                    }
+                ],
+            },
+        ]
+    }
+    result = compile_lovelace_dashboard(config)
+    assert result["tiles"] == [{"entity": "switch.boiler", "type": "switch", "confirm": True}]
+    assert "confirm" not in result["views"][0]["sections"][0]["groups"][0]["items"][0]
+    assert result["views"][1]["sections"][0]["groups"][0]["items"][0]["confirm"] is True
+
+
 def test_layout_schema_validates_confirm_flag():
     """TILE_SCHEMA and VIEW_ITEM_SCHEMA accept boolean confirm and reject non-booleans."""
     import voluptuous as vol

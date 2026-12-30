@@ -438,6 +438,37 @@ async def test_domain_allowlist_for_new_tile_types(hass, entry):
     assert not await panel.async_set("input_number.level", state="on", value=50)
     assert len(in_set) == 3
 
+    # input_number fails closed when state is missing, unavailable/unknown, or min/max bounds are missing
+    extra_panel = Panel(
+        hass,
+        entry,
+        layout={
+            "version": 1,
+            "theme": "minimal",
+            "tiles": [
+                {"entity": "input_number.missing", "type": "input_number"},
+                {"entity": "input_number.unavail", "type": "input_number"},
+                {"entity": "input_number.unknown_state", "type": "input_number"},
+                {"entity": "input_number.no_bounds", "type": "input_number"},
+                {"entity": "input_number.only_min", "type": "input_number"},
+            ],
+        },
+        theme={"id": "minimal", "name": "Minimal", "version": 1},
+    )
+    hass.states.async_set("input_number.unavail", "unavailable", {"min": 0, "max": 100})
+    hass.states.async_set("input_number.unknown_state", "unknown", {"min": 0, "max": 100})
+    hass.states.async_set("input_number.no_bounds", "10", {})
+    hass.states.async_set("input_number.only_min", "10", {"min": 0})
+    for entity_id in (
+        "input_number.missing",
+        "input_number.unavail",
+        "input_number.unknown_state",
+        "input_number.no_bounds",
+        "input_number.only_min",
+    ):
+        assert not await extra_panel.async_set(entity_id, action="set_value", value=10)
+    assert len(in_set) == 3
+
 
 async def test_tablet_ws_supports_value_and_new_domain_actions(hass, entry, open_socket):
     """Tablet WebSocket accepts value/start/cancel and enforces allowlist and bounds."""

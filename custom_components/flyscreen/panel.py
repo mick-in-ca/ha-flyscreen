@@ -851,14 +851,16 @@ class Panel:
                 return None
             if type(value) not in (int, float) or not math.isfinite(value):
                 return None
-            numeric_value = float(value)
             current = self.hass.states.get(entity)
-            attrs = current.attributes if current else {}
+            if current is None or current.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                return None
+            attrs = current.attributes
             min_val = _finite_number(attrs.get("min"))
             max_val = _finite_number(attrs.get("max"))
-            if min_val is not None and numeric_value < min_val:
+            if min_val is None or max_val is None:
                 return None
-            if max_val is not None and numeric_value > max_val:
+            numeric_value = float(value)
+            if not (min_val <= numeric_value <= max_val):
                 return None
             data["value"] = numeric_value
             return ("set_value", data)

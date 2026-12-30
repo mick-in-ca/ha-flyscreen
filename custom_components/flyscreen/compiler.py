@@ -470,6 +470,11 @@ def _compile_view_groups(
                 if confirm:
                     flat_tile["confirm"] = True
                 kept_flat_tiles.append(flat_tile)
+            elif confirm:
+                for existing in kept_flat_tiles:
+                    if existing["entity"] == entity_id:
+                        existing["confirm"] = True
+                        break
 
             if state_counters["view_items"] < MAX_VIEW_ITEMS:
                 item: dict[str, Any] = {"entity": entity_id, "type": domain}

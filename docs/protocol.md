@@ -55,7 +55,7 @@ Home Assistant answers with `welcome`, or with `error` and closes:
  "theme": {"id": "comic", "name": "Comic", "version": 1},
  "settings": {"theme": "comic", "brightness": 80, "idle_timeout": 120, "wake_sensor": "", "shortcut_package": "", "return_after": 60},
  "page_version": "0.3.0",
- "states": {"light.sofa": {"state": "on", "brightness": 60}}}
+ "states": {"light.sofa": {"state": "on", "brightness": 60, "dimmable": true}}}
 {"type": "error", "error": "unauthorized"}
 ```
 
@@ -66,13 +66,15 @@ Home Assistant answers with `welcome`, or with `error` and closes:
 After that, Home Assistant sends:
 
 - `{"type": "state", "entity": "light.sofa", "state": {"state": "off"}}` on every change
+  - Supported tile types are `light`, `switch`, `scene`, `climate`, `sensor`, `cover`, `input_boolean`, `input_number`, `timer`, `binary_sensor`, and `script`; tile and view items may include `"confirm": true` when confirmation is required.
+  - State payloads include domain-specific fields when present: `light` (`brightness` 1–100, `dimmable`: `true` when brightness-capable even while off), `cover` (`position`), `climate` (`current_temperature`, `temperature`, `min_temp`, `max_temp`, `hvac_modes`), `sensor` (`unit`), `binary_sensor` (`device_class`), `scene`/`script` (`state`: `"ready"` unless `unavailable`/`unknown`), `input_number` (`value`, `min`, `max`, `step`, `unit`), and `timer` (`finishes_at`, `remaining`, `duration`).
 - `{"type": "settings", "settings": {...}}` when per-panel settings change in Home Assistant (`theme` applies immediately in the page; hardware settings take effect when the app implements optional `FlyscreenApp.settings(json)`)
 - `{"type": "wake"}` when the configured wake motion sensor turns on or the wake button is pressed (forwarded to optional `FlyscreenApp.wake()`)
 - `{"type": "result", "id": 1, "ok": false}` for each command
 
 The page sends:
 
-- `{"type": "set", "id": 1, "entity": "light.sofa", "state": "on"}` to switch a light or switch `on` or `off`, or with `"action"` for typed tile commands (`turn_on` with optional `brightness_pct`, `turn_off`, `open_cover`, `close_cover`, `stop_cover`, `set_temperature` with `temperature`, `set_hvac_mode` with `hvac_mode`)
+- `{"type": "set", "id": 1, "entity": "light.sofa", "state": "on"}` to switch a light, switch, or `input_boolean` `on` or `off`, or with `"action"` for typed tile commands (`turn_on` with optional `brightness_pct`, `turn_off`, `open_cover`, `close_cover`, `stop_cover`, `set_temperature` with `temperature`, `set_hvac_mode` with `hvac_mode`, `set_value` with numeric `value` for `input_number`, `start` and `cancel` for `timer`)
 - `{"type": "timing", "kind": "load", "ms": 850, "theme": "comic", "layout_version": 1}`, where `kind` is `load`, `tap_feedback`, `tap_result` or `reconnect` (`theme` and `layout_version` optional)
 - `{"type": "metrics", "slow_frames": 2, "memory_mb": 14.5, "viewport": {"width": 1280, "height": 800}}` (all fields optional, at least one required)
 - `{"type": "device", "info": {...}, "readings": {...}}` with the contents of `device()`
