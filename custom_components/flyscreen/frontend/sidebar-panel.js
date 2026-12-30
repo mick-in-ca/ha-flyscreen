@@ -357,6 +357,7 @@ class FlyscreenSidebarPanel extends HTMLElement {
         page_version: data.page_version,
         states: data.states || {},
         trends: data.trends || {},
+        custom_css: data.custom_css || '',
       },
       window.location.origin,
     );

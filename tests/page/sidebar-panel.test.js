@@ -93,6 +93,7 @@ test('sidebar panel loads once across HA mount sequence and hass updates while i
     page_version: '0.3.0',
     states: { 'light.sofa': { state: 'on' } },
     trends: {},
+    custom_css: '.tile.is-alert { border-color: #d93025; }',
   });
   await new Promise((resolve) => { setTimeout(resolve, 0); });
 
@@ -104,6 +105,7 @@ test('sidebar panel loads once across HA mount sequence and hass updates while i
   assert.equal(posted[0].msg.type, 'flyscreen-preview');
   assert.equal(posted[0].msg.interactive, true);
   assert.equal(posted[0].msg.theme.id, 'comic');
+  assert.equal(posted[0].msg.custom_css, '.tile.is-alert { border-color: #d93025; }');
   assert.equal(el.shadowRoot.getElementById('menu-btn').hidden, false);
 });
 

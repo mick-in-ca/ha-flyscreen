@@ -8,6 +8,8 @@ from typing import Any
 
 import voluptuous as vol
 import yaml
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 
 from .const import (
@@ -388,6 +390,13 @@ def load_overlay_sync(paths: list[Path], base_dir: Path) -> dict[str, Any]:
         }
 
     return {"overlay": None, "path": None, "custom_css": "", "warnings": []}
+
+
+async def async_load_overlay(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
+    """Load this panel's optional overlay YAML and validated custom CSS from <config>/flyscreen/."""
+    base_dir = Path(hass.config.path(LAYOUT_DIR))
+    paths = overlay_candidate_paths(base_dir.parent, entry.unique_id)
+    return await hass.async_add_executor_job(load_overlay_sync, paths, base_dir)
 
 
 def _apply_item_overrides(target: dict[str, Any], rule: dict[str, Any]) -> None:
