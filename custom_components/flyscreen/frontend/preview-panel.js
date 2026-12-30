@@ -143,17 +143,22 @@ class FlyscreenPreviewPanel extends HTMLElement {
 
   async _subscribeStates() {
     if (!this._hass || !this._hass.connection || this._unsubStates) return;
-    const unsub = await this._hass.connection.subscribeEvents((event) => {
-      const panel = this._selectedPanel();
-      if (!panel) return;
-      const entityId = event.data.entity_id;
-      const tiles = panel.layout?.tiles || [];
-      const condEntities = Array.isArray(panel.condition_entities)
-        ? panel.condition_entities
-        : this._inspectData?.condition_entities || [];
-      if (!tiles.some((t) => t.entity === entityId) && !condEntities.includes(entityId)) return;
-      this._scheduleRefresh();
-    }, 'state_changed');
+    let unsub;
+    try {
+      unsub = await this._hass.connection.subscribeEvents((event) => {
+        const panel = this._selectedPanel();
+        if (!panel) return;
+        const entityId = event.data.entity_id;
+        const tiles = panel.layout?.tiles || [];
+        const condEntities = Array.isArray(panel.condition_entities)
+          ? panel.condition_entities
+          : this._inspectData?.condition_entities || [];
+        if (!tiles.some((t) => t.entity === entityId) && !condEntities.includes(entityId)) return;
+        this._scheduleRefresh();
+      }, 'state_changed');
+    } catch {
+      return;
+    }
     if (this._disconnected) {
       unsub();
       return;
@@ -163,13 +168,19 @@ class FlyscreenPreviewPanel extends HTMLElement {
 
   async _subscribeLovelace() {
     if (!this._hass || !this._hass.connection || this._unsubLovelace) return;
-    const unsub = await this._hass.connection.subscribeEvents((event) => {
-      const panel = this._selectedPanel();
-      if (!panel || !panel.dashboard) return;
-      const boundPath = panel.dashboard === '__default__' ? null : panel.dashboard;
-      if (!event?.data || !('url_path' in event.data) || event.data.url_path !== boundPath) return;
-      this._scheduleRefresh();
-    }, 'lovelace_updated');
+    let unsub;
+    try {
+      unsub = await this._hass.connection.subscribeEvents((event) => {
+        const panel = this._selectedPanel();
+        if (!panel || !panel.dashboard) return;
+        // HA always fires {"url_path": self.url_path} (null for the default dashboard), matching panel.py.
+        const boundPath = panel.dashboard === '__default__' ? null : panel.dashboard;
+        if (!event?.data || !('url_path' in event.data) || event.data.url_path !== boundPath) return;
+        this._scheduleRefresh();
+      }, 'lovelace_updated');
+    } catch {
+      return;
+    }
     if (this._disconnected) {
       unsub();
       return;

@@ -56,6 +56,32 @@ async def test_invalid_layout_falls_back_safely(hass, entry, tmp_path):
     assert layout["tiles"] == [{"entity": "light.sofa", "type": "light"}]
 
 
+async def test_legacy_flat_views_layout_falls_back_safely(hass, entry, tmp_path):
+    """A stored layout using the old flat views shape fails schema cleanly and falls back."""
+    hass.config.config_dir = str(tmp_path)
+    folder = tmp_path / "flyscreen"
+    folder.mkdir()
+    (folder / "layout.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "theme": "minimal",
+                "tiles": [{"entity": "switch.fan", "type": "switch"}],
+                "views": [
+                    {
+                        "path": "home",
+                        "title": "Home",
+                        "sections": [{"heading": "Main", "items": [{"entity": "switch.fan", "type": "switch"}]}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    layout, _ = await async_load_layout(hass, entry)
+    assert layout["tiles"] == [{"entity": "light.sofa", "type": "light"}]
+
+
 @pytest.mark.parametrize(
     "bad",
     [
