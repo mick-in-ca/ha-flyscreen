@@ -1066,3 +1066,51 @@ def test_layout_schema_validates_sparkline():
                     ],
                 }
             )
+
+
+async def test_async_load_lovelace_dashboard_auto_generated_and_migrated_default(hass):
+    """Auto-generated storage Overview raises dashboard_auto_generated; migrated 'lovelace' resolves for None."""
+    from homeassistant.components.lovelace.const import ConfigNotFound
+
+    class AutoGenDashboard:
+        mode = "storage"
+
+        async def async_load(self, force=False):
+            raise ConfigNotFound
+
+    class MissingYamlDashboard:
+        mode = "yaml"
+
+        async def async_load(self, force=False):
+            raise ConfigNotFound
+
+    class NamedDefaultDashboard:
+        mode = "storage"
+
+        async def async_load(self, force=False):
+            return {"views": [{"title": "Migrated Overview"}]}
+
+    hass.data[LOVELACE_DATA] = SimpleNamespace(
+        dashboards={None: AutoGenDashboard(), "yaml-missing": MissingYamlDashboard()}
+    )
+
+    with pytest.raises(ValueError, match="dashboard_auto_generated"):
+        await async_load_lovelace_dashboard(hass, None, force=True)
+
+    with pytest.raises(ValueError, match="dashboard_load_failed"):
+        await async_load_lovelace_dashboard(hass, "yaml-missing", force=True)
+
+    # When HA has migrated default Overview to url_path='lovelace', url_path=None resolves to it
+    hass.data[LOVELACE_DATA] = SimpleNamespace(
+        dashboards={None: AutoGenDashboard(), "lovelace": NamedDefaultDashboard()}
+    )
+    loaded = await async_load_lovelace_dashboard(hass, None, force=True)
+    assert loaded == {"views": [{"title": "Migrated Overview"}]}
+
+
+def test_compile_strategy_only_dashboard_warns():
+    """A strategy-only dashboard without static views records a clear warning."""
+    result = compile_lovelace_dashboard({"strategy": {"type": "map"}})
+    assert result["layout"] is None
+    assert result["tiles"] == []
+    assert any("strategy" in w and "map" in w for w in result["diagnostics"]["warnings"])

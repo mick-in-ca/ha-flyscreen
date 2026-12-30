@@ -14,6 +14,8 @@ from aiohttp import web
 from homeassistant.components.climate import ATTR_CURRENT_TEMPERATURE, ATTR_HVAC_MODES, ATTR_MAX_TEMP, ATTR_MIN_TEMP
 from homeassistant.components.cover import ATTR_CURRENT_POSITION
 from homeassistant.components.light import ATTR_BRIGHTNESS, ATTR_SUPPORTED_COLOR_MODES
+from homeassistant.components.lovelace import LOVELACE_DATA
+from homeassistant.components.lovelace.const import DOMAIN as LOVELACE_DOMAIN
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
@@ -658,10 +660,16 @@ class Panel:
         self._async_apply_layout(new_layout, self.theme)
 
     async def _async_lovelace_updated(self, event: Event[dict[str, Any]]) -> None:
-        if not self.dashboard:
+        if not self.dashboard or "url_path" not in event.data:
             return
+        event_url_path = event.data["url_path"]
         bound_url_path = dashboard_url_path(self.dashboard)
-        if "url_path" not in event.data or event.data["url_path"] != bound_url_path:
+        if bound_url_path is None:
+            lovelace = self.hass.data.get(LOVELACE_DATA)
+            has_named_default = lovelace is not None and LOVELACE_DOMAIN in lovelace.dashboards
+            if event_url_path is not None and not (has_named_default and event_url_path == LOVELACE_DOMAIN):
+                return
+        elif event_url_path != bound_url_path:
             return
         await self._async_reload_bound_dashboard(self.dashboard, expected_gen=self._dashboard_generation)
 

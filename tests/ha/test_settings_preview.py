@@ -385,20 +385,39 @@ async def test_bind_dashboard_and_inspect_ws_commands(
     assert res["success"] is False
     assert res["error"]["code"] == "dashboard_load_failed"
 
+    # Auto-generated storage dashboard returns actionable error explaining Take control
+    from homeassistant.components.lovelace.const import ConfigNotFound
+
+    class AutoGenDashboard:
+        config = None
+        mode = "storage"
+
+        async def async_load(self, force=False):
+            raise ConfigNotFound
+
+    hass.data[LOVELACE_DATA].dashboards[None] = AutoGenDashboard()
+    await ws.send_json(
+        {"id": 7, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": DASHBOARD_DEFAULT}
+    )
+    res = await ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "dashboard_auto_generated"
+    assert "Take control" in res["error"]["message"]
+
     # Unbind back to disk/area fallback
-    await ws.send_json({"id": 7, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": ""})
+    await ws.send_json({"id": 8, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": ""})
     res = await ws.receive_json()
     assert res["success"] is True
     assert res["result"]["dashboard"] == ""
     await socket.receive_json()
 
     # Unknown entry_id returns not_found
-    await ws.send_json({"id": 8, "type": "flyscreen/bind_dashboard", "entry_id": "nope", "dashboard": ""})
+    await ws.send_json({"id": 9, "type": "flyscreen/bind_dashboard", "entry_id": "nope", "dashboard": ""})
     res = await ws.receive_json()
     assert res["success"] is False
     assert res["error"]["code"] == "not_found"
 
-    await ws.send_json({"id": 9, "type": "flyscreen/inspect", "entry_id": "nope"})
+    await ws.send_json({"id": 10, "type": "flyscreen/inspect", "entry_id": "nope"})
     res = await ws.receive_json()
     assert res["success"] is False
     assert res["error"]["code"] == "not_found"

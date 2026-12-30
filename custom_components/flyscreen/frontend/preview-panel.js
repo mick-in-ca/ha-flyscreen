@@ -173,11 +173,14 @@ class FlyscreenPreviewPanel extends HTMLElement {
     let unsub;
     try {
       unsub = await this._hass.connection.subscribeEvents((event) => {
+        this._loadDashboards();
         const panel = this._selectedPanel();
         if (!panel || !panel.dashboard) return;
-        // HA always fires {"url_path": self.url_path} (null for the default dashboard), matching panel.py.
+        // HA fires {"url_path": self.url_path} (null or "lovelace" for default Overview), matching panel.py.
         const boundPath = panel.dashboard === '__default__' ? null : panel.dashboard;
-        if (!event?.data || !('url_path' in event.data) || event.data.url_path !== boundPath) return;
+        if (!event?.data || !('url_path' in event.data)) return;
+        const eventPath = event.data.url_path;
+        if (eventPath !== boundPath && !(boundPath === null && eventPath === 'lovelace')) return;
         this._scheduleRefresh();
       }, 'lovelace_updated');
     } catch {
@@ -519,7 +522,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
       const value = d.url_path === null ? '__default__' : d.url_path;
       const opt = document.createElement('option');
       opt.value = value;
-      opt.textContent = d.url_path === null ? d.title || 'Overview (default)' : d.title || value;
+      const baseTitle = d.url_path === null ? d.title || 'Overview (default)' : d.title || value;
+      opt.textContent = d.mode === 'auto-gen' ? `${baseTitle} (auto-generated)` : baseTitle;
       sel.appendChild(opt);
       seen.add(value);
     });

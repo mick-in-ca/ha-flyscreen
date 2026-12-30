@@ -3,6 +3,8 @@
 from typing import Any
 
 from homeassistant.components.lovelace import LOVELACE_DATA
+from homeassistant.components.lovelace.const import DOMAIN as LOVELACE_DOMAIN
+from homeassistant.components.lovelace.const import MODE_AUTO, MODE_STORAGE
 from homeassistant.core import HomeAssistant
 
 from .compiler import (
@@ -18,6 +20,7 @@ __all__ = [
     "MAX_CARD_DEPTH",
     "MAX_SKIPPED",
     "async_import_dashboard",
+    "async_list_dashboards",
     "async_load_lovelace_dashboard",
     "compile_lovelace_dashboard",
     "extract_tiles_from_lovelace",
@@ -59,8 +62,11 @@ def list_dashboards(hass: HomeAssistant) -> list[dict[str, Any]]:
     lovelace = hass.data.get(LOVELACE_DATA)
     if lovelace is None:
         return []
+    has_named_default = LOVELACE_DOMAIN in lovelace.dashboards
     dashboards: list[dict[str, Any]] = []
     for url_path, dashboard in lovelace.dashboards.items():
+        if url_path is None and has_named_default:
+            continue
         cfg = getattr(dashboard, "config", None) or {}
         if url_path is None:
             title = str(cfg.get("title") or "Overview")
@@ -70,7 +76,40 @@ def list_dashboards(hass: HomeAssistant) -> list[dict[str, Any]]:
             {
                 "url_path": url_path,
                 "title": title,
-                "mode": getattr(dashboard, "mode", "storage"),
+                "mode": getattr(dashboard, "mode", MODE_STORAGE),
+            }
+        )
+    return dashboards
+
+
+async def async_list_dashboards(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Return available Lovelace dashboards, marking unconfigured storage dashboards as auto-gen."""
+    lovelace = hass.data.get(LOVELACE_DATA)
+    if lovelace is None:
+        return []
+    has_named_default = LOVELACE_DOMAIN in lovelace.dashboards
+    dashboards: list[dict[str, Any]] = []
+    for url_path, dashboard in lovelace.dashboards.items():
+        if url_path is None and has_named_default:
+            continue
+        cfg = getattr(dashboard, "config", None) or {}
+        if url_path is None:
+            title = str(cfg.get("title") or "Overview")
+        else:
+            title = str(cfg.get("title") or url_path)
+        mode = getattr(dashboard, "mode", MODE_STORAGE)
+        if mode == MODE_STORAGE and callable(getattr(dashboard, "async_get_info", None)):
+            try:
+                info = await dashboard.async_get_info()
+            except Exception:
+                info = None
+            if isinstance(info, dict) and info.get("mode") == MODE_AUTO:
+                mode = MODE_AUTO
+        dashboards.append(
+            {
+                "url_path": url_path,
+                "title": title,
+                "mode": mode,
             }
         )
     return dashboards

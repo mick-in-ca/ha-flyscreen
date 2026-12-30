@@ -9,6 +9,8 @@ from typing import Any
 import voluptuous as vol
 import yaml
 from homeassistant.components.lovelace import LOVELACE_DATA
+from homeassistant.components.lovelace.const import DOMAIN as LOVELACE_DOMAIN
+from homeassistant.components.lovelace.const import MODE_STORAGE, ConfigNotFound
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import config_validation as cv
 
@@ -649,6 +651,21 @@ def compile_lovelace_dashboard(
     state_counters = {"truncated": 0, "view_items": 0}
 
     views = config.get("views") if isinstance(config, dict) else None
+    if not isinstance(views, list) and isinstance(config, dict) and "strategy" in config:
+        strategy = config.get("strategy")
+        strategy_type = strategy.get("type") if isinstance(strategy, dict) else None
+        if isinstance(strategy_type, str) and strategy_type.strip():
+            _add_warning(
+                warnings,
+                seen_warnings,
+                f"Dashboard uses Home Assistant strategy {strategy_type!r} with no static views",
+            )
+        else:
+            _add_warning(
+                warnings,
+                seen_warnings,
+                "Dashboard uses a Home Assistant strategy with no static views",
+            )
     if isinstance(views, list):
         for view in views:
             if not isinstance(view, dict):
@@ -737,13 +754,25 @@ async def async_load_lovelace_dashboard(
 ) -> dict[str, Any]:
     """Load raw config for one Home Assistant Lovelace dashboard."""
     lovelace = hass.data.get(LOVELACE_DATA)
-    if lovelace is None or url_path not in lovelace.dashboards:
+    if lovelace is None:
         raise ValueError("dashboard_not_found")
-    dashboard = lovelace.dashboards[url_path]
+    if url_path is None:
+        dashboard = lovelace.dashboards.get(LOVELACE_DOMAIN) or lovelace.dashboards.get(None)
+    else:
+        dashboard = lovelace.dashboards.get(url_path)
+    if dashboard is None:
+        raise ValueError("dashboard_not_found")
     try:
         config = await dashboard.async_load(force=force)
+    except ConfigNotFound as err:
+        if getattr(dashboard, "mode", None) == MODE_STORAGE:
+            _LOGGER.warning("Lovelace dashboard %r is auto-generated (no saved config)", url_path)
+            raise ValueError("dashboard_auto_generated") from err
+        _LOGGER.warning("Lovelace dashboard %r config file not found", url_path)
+        raise ValueError("dashboard_load_failed") from err
     except Exception as err:
-        _LOGGER.warning("Could not load Lovelace dashboard %r: %s", url_path, err)
+        detail = str(err) or type(err).__name__
+        _LOGGER.warning("Could not load Lovelace dashboard %r: %s", url_path, detail)
         raise ValueError("dashboard_load_failed") from err
     if not isinstance(config, dict):
         raise ValueError("dashboard_load_failed")

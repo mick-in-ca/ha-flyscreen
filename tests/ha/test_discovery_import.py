@@ -302,3 +302,31 @@ async def test_dashboards_ws_and_async_import(hass, entry, hass_ws_client):
 
     with pytest.raises(ValueError, match="dashboard_not_found"):
         await async_import_dashboard(hass, "missing")
+
+
+async def test_async_list_dashboards_marks_auto_gen_and_deduplicates_migrated_default(hass):
+    """Auto-generated Overview reports mode='auto-gen', and migrated 'lovelace' suppresses empty None."""
+    from custom_components.flyscreen.importer import async_list_dashboards
+
+    class AutoGenDashboard:
+        config = None
+        mode = "storage"
+
+        async def async_get_info(self):
+            return {"mode": "auto-gen"}
+
+    class SavedDashboard:
+        def __init__(self, title):
+            self.config = {"title": title}
+            self.mode = "storage"
+
+        async def async_get_info(self):
+            return {"mode": "storage", "views": 1}
+
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={None: AutoGenDashboard()})
+    assert await async_list_dashboards(hass) == [{"url_path": None, "title": "Overview", "mode": "auto-gen"}]
+
+    hass.data[LOVELACE_DATA] = SimpleNamespace(
+        dashboards={None: AutoGenDashboard(), "lovelace": SavedDashboard("Overview")}
+    )
+    assert await async_list_dashboards(hass) == [{"url_path": "lovelace", "title": "Overview", "mode": "storage"}]
