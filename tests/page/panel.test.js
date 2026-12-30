@@ -716,3 +716,413 @@ test('screen_conditions hides and shows tile slots and empty sections on render 
   assert.equal(slots[0].hidden, true);
   assert.equal(sections[0].hidden, true);
 });
+
+test('renders all five new domains and sends typed commands', async () => {
+  const futureIso = new Date(Date.now() + 95000).toISOString();
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [
+        { entity: 'input_boolean.guest', type: 'input_boolean', name: 'Guest' },
+        { entity: 'binary_sensor.door', type: 'binary_sensor', name: 'Front Door' },
+        { entity: 'script.goodnight', type: 'script', name: 'Goodnight' },
+        { entity: 'input_number.target', type: 'input_number', name: 'Target' },
+        { entity: 'timer.tea', type: 'timer', name: 'Tea' },
+      ],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: {
+      'input_boolean.guest': { state: 'off' },
+      'binary_sensor.door': { state: 'on', device_class: 'door' },
+      'script.goodnight': { state: 'ready' },
+      'input_number.target': { state: '21', value: 21, min: 20, max: 22, step: 0.6, unit: '°C' },
+      'timer.tea': { state: 'idle', duration: '0:05:00' },
+    },
+  });
+
+  const doc = window.document;
+
+  // input_boolean: toggles like switch
+  const ibTile = doc.querySelector('.tile-input_boolean');
+  assert.equal(ibTile.tagName, 'BUTTON');
+  assert.ok(!ibTile.classList.contains('is-on'));
+  ibTile.click();
+  assert.ok(ibTile.classList.contains('is-on'));
+  assert.equal(socket.last('set').entity, 'input_boolean.guest');
+  assert.equal(socket.last('set').state, 'on');
+
+  // binary_sensor: read-only div, toggles .is-on
+  const bsTile = doc.querySelector('.tile-binary_sensor');
+  assert.equal(bsTile.tagName, 'DIV');
+  assert.ok(bsTile.classList.contains('is-on'));
+  assert.equal(bsTile.querySelector('.state').textContent, 'on');
+  const setCountBeforeBs = socket.sent.filter((m) => m.type === 'set').length;
+  bsTile.click();
+  assert.equal(socket.sent.filter((m) => m.type === 'set').length, setCountBeforeBs);
+  socket.receive({ type: 'state', entity: 'binary_sensor.door', state: { state: 'off', device_class: 'door' } });
+  assert.ok(!bsTile.classList.contains('is-on'));
+
+  // script: button like scene, sends turn_on and records tap_result on ok result
+  const scriptTile = doc.querySelector('.tile-script');
+  assert.equal(scriptTile.tagName, 'BUTTON');
+  assert.equal(scriptTile.querySelector('.state').textContent, 'Tap');
+  scriptTile.click();
+  assert.equal(scriptTile.querySelector('.state').textContent, 'Activated');
+  assert.equal(socket.last('set').entity, 'script.goodnight');
+  assert.equal(socket.last('set').action, 'turn_on');
+  socket.receive({ type: 'result', id: socket.last('set').id, ok: true });
+  await wait(60);
+  assert.equal(socket.sent.filter((m) => m.type === 'timing' && m.kind === 'tap_result').length, 1);
+
+  // input_number: displays value + unit, clamps +/- to [min, max], rolls back on failure
+  const numTile = doc.querySelector('.tile-input_number');
+  assert.equal(numTile.tagName, 'DIV');
+  assert.equal(numTile.querySelector('.state').textContent, '21 °C');
+  const numBtns = numTile.querySelectorAll('.ctrl');
+  numBtns[1].click(); // 21 + 0.6 = 21.6
+  assert.equal(socket.last('set').action, 'set_value');
+  assert.equal(socket.last('set').value, 21.6);
+  assert.equal(numTile.querySelector('.state').textContent, '21.6 °C');
+  numBtns[1].click(); // 21.6 + 0.6 = 22.2 -> clamped to 22
+  assert.equal(socket.last('set').value, 22);
+  assert.equal(numTile.querySelector('.state').textContent, '22 °C');
+  socket.receive({ type: 'result', id: socket.last('set').id, ok: false });
+  assert.equal(numTile.querySelector('.state').textContent, '21 °C');
+  numBtns[0].click(); // 21 - 0.6 = 20.4
+  assert.equal(socket.last('set').value, 20.4);
+  numBtns[0].click(); // 20.4 - 0.6 = 19.8 -> clamped to 20
+  assert.equal(socket.last('set').value, 20);
+
+  // timer: start from idle, countdown formatting from finishes_at (MM:SS and H:MM:SS), cancel when active
+  const timerTile = doc.querySelector('.tile-timer');
+  assert.equal(timerTile.tagName, 'BUTTON');
+  assert.equal(timerTile.querySelector('.state').textContent, '0:05:00');
+  assert.ok(!timerTile.classList.contains('is-on'));
+  timerTile.click();
+  assert.equal(socket.last('set').entity, 'timer.tea');
+  assert.equal(socket.last('set').action, 'start');
+  assert.ok(timerTile.classList.contains('is-on'));
+
+  socket.receive({
+    type: 'state',
+    entity: 'timer.tea',
+    state: { state: 'active', finishes_at: futureIso, duration: '0:05:00' },
+  });
+  const initialCountdown = timerTile.querySelector('.state').textContent;
+  assert.match(initialCountdown, /^01:3[0-6]$/);
+  assert.equal(timerTile.querySelector('.sub').textContent, 'Tap to cancel');
+
+  // Verify live 1s countdown updates textContent in place on the same DOM node.
+  const tileNodeBeforeTick = timerTile;
+  await wait(1150);
+  assert.equal(doc.querySelector('.tile-timer'), tileNodeBeforeTick);
+  assert.notEqual(timerTile.querySelector('.state').textContent, initialCountdown);
+
+  // Hour-plus timer formats as H:MM:SS.
+  const longIso = new Date(Date.now() + 3665000).toISOString();
+  socket.receive({
+    type: 'state',
+    entity: 'timer.tea',
+    state: { state: 'active', finishes_at: longIso, duration: '1:05:00' },
+  });
+  assert.match(timerTile.querySelector('.state').textContent, /^1:01:0[0-6]$/);
+
+  // Tapping active timer sends cancel and returns to idle.
+  timerTile.click();
+  assert.equal(socket.last('set').entity, 'timer.tea');
+  assert.equal(socket.last('set').action, 'cancel');
+  assert.ok(!timerTile.classList.contains('is-on'));
+
+  // Paused timer displays remaining time.
+  socket.receive({
+    type: 'state',
+    entity: 'timer.tea',
+    state: { state: 'paused', remaining: '0:02:15', duration: '0:05:00' },
+  });
+  assert.equal(timerTile.querySelector('.state').textContent, '0:02:15');
+});
+
+test('double-tap confirm arms on first tap, executes on second tap, disarms siblings and auto-disarms', () => {
+  const scheduled = [];
+  const origSetTimeout = window.setTimeout;
+  window.setTimeout = (fn, ms) => {
+    const handle = origSetTimeout(fn, ms);
+    if (ms === 4000) scheduled.push(fn);
+    return handle;
+  };
+
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [
+        { entity: 'switch.boiler', type: 'switch', name: 'Boiler', confirm: true },
+        {
+          entity: 'script.alarm',
+          type: 'script',
+          name: 'Alarm',
+          tap_action: { action: 'perform-action', confirmation: true },
+        },
+        { entity: 'cover.garage', type: 'cover', name: 'Garage', confirm: true },
+      ],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: {
+      'switch.boiler': { state: 'off' },
+      'script.alarm': { state: 'ready' },
+      'cover.garage': { state: 'closed' },
+    },
+  });
+
+  const doc = window.document;
+  const boiler = doc.querySelector('.tile-switch');
+  const alarm = doc.querySelector('.tile-script');
+  const garage = doc.querySelector('.tile-cover');
+
+  // First tap arms without sending any command.
+  boiler.click();
+  assert.ok(boiler.classList.contains('is-armed'));
+  assert.equal(boiler.querySelector('.tile-confirm-badge').hidden, false);
+  assert.equal(boiler.querySelector('.tile-confirm-badge').textContent, 'Tap again');
+  assert.equal(socket.last('set'), undefined);
+
+  // Arming a second tile disarms the first.
+  alarm.click();
+  assert.ok(!boiler.classList.contains('is-armed'));
+  assert.equal(boiler.querySelector('.tile-confirm-badge').hidden, true);
+  assert.ok(alarm.classList.contains('is-armed'));
+  assert.equal(socket.last('set'), undefined);
+
+  // Auto-disarm timer disarms cleanly after ARM_MS.
+  assert.ok(scheduled.length >= 2);
+  scheduled[scheduled.length - 1]();
+  assert.ok(!alarm.classList.contains('is-armed'));
+  assert.equal(socket.last('set'), undefined);
+
+  // First tap + second tap on boiler executes command and disarms.
+  boiler.click();
+  assert.ok(boiler.classList.contains('is-armed'));
+  boiler.click();
+  assert.ok(!boiler.classList.contains('is-armed'));
+  assert.equal(boiler.querySelector('.tile-confirm-badge').hidden, true);
+  assert.equal(socket.last('set').entity, 'switch.boiler');
+  assert.equal(socket.last('set').state, 'on');
+
+  // Cover with confirm: true requires double-tap on Open/Close; Stop runs immediately.
+  const coverBtns = garage.querySelectorAll('.ctrl');
+  const setsBefore = socket.sent.filter((m) => m.type === 'set').length;
+  coverBtns[0].click(); // Open first tap -> arms
+  assert.ok(garage.classList.contains('is-armed'));
+  assert.equal(socket.sent.filter((m) => m.type === 'set').length, setsBefore);
+  coverBtns[2].click(); // Close while armed for Open -> switches arm to Close, still no send
+  assert.ok(garage.classList.contains('is-armed'));
+  assert.equal(socket.sent.filter((m) => m.type === 'set').length, setsBefore);
+  coverBtns[2].click(); // Close second tap -> sends close_cover
+  assert.ok(!garage.classList.contains('is-armed'));
+  assert.equal(socket.last('set').action, 'close_cover');
+
+  coverBtns[1].click(); // Stop runs immediately without double-tap
+  assert.equal(socket.last('set').action, 'stop_cover');
+
+  // Welcome re-render clears armed state.
+  boiler.click();
+  assert.ok(boiler.classList.contains('is-armed'));
+  socket.receive({
+    type: 'welcome',
+    layout: { version: 2, theme: 'minimal', tiles: [{ entity: 'switch.boiler', type: 'switch', confirm: true }] },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { 'switch.boiler': { state: 'on' } },
+  });
+  assert.ok(!doc.querySelector('.tile-switch').classList.contains('is-armed'));
+});
+
+test('brightness slider popup works for dimmable lights while preserving 1-tap toggle', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [
+        { entity: 'light.dimmer', type: 'light', name: 'Dimmer' },
+        { entity: 'light.relay', type: 'light', name: 'Relay' },
+      ],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: {
+      'light.dimmer': { state: 'off', dimmable: true },
+      'light.relay': { state: 'off' },
+    },
+  });
+
+  const doc = window.document;
+  const lightTiles = doc.querySelectorAll('.tile-light');
+  const dimmerTile = lightTiles[0];
+  const relayTile = lightTiles[1];
+  const dimmerBtn = dimmerTile.querySelector('.tile-dim-btn');
+  const relayBtn = relayTile.querySelector('.tile-dim-btn');
+
+  // Dimmable light shows Dim button while off; non-dimmable light hides it.
+  assert.equal(dimmerBtn.hidden, false);
+  assert.equal(dimmerBtn.textContent, 'Dim');
+  assert.equal(relayBtn.hidden, true);
+
+  // Main tile click still toggles immediately without opening popup.
+  dimmerTile.click();
+  assert.equal(socket.last('set').entity, 'light.dimmer');
+  assert.equal(socket.last('set').state, 'on');
+  assert.equal(doc.querySelector('.pop-bg'), null);
+
+  socket.receive({ type: 'state', entity: 'light.dimmer', state: { state: 'on', brightness: 60, dimmable: true } });
+  assert.equal(dimmerBtn.textContent, '60%');
+
+  // Clicking brightness button opens modal appended to document.body (outside #tiles) without toggling light.
+  const setCountBeforePopup = socket.sent.filter((m) => m.type === 'set').length;
+  dimmerBtn.click();
+  assert.equal(socket.sent.filter((m) => m.type === 'set').length, setCountBeforePopup);
+  const popBg = doc.querySelector('.pop-bg');
+  assert.ok(popBg);
+  assert.equal(popBg.parentNode, doc.body);
+  assert.equal(doc.getElementById('tiles').contains(popBg), false);
+  assert.equal(popBg.querySelector('.pop-title').textContent, 'Dimmer');
+  assert.equal(popBg.querySelector('.pop-value').textContent, '60%');
+
+  // Live state and welcome updates do not close the popup.
+  socket.receive({ type: 'state', entity: 'light.dimmer', state: { state: 'on', brightness: 70, dimmable: true } });
+  assert.equal(doc.querySelector('.pop-bg'), popBg);
+  assert.equal(popBg.querySelector('.pop-value').textContent, '70%');
+  socket.receive({
+    type: 'welcome',
+    layout: {
+      version: 2,
+      theme: 'minimal',
+      tiles: [
+        { entity: 'light.dimmer', type: 'light', name: 'Dimmer' },
+        { entity: 'light.relay', type: 'light', name: 'Relay' },
+      ],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: {
+      'light.dimmer': { state: 'on', brightness: 75, dimmable: true },
+      'light.relay': { state: 'off' },
+    },
+  });
+  assert.equal(doc.querySelector('.pop-bg'), popBg);
+  assert.equal(popBg.querySelector('.pop-value').textContent, '75%');
+
+  // Dragging (input) updates readout live; releasing (change) sends brightness_pct.
+  const slider = popBg.querySelector('.dim-slider');
+  slider.value = '85';
+  slider.dispatchEvent(new window.Event('input'));
+  assert.equal(popBg.querySelector('.pop-value').textContent, '85%');
+  assert.equal(socket.sent.filter((m) => m.type === 'set').length, setCountBeforePopup);
+
+  slider.dispatchEvent(new window.Event('change'));
+  assert.equal(socket.last('set').entity, 'light.dimmer');
+  assert.equal(socket.last('set').action, 'turn_on');
+  assert.equal(socket.last('set').brightness_pct, 85);
+
+  // Clicking Off button sends state: 'off' and closes popup.
+  popBg.querySelector('.pop-off').click();
+  assert.equal(socket.last('set').entity, 'light.dimmer');
+  assert.equal(socket.last('set').state, 'off');
+  assert.equal(doc.querySelector('.pop-bg'), null);
+
+  // Reopen and close via backdrop click.
+  doc.querySelectorAll('.tile-light')[0].querySelector('.tile-dim-btn').click();
+  const popBg2 = doc.querySelector('.pop-bg');
+  assert.ok(popBg2);
+  popBg2.click();
+  assert.equal(doc.querySelector('.pop-bg'), null);
+
+  // Welcome update that removes the light closes its stale popup.
+  doc.querySelectorAll('.tile-light')[0].querySelector('.tile-dim-btn').click();
+  assert.ok(doc.querySelector('.pop-bg'));
+  socket.receive({
+    type: 'welcome',
+    layout: { version: 3, theme: 'minimal', tiles: [{ entity: 'light.relay', type: 'light', name: 'Relay' }] },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { 'light.relay': { state: 'off' } },
+  });
+  assert.equal(doc.querySelector('.pop-bg'), null);
+
+  // Socket disconnect closes an open popup.
+  socket.receive({
+    type: 'welcome',
+    layout: { version: 4, theme: 'minimal', tiles: [{ entity: 'light.dimmer', type: 'light', name: 'Dimmer' }] },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { 'light.dimmer': { state: 'on', brightness: 50, dimmable: true } },
+  });
+  doc.querySelector('.tile-dim-btn').click();
+  assert.ok(doc.querySelector('.pop-bg'));
+  socket.close();
+  assert.equal(doc.querySelector('.pop-bg'), null);
+});
+
+test('dimmable light with confirm: true requires double-tap before opening brightness popup', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [{ entity: 'light.porch', type: 'light', name: 'Porch', confirm: true }],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { 'light.porch': { state: 'on', brightness: 40, dimmable: true } },
+  });
+
+  const doc = window.document;
+  const tile = doc.querySelector('.tile-light');
+  const dimBtn = tile.querySelector('.tile-dim-btn');
+  assert.equal(dimBtn.tagName, 'SPAN');
+  assert.equal(dimBtn.getAttribute('role'), 'button');
+
+  // First click on Dim arms the tile without opening popup or sending commands.
+  dimBtn.click();
+  assert.ok(tile.classList.contains('is-armed'));
+  assert.equal(doc.querySelector('.pop-bg'), null);
+  assert.equal(socket.last('set'), undefined);
+
+  // Clicking main tile while armed for dim switches arm to tap without toggling.
+  tile.click();
+  assert.ok(tile.classList.contains('is-armed'));
+  assert.equal(socket.last('set'), undefined);
+
+  // Two clicks on Dim open the popup after confirming.
+  dimBtn.click();
+  assert.equal(doc.querySelector('.pop-bg'), null);
+  dimBtn.click();
+  assert.ok(!tile.classList.contains('is-armed'));
+  assert.ok(doc.querySelector('.pop-bg'));
+});
+
+test('read-only preview mode ignores double-tap confirm and brightness popup', () => {
+  boot('http://192.0.2.10:8123/flyscreen/?preview=1');
+  window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    data: {
+      type: 'flyscreen-preview',
+      interactive: false,
+      layout: {
+        version: 1,
+        theme: 'minimal',
+        tiles: [
+          { entity: 'light.dimmer', type: 'light', name: 'Dimmer', confirm: true },
+        ],
+      },
+      theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+      settings: { theme: 'minimal' },
+      page_version: '0.3.0',
+      states: { 'light.dimmer': { state: 'on', brightness: 50, dimmable: true } },
+    },
+  }));
+
+  const doc = window.document;
+  const tile = doc.querySelector('.tile-light');
+  tile.click();
+  assert.ok(!tile.classList.contains('is-armed'));
+  tile.querySelector('.tile-dim-btn').click();
+  assert.equal(doc.querySelector('.pop-bg'), null);
+});

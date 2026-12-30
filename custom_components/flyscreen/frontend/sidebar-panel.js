@@ -355,6 +355,7 @@ class FlyscreenSidebarPanel extends HTMLElement {
     if (cmd.brightness_pct !== undefined) wsCmd.brightness_pct = cmd.brightness_pct;
     if (cmd.temperature !== undefined) wsCmd.temperature = cmd.temperature;
     if (cmd.hvac_mode !== undefined) wsCmd.hvac_mode = cmd.hvac_mode;
+    if (cmd.value !== undefined) wsCmd.value = cmd.value;
 
     let ok = false;
     try {
