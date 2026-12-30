@@ -15,7 +15,17 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_LIGHT, DEFAULT_THEME, DOMAIN, MAX_TILES, SPARKLINE_TYPES, THEMES, TILE_TYPES
+from .const import (
+    CONF_LIGHT,
+    DEFAULT_THEME,
+    DOMAIN,
+    GROUP_LAYOUTS,
+    MAX_TILES,
+    SPARKLINE_TYPES,
+    THEMES,
+    TILE_STYLES,
+    TILE_TYPES,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -59,6 +69,7 @@ TILE_SCHEMA = vol.All(
             vol.Optional("span"): vol.All(_strict_int, vol.Range(min=1, max=2)),
             vol.Optional("confirm"): bool,
             vol.Optional("sparkline"): vol.In(SPARKLINE_TYPES),
+            vol.Optional("style"): vol.In(TILE_STYLES),
         }
     ),
     _validate_tile_domain,
@@ -74,6 +85,7 @@ VIEW_ITEM_SCHEMA = vol.All(
             vol.Optional("span"): vol.All(_strict_int, vol.Range(min=1, max=2)),
             vol.Optional("confirm"): bool,
             vol.Optional("sparkline"): vol.In(SPARKLINE_TYPES),
+            vol.Optional("style"): vol.In(TILE_STYLES),
             vol.Optional("tap_action"): dict,
             vol.Optional("icon_tap_action"): dict,
             vol.Optional("screen_conditions"): [dict],
@@ -86,6 +98,8 @@ VIEW_GROUP_SCHEMA = vol.Schema(
     {
         vol.Required("heading"): str,
         vol.Optional("icon"): vol.All(str, vol.Length(min=1, max=64)),
+        vol.Optional("layout"): vol.In(GROUP_LAYOUTS),
+        vol.Optional("style"): vol.In(TILE_STYLES),
         vol.Required("items"): vol.All([VIEW_ITEM_SCHEMA], vol.Length(min=1)),
     }
 )

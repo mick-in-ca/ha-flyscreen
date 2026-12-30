@@ -55,6 +55,10 @@ TILE_TYPES: Final = (
     "script",
 )
 SPARKLINE_TYPES: Final = ("hourly_line", "daily_bars")
+GROUP_LAYOUTS: Final = ("tiles", "chips")
+TILE_STYLES: Final = ("default", "alert")
+CONFIRM_STYLES: Final = ("double_tap", "off")
+MAX_CUSTOM_CSS_BYTES: Final = 32 * 1024
 THEMES: Final = ("comic", "minimal")
 DEFAULT_THEME: Final = "minimal"
 COLOR_MODES: Final = ("auto", "light", "dark")
