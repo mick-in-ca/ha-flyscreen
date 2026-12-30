@@ -9,6 +9,7 @@ const { JSDOM } = require('jsdom');
 
 const root = path.join(__dirname, '../../custom_components/flyscreen/frontend');
 const source = fs.readFileSync(path.join(root, 'panel.js'), 'utf8');
+const cssSource = fs.readFileSync(path.join(root, 'panel.css'), 'utf8');
 const measureSource = fs.readFileSync(path.join(__dirname, '../../tools/measure-dashboard.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
   .replace(/<script.*<\/script>/, '').replace(/<link.*>/, '');
@@ -399,4 +400,319 @@ test('appearance settings update color mode, season and effects classes', () => 
   assert.ok(window.document.body.classList.contains('mode-light'));
   assert.ok(window.document.body.classList.contains('season-xmas'));
   assert.ok(window.document.body.classList.contains('effects-off'));
+});
+
+test('panel.css stays within the Chrome 44 WebView baseline', () => {
+  assert.doesNotMatch(cssSource, /display\s*:\s*grid\b/i);
+  assert.doesNotMatch(cssSource, /(?:^|[\s;{])(?:row-|column-)?gap\s*:/i);
+  assert.doesNotMatch(cssSource, /position\s*:\s*sticky\b/i);
+  assert.doesNotMatch(cssSource, /\bvar\s*\(/i);
+  assert.doesNotMatch(cssSource, /(?:^|[\s;{])inset\s*:/i);
+});
+
+test('renders multi-view grouped sections, switches tabs in place, and preserves active view across welcome updates', () => {
+  const multiViewWelcome = {
+    type: 'welcome',
+    layout: {
+      version: 3,
+      theme: 'comic',
+      tiles: [
+        { entity: 'switch.alarm', type: 'switch', name: 'Alarm' },
+        { entity: LIGHT, type: 'light', name: 'Sofa' },
+        { entity: 'climate.room', type: 'climate', name: 'Room', span: 2 },
+        { entity: 'sensor.temp', type: 'sensor', name: 'Temp' },
+      ],
+      views: [
+        {
+          path: 'home',
+          title: 'Home',
+          max_columns: 3,
+          sections: [
+            {
+              title: '',
+              groups: [
+                {
+                  heading: 'Security',
+                  items: [{ entity: 'switch.alarm', type: 'switch', name: 'Alarm', span: 1 }],
+                },
+                {
+                  heading: 'Living Room',
+                  items: [
+                    { entity: LIGHT, type: 'light', name: 'Sofa', span: 1 },
+                    { entity: 'climate.room', type: 'climate', name: 'Room', span: 2 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          path: 'climate',
+          title: 'Climate',
+          max_columns: 8,
+          sections: [
+            {
+              title: '',
+              groups: [
+                {
+                  heading: 'Sensors',
+                  items: [{ entity: 'sensor.temp', type: 'sensor', name: 'Temp', span: 1 }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    theme: { id: 'comic', name: 'Comic', version: 1 },
+    states: {
+      'switch.alarm': { state: 'on' },
+      [LIGHT]: { state: 'off' },
+      'climate.room': { state: 'heat', current_temperature: 21.0, temperature: 22.0 },
+      'sensor.temp': { state: '21.5', unit: '°C' },
+    },
+  };
+
+  const { socket } = connected(multiViewWelcome);
+  const doc = window.document;
+  const pages = doc.querySelectorAll('.view-page');
+  assert.equal(pages.length, 2);
+  assert.ok(pages[0].classList.contains('cols-3'));
+  assert.ok(pages[1].classList.contains('cols-4')); // clamped from 8 -> 4
+  assert.equal(pages[0].hidden, false);
+  assert.equal(pages[1].hidden, true);
+
+  // Single section containing two headings and a wide tile slot.
+  assert.equal(pages[0].querySelectorAll('.section-col').length, 1);
+  const headings = Array.from(pages[0].querySelectorAll('.section-heading')).map((el) => el.textContent);
+  assert.deepEqual(headings, ['Security', 'Living Room']);
+  assert.equal(pages[0].querySelectorAll('.tile-slot.is-wide').length, 1);
+  assert.equal(pages[0].querySelector('.tile-slot.is-wide .name').textContent, 'Room');
+
+  // Bottom view nav shown for multi-view layout.
+  const nav = doc.getElementById('view-nav');
+  assert.equal(nav.hidden, false);
+  assert.ok(doc.body.classList.contains('has-view-nav'));
+  const navBtns = nav.querySelectorAll('.view-nav-btn');
+  assert.equal(navBtns.length, 2);
+  assert.equal(navBtns[0].textContent, 'Home');
+  assert.equal(navBtns[1].textContent, 'Climate');
+  assert.ok(navBtns[0].classList.contains('is-active'));
+  assert.equal(navBtns[0].getAttribute('aria-current'), 'page');
+  assert.equal(navBtns[1].getAttribute('aria-current'), null);
+
+  // Tapping second tab switches in place without rebuilding DOM.
+  const firstPageNode = pages[0];
+  navBtns[1].click();
+  assert.equal(doc.querySelectorAll('.view-page')[0], firstPageNode);
+  assert.equal(pages[0].hidden, true);
+  assert.equal(pages[1].hidden, false);
+  assert.ok(!navBtns[0].classList.contains('is-active'));
+  assert.ok(navBtns[1].classList.contains('is-active'));
+  assert.equal(navBtns[1].getAttribute('aria-current'), 'page');
+
+  // Subsequent welcome update preserves the selected view by path even when views reorder.
+  const reorderedWelcome = {
+    ...multiViewWelcome,
+    layout: {
+      ...multiViewWelcome.layout,
+      views: [multiViewWelcome.layout.views[1], multiViewWelcome.layout.views[0]],
+    },
+  };
+  socket.receive(reorderedWelcome);
+  const updatedPages = doc.querySelectorAll('.view-page');
+  const updatedBtns = doc.querySelectorAll('.view-nav-btn');
+  assert.equal(updatedBtns[0].textContent, 'Climate');
+  assert.ok(updatedBtns[0].classList.contains('is-active'));
+  assert.equal(updatedPages[0].hidden, false);
+  assert.equal(updatedPages[1].hidden, true);
+
+  // Theme switch keeps has-view-nav class intact on body.
+  socket.receive({ type: 'settings', settings: { theme: 'minimal' } });
+  assert.ok(doc.body.classList.contains('theme-minimal'));
+  assert.ok(doc.body.classList.contains('has-view-nav'));
+});
+
+test('single-view layout renders grouped section and hides bottom view nav', () => {
+  connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [{ entity: LIGHT, type: 'light', name: 'Sofa' }],
+      views: [
+        {
+          path: 'home',
+          title: 'Home',
+          sections: [
+            {
+              title: '',
+              groups: [
+                {
+                  heading: 'Lights',
+                  items: [{ entity: LIGHT, type: 'light', name: 'Sofa', span: 1 }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { [LIGHT]: { state: 'off' } },
+  });
+
+  const doc = window.document;
+  const page = doc.querySelector('.view-page');
+  assert.ok(page);
+  assert.ok(page.classList.contains('cols-2')); // default when max_columns omitted
+  assert.equal(page.hidden, false);
+  assert.equal(doc.getElementById('view-nav').hidden, true);
+  assert.ok(!doc.body.classList.contains('has-view-nav'));
+});
+
+test('duplicate entity in two views updates both DOM tiles in place on state change and disconnect', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [{ entity: LIGHT, type: 'light', name: 'Sofa' }],
+      views: [
+        {
+          path: 'home',
+          title: 'Home',
+          sections: [
+            {
+              title: '',
+              groups: [{ heading: 'Main', items: [{ entity: LIGHT, type: 'light', name: 'Sofa', span: 1 }] }],
+            },
+          ],
+        },
+        {
+          path: 'lights',
+          title: 'Lights',
+          sections: [
+            {
+              title: '',
+              groups: [{ heading: 'All Lights', items: [{ entity: LIGHT, type: 'light', name: 'Sofa', span: 1 }] }],
+            },
+          ],
+        },
+      ],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { [LIGHT]: { state: 'off' } },
+  });
+
+  const bothTiles = window.document.querySelectorAll('.tile-light');
+  assert.equal(bothTiles.length, 2);
+  assert.equal(bothTiles[0].querySelector('.state').textContent, 'off');
+  assert.equal(bothTiles[1].querySelector('.state').textContent, 'off');
+
+  socket.receive({ type: 'state', entity: LIGHT, state: { state: 'on', brightness: 75 } });
+  // Same DOM nodes updated in place.
+  const afterState = window.document.querySelectorAll('.tile-light');
+  assert.equal(afterState[0], bothTiles[0]);
+  assert.equal(afterState[1], bothTiles[1]);
+  assert.equal(bothTiles[0].querySelector('.state').textContent, '75%');
+  assert.equal(bothTiles[1].querySelector('.state').textContent, '75%');
+  assert.ok(bothTiles[0].classList.contains('is-on'));
+  assert.ok(bothTiles[1].classList.contains('is-on'));
+
+  socket.close();
+  assert.equal(bothTiles[0].disabled, true);
+  assert.equal(bothTiles[1].disabled, true);
+});
+
+test('screen_conditions hides and shows tile slots and empty sections on render and resize', () => {
+  let isWideScreen = false;
+  window.matchMedia = (query) => {
+    if (query === '(min-width: 900px)') return { matches: isWideScreen };
+    if (query === 'bad-throws') throw new Error('invalid query');
+    return { matches: true };
+  };
+
+  connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [
+        { entity: LIGHT, type: 'light', name: 'Sofa' },
+        { entity: 'sensor.temp', type: 'sensor', name: 'Temp' },
+        { entity: 'switch.desk', type: 'switch', name: 'Desk' },
+      ],
+      views: [
+        {
+          path: 'home',
+          title: 'Home',
+          sections: [
+            {
+              title: '',
+              groups: [
+                {
+                  heading: 'Desktop Only',
+                  items: [
+                    {
+                      entity: 'sensor.temp',
+                      type: 'sensor',
+                      name: 'Temp',
+                      span: 1,
+                      screen_conditions: [{ condition: 'screen', media_query: '(min-width: 900px)' }],
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              title: '',
+              groups: [
+                {
+                  heading: 'Always Shown',
+                  items: [
+                    { entity: LIGHT, type: 'light', name: 'Sofa', span: 1 },
+                    {
+                      entity: 'switch.desk',
+                      type: 'switch',
+                      name: 'Desk',
+                      span: 1,
+                      screen_conditions: [{ condition: 'screen', media_query: 'bad-throws' }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: {
+      [LIGHT]: { state: 'off' },
+      'sensor.temp': { state: '21.5', unit: '°C' },
+      'switch.desk': { state: 'on' },
+    },
+  });
+
+  const sections = window.document.querySelectorAll('.section-col');
+  const slots = window.document.querySelectorAll('.tile-slot');
+  assert.equal(slots[0].hidden, true);
+  assert.equal(sections[0].hidden, true);
+  assert.equal(slots[1].hidden, false);
+  // Throwing/invalid matchMedia query leaves item visible.
+  assert.equal(slots[2].hidden, false);
+  assert.equal(sections[1].hidden, false);
+
+  // Resizing to wide viewport reveals the conditioned slot and its section.
+  isWideScreen = true;
+  window.dispatchEvent(new window.Event('resize'));
+  assert.equal(slots[0].hidden, false);
+  assert.equal(sections[0].hidden, false);
+
+  // Resizing back hides them again.
+  isWideScreen = false;
+  window.dispatchEvent(new window.Event('resize'));
+  assert.equal(slots[0].hidden, true);
+  assert.equal(sections[0].hidden, true);
 });
