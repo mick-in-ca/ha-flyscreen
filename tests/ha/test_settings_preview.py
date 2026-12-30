@@ -203,6 +203,13 @@ async def test_preview_ws_commands(hass, entry, hass_ws_client):
     assert res["result"]["panels"][0]["viewport"] == {"width": 1280, "height": 800}
     assert res["result"]["panels"][0]["dashboard"] == ""
     assert res["result"]["panels"][0]["condition_entities"] == []
+    assert res["result"]["panels"][0]["sidebar"] == {
+        "enabled": False,
+        "title": "",
+        "icon": "mdi:tablet-dashboard",
+        "admin_only": True,
+        "url_path": entry.runtime_data.sidebar_config["url_path"],
+    }
 
     await ws.send_json({"id": 2, "type": "flyscreen/set_theme", "entry_id": entry.entry_id, "theme": "comic"})
     res = await ws.receive_json()

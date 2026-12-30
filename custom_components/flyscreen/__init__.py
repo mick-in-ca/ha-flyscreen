@@ -15,7 +15,7 @@ from .const import CONF_DASHBOARD, CONF_THEME, DEFAULT_THEME, DOMAIN, THEMES
 from .http import async_serve_page
 from .layout import async_load_layout, async_load_theme
 from .panel import Panel, compiled_layout_or_empty, dashboard_url_path
-from .preview import async_setup_preview
+from .preview import async_remove_sidebar_panel, async_setup_preview, async_sync_sidebar_panel
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,6 +84,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
     entry.runtime_data = panel
     entry.async_on_unload(panel.async_start())
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await async_sync_sidebar_panel(hass, entry)
     return True
 
 
@@ -91,5 +92,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) -
     """Stop one panel and drop its connections, so a removed panel loses access at once."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        async_remove_sidebar_panel(hass, entry)
         entry.runtime_data.async_disconnect_all()
     return unloaded

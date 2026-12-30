@@ -13,6 +13,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._inspectLoading = false;
     this._inspectSeq = 0;
     this._bindInFlight = false;
+    this._sidebarDirty = false;
+    this._sidebarSaving = false;
     this._unsubStates = null;
     this._unsubLovelace = null;
     this._disconnected = false;
@@ -414,8 +416,49 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (panel && seasonSel) seasonSel.value = panel.settings.season || 'auto';
     if (panel && effectsSel) effectsSel.value = panel.settings.effects || 'on';
 
+    this._renderSidebarControls(panel);
     this._renderDashboardSelect();
     this._renderInspect();
+  }
+
+  _renderSidebarControls(panel) {
+    const enabledEl = this.shadowRoot.getElementById('sidebar-enabled');
+    const adminEl = this.shadowRoot.getElementById('sidebar-admin-only');
+    const titleEl = this.shadowRoot.getElementById('sidebar-title');
+    const iconEl = this.shadowRoot.getElementById('sidebar-icon');
+    const saveBtn = this.shadowRoot.getElementById('sidebar-save');
+    const hintEl = this.shadowRoot.getElementById('sidebar-link-hint');
+    if (!enabledEl || !adminEl || !titleEl || !iconEl || !saveBtn || !hintEl) return;
+
+    const sidebar = panel?.sidebar || null;
+    if (!this._sidebarDirty) {
+      enabledEl.checked = Boolean(sidebar?.enabled);
+      adminEl.checked = sidebar ? sidebar.admin_only !== false : true;
+      titleEl.value = sidebar?.title || '';
+      iconEl.value = sidebar?.icon || 'mdi:tablet-dashboard';
+    }
+    titleEl.placeholder = panel?.title ? `${panel.title} (optional)` : 'Title (optional)';
+
+    const inputsDisabled = !panel || !enabledEl.checked || this._sidebarSaving;
+    enabledEl.disabled = !panel || this._sidebarSaving;
+    adminEl.disabled = inputsDisabled;
+    titleEl.disabled = inputsDisabled;
+    iconEl.disabled = inputsDisabled;
+    saveBtn.disabled = !panel || this._sidebarSaving;
+
+    hintEl.replaceChildren();
+    if (sidebar?.enabled && sidebar?.url_path) {
+      const path = `/${sidebar.url_path}`;
+      hintEl.appendChild(document.createTextNode('Open at '));
+      const link = document.createElement('a');
+      link.className = 'sidebar-link';
+      link.href = path;
+      link.textContent = path;
+      hintEl.appendChild(link);
+      hintEl.hidden = false;
+    } else {
+      hintEl.hidden = true;
+    }
   }
 
   _renderDashboardSelect() {
@@ -583,6 +626,44 @@ class FlyscreenPreviewPanel extends HTMLElement {
     }
   }
 
+  async _saveSidebar() {
+    const panel = this._selectedPanel();
+    if (!panel || this._sidebarSaving) return;
+    const enabledEl = this.shadowRoot.getElementById('sidebar-enabled');
+    const adminEl = this.shadowRoot.getElementById('sidebar-admin-only');
+    const titleEl = this.shadowRoot.getElementById('sidebar-title');
+    const iconEl = this.shadowRoot.getElementById('sidebar-icon');
+    if (!enabledEl || !adminEl || !titleEl || !iconEl) return;
+
+    this._sidebarSaving = true;
+    this._renderSidebarControls(panel);
+    try {
+      const payload = {
+        type: 'flyscreen/set_sidebar',
+        entry_id: panel.entry_id,
+        enabled: Boolean(enabledEl.checked),
+      };
+      if (enabledEl.checked) {
+        payload.admin_only = Boolean(adminEl.checked);
+        payload.title = titleEl.value.trim();
+        payload.icon = iconEl.value.trim();
+      }
+      const updated = await this._hass.callWS(payload);
+      this._sidebarDirty = false;
+      this._replacePanel(updated);
+      if (updated.sidebar?.enabled) {
+        this._setNotice(`Sidebar entry active at /${updated.sidebar.url_path}.`);
+      } else {
+        this._setNotice('Removed panel from HA sidebar.');
+      }
+    } catch (err) {
+      this._setNotice(err.message || 'Could not update sidebar settings.', true);
+    } finally {
+      this._sidebarSaving = false;
+      this._renderSidebarControls(this._selectedPanel());
+    }
+  }
+
   async _reloadLayout() {
     const panel = this._selectedPanel();
     if (!panel) return;
@@ -653,7 +734,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           color: #60a5fa;
         }
         .meta { font-size: 12px; opacity: 0.78; margin-left: auto; }
-        select, button {
+        select, button, input[type="text"] {
           font: inherit;
           font-size: 13px;
           padding: 6px 10px;
@@ -661,9 +742,22 @@ class FlyscreenPreviewPanel extends HTMLElement {
           border: 1px solid var(--divider-color, #3a404c);
           background: var(--primary-background-color, #111315);
           color: inherit;
+          box-sizing: border-box;
         }
         button { cursor: pointer; }
-        button:disabled, select:disabled { opacity: 0.45; cursor: not-allowed; }
+        button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: not-allowed; }
+        .check-row {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 13px;
+          cursor: pointer;
+        }
+        .sidebar-link {
+          color: #ffb81c;
+          text-decoration: none;
+        }
+        .sidebar-link:hover { text-decoration: underline; }
         button.is-active {
           background: #ffb81c;
           border-color: #ffb81c;
@@ -871,6 +965,21 @@ class FlyscreenPreviewPanel extends HTMLElement {
               </select>
             </div>
           </div>
+          <div class="section">
+            <span class="label">HA Sidebar</span>
+            <label class="check-row">
+              <input id="sidebar-enabled" type="checkbox">
+              <span>Show in HA sidebar</span>
+            </label>
+            <label class="check-row">
+              <input id="sidebar-admin-only" type="checkbox">
+              <span>Admin only</span>
+            </label>
+            <input id="sidebar-title" type="text" maxlength="40" placeholder="Title (optional)" aria-label="Sidebar title">
+            <input id="sidebar-icon" type="text" maxlength="64" placeholder="mdi:tablet-dashboard" aria-label="Sidebar icon">
+            <button id="sidebar-save" type="button">Apply</button>
+            <div id="sidebar-link-hint" class="hint" hidden></div>
+          </div>
         </aside>
         <div id="stage" hidden>
           <div id="frame-box">
@@ -917,6 +1026,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._selectedId = e.target.value;
       this._inspectData = null;
       this._inspectError = '';
+      this._sidebarDirty = false;
       this._setNotice('');
       this._updateUI();
       this._pushPreview();
@@ -962,6 +1072,22 @@ class FlyscreenPreviewPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById('effects-select').addEventListener('change', (e) => {
       this._setAppearance({ effects: e.target.value });
+    });
+    this.shadowRoot.getElementById('sidebar-enabled').addEventListener('change', () => {
+      this._sidebarDirty = true;
+      this._renderSidebarControls(this._selectedPanel());
+    });
+    this.shadowRoot.getElementById('sidebar-admin-only').addEventListener('change', () => {
+      this._sidebarDirty = true;
+    });
+    this.shadowRoot.getElementById('sidebar-title').addEventListener('input', () => {
+      this._sidebarDirty = true;
+    });
+    this.shadowRoot.getElementById('sidebar-icon').addEventListener('input', () => {
+      this._sidebarDirty = true;
+    });
+    this.shadowRoot.getElementById('sidebar-save').addEventListener('click', () => {
+      this._saveSidebar();
     });
     this.shadowRoot.getElementById('reload-btn').addEventListener('click', () => this._reloadLayout());
 

@@ -22,12 +22,20 @@ CONF_IDLE_TIMEOUT: Final = "idle_timeout"
 CONF_WAKE_SENSOR: Final = "wake_sensor"
 CONF_SHORTCUT_PACKAGE: Final = "shortcut_package"
 CONF_RETURN_AFTER: Final = "return_after"
+CONF_SIDEBAR_ENABLED: Final = "sidebar_enabled"
+CONF_SIDEBAR_TITLE: Final = "sidebar_title"
+CONF_SIDEBAR_ICON: Final = "sidebar_icon"
+CONF_SIDEBAR_ADMIN_ONLY: Final = "sidebar_admin_only"
 
 DEFAULT_BRIGHTNESS: Final = 80
 DEFAULT_IDLE_TIMEOUT: Final = 120
 DEFAULT_RETURN_AFTER: Final = 60
 DEFAULT_VIEWPORT_WIDTH: Final = 1280
 DEFAULT_VIEWPORT_HEIGHT: Final = 800
+DEFAULT_SIDEBAR_ENABLED: Final = False
+DEFAULT_SIDEBAR_TITLE: Final = ""
+DEFAULT_SIDEBAR_ICON: Final = "mdi:tablet-dashboard"
+DEFAULT_SIDEBAR_ADMIN_ONLY: Final = True
 
 # Hashes of keys handed out by a pairing that Home Assistant has not finished saving.
 DATA_PAIRING: HassKey[set[str]] = HassKey("flyscreen_pairing")

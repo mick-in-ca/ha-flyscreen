@@ -11,7 +11,10 @@ module.exports = [
     languageOptions: { ecmaVersion: 5, sourceType: 'script', globals: globals.browser },
   },
   {
-    files: ['custom_components/flyscreen/frontend/preview-panel.js'],
+    files: [
+      'custom_components/flyscreen/frontend/preview-panel.js',
+      'custom_components/flyscreen/frontend/sidebar-panel.js',
+    ],
     languageOptions: { ecmaVersion: 2022, sourceType: 'module', globals: globals.browser },
   },
   {
