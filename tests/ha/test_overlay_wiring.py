@@ -432,3 +432,54 @@ async def test_export_recipe_ws_admin_only_and_zero_leaked_names(
     missing = await ws.receive_json()
     assert missing["success"] is False
     assert missing["error"]["code"] == "not_found"
+
+
+async def test_unbound_reload_handles_overlay_errors_and_bind_race(hass, entry, tmp_path, monkeypatch):
+    """Unbound async_reload_layout guards overlay exceptions and discards stale reloads after a concurrent bind."""
+    hass.config.config_dir = str(tmp_path)
+    flyscreen_dir = tmp_path / "flyscreen"
+    flyscreen_dir.mkdir()
+    (flyscreen_dir / "layout.json").write_text(
+        '{"version": 2, "theme": "minimal", "tiles": [{"entity": "light.sofa", "type": "light"}]}',
+        encoding="utf-8",
+    )
+
+    panel = entry.runtime_data
+    prev_version = panel.layout["version"]
+
+    async def boom(_hass, _entry):
+        raise RuntimeError("overlay boom")
+
+    monkeypatch.setattr("custom_components.flyscreen.panel.async_load_overlay", boom)
+    assert await panel.async_reload_layout() is False
+    assert panel.layout["version"] == prev_version
+
+    # Concurrent bind during unbound reload must not be overwritten by the stale reload
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_overlay(_hass, _entry):
+        started.set()
+        await release.wait()
+        return {"overlay": None, "path": None, "custom_css": "", "warnings": []}
+
+    monkeypatch.setattr("custom_components.flyscreen.panel.async_load_overlay", slow_overlay)
+    dash = FakeDashboard("Wall", _sample_dashboard())
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={"wall": dash})
+    hass.states.async_set("cover.living_blinds", "open")
+
+    reload_task = asyncio.create_task(panel.async_reload_layout())
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    # Bind succeeds with a fast overlay loader
+    async def fast_overlay(_hass, _entry):
+        return {"overlay": None, "path": None, "custom_css": "", "warnings": []}
+
+    monkeypatch.setattr("custom_components.flyscreen.panel.async_load_overlay", fast_overlay)
+    assert await panel.async_bind_dashboard("wall") is True
+    assert panel.dashboard == "wall"
+
+    release.set()
+    assert await reload_task is False
+    assert panel.dashboard == "wall"
+    assert "cover.living_blinds" in panel.entities

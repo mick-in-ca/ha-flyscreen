@@ -158,6 +158,30 @@ def effective_overlay_for_entry(entry: ConfigEntry, overlay: dict[str, Any] | No
     return {k: v for k, v in overlay.items() if k != "theme"}
 
 
+def resolve_theme_id(
+    entry: ConfigEntry,
+    eff_overlay: dict[str, Any] | None,
+    compiled: dict[str, Any] | None,
+    *,
+    fallback: str = DEFAULT_THEME,
+) -> str:
+    """Resolve active theme: explicit CONF_THEME -> compiled layout -> overlay -> fallback."""
+    explicit = explicit_entry_theme(entry)
+    if explicit is not None:
+        return explicit
+    if isinstance(compiled, dict):
+        compiled_layout = compiled.get("layout")
+        if isinstance(compiled_layout, dict):
+            layout_theme = compiled_layout.get("theme")
+            if isinstance(layout_theme, str) and layout_theme in THEMES:
+                return layout_theme
+    if isinstance(eff_overlay, dict):
+        overlay_theme = eff_overlay.get("theme")
+        if isinstance(overlay_theme, str) and overlay_theme in THEMES:
+            return overlay_theme
+    return fallback if fallback in THEMES else DEFAULT_THEME
+
+
 def apply_overlay_to_standalone_layout(
     layout: dict[str, Any],
     overlay: dict[str, Any] | None,
@@ -721,12 +745,7 @@ class Panel:
                 err,
             )
             return
-        overlay_theme = eff_overlay.get("theme") if isinstance(eff_overlay, dict) else None
-        resolved_theme = explicit_theme or (
-            compiled["layout"]["theme"]
-            if isinstance(compiled.get("layout"), dict)
-            else (overlay_theme if overlay_theme in THEMES else base_theme)
-        )
+        resolved_theme = resolve_theme_id(self.entry, eff_overlay, compiled, fallback=base_theme)
         new_layout = compiled_layout_or_empty(compiled, resolved_theme)
         new_views = list(compiled.get("views", ()))
         new_condition_entities = list(compiled.get("condition_entities", ()))
@@ -912,12 +931,7 @@ class Panel:
         try:
             compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=base_theme)
             compiled = apply_overlay(compiled, eff_overlay)
-            overlay_theme = eff_overlay.get("theme") if isinstance(eff_overlay, dict) else None
-            resolved_theme = explicit_theme or (
-                compiled["layout"]["theme"]
-                if isinstance(compiled.get("layout"), dict)
-                else (overlay_theme if overlay_theme in THEMES else base_theme)
-            )
+            resolved_theme = resolve_theme_id(self.entry, eff_overlay, compiled, fallback=base_theme)
             theme = await async_load_theme(self.hass, resolved_theme)
         except Exception as err:
             _LOGGER.warning(
@@ -988,12 +1002,7 @@ class Panel:
         try:
             compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=base_theme)
             compiled = apply_overlay(compiled, eff_overlay)
-            overlay_theme = eff_overlay.get("theme") if isinstance(eff_overlay, dict) else None
-            resolved_theme = explicit_theme or (
-                compiled["layout"]["theme"]
-                if isinstance(compiled.get("layout"), dict)
-                else (overlay_theme if overlay_theme in THEMES else base_theme)
-            )
+            resolved_theme = resolve_theme_id(self.entry, eff_overlay, compiled, fallback=base_theme)
             theme = await async_load_theme(self.hass, resolved_theme)
         except Exception as err:
             _LOGGER.warning("Could not compile dashboard %r for %s: %s", dashboard_id, self.entry.title, err)
@@ -1070,18 +1079,29 @@ class Panel:
         """
         if self.dashboard:
             return await self._async_reload_bound_dashboard(self.dashboard, expected_gen=self._dashboard_generation)
+        expected_gen = self._dashboard_generation
         loaded = await async_load_layout(self.hass, self.entry, fallback=False)
         if loaded is None:
             _LOGGER.warning("Keeping existing layout for %s after reload failed", self.entry.title)
             return False
+        if self._dashboard_generation != expected_gen or self.dashboard:
+            return False
         layout, _theme = loaded
-        overlay_result = await async_load_overlay(self.hass, self.entry)
-        explicit_theme = explicit_entry_theme(self.entry)
-        eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
-        layout, matched_rules, unmatched_rules, extra_warnings = apply_overlay_to_standalone_layout(
-            layout, eff_overlay, explicit_theme=explicit_theme
-        )
-        theme = await async_load_theme(self.hass, explicit_theme or layout["theme"])
+        try:
+            overlay_result = await async_load_overlay(self.hass, self.entry)
+            if self._dashboard_generation != expected_gen or self.dashboard:
+                return False
+            explicit_theme = explicit_entry_theme(self.entry)
+            eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
+            layout, matched_rules, unmatched_rules, extra_warnings = apply_overlay_to_standalone_layout(
+                layout, eff_overlay, explicit_theme=explicit_theme
+            )
+            theme = await async_load_theme(self.hass, explicit_theme or layout["theme"])
+        except Exception as err:
+            _LOGGER.warning("Keeping existing layout for %s after overlay reload failed: %s", self.entry.title, err)
+            return False
+        if self._dashboard_generation != expected_gen or self.dashboard:
+            return False
         self._set_overlay_state(
             overlay_result,
             matched_rules=matched_rules,

@@ -131,8 +131,17 @@ class FlyscreenPreviewPanel extends HTMLElement {
         entry_id: entryId,
       });
       if (seq !== this._inspectSeq || this._selectedId !== entryId) return;
+      const prev = this._inspectData;
+      const changed =
+        prev !== null &&
+        (prev.yaml !== data.yaml ||
+          prev.overlay_path !== data.overlay_path ||
+          prev.has_custom_css !== data.has_custom_css);
       this._inspectData = data;
       this._inspectError = '';
+      if (changed) {
+        this._resetRecipeExport();
+      }
     } catch (err) {
       if (seq !== this._inspectSeq || this._selectedId !== entryId) return;
       this._inspectData = null;

@@ -11,7 +11,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
 from .compiler import async_load_lovelace_dashboard, compile_lovelace_dashboard
-from .const import CONF_DASHBOARD, DEFAULT_THEME, DOMAIN, THEMES
+from .const import CONF_DASHBOARD, DEFAULT_THEME, DOMAIN
 from .http import async_serve_page
 from .layout import async_load_layout, async_load_theme
 from .overlay import apply_overlay, async_load_overlay
@@ -22,6 +22,7 @@ from .panel import (
     dashboard_url_path,
     effective_overlay_for_entry,
     explicit_entry_theme,
+    resolve_theme_id,
 )
 from .preview import async_remove_sidebar_panel, async_setup_preview, async_sync_sidebar_panel
 
@@ -45,6 +46,26 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await async_serve_page(hass)
     await async_setup_preview(hass)
     return True
+
+
+async def _async_apply_standalone_overlay(
+    hass: HomeAssistant,
+    entry: FlyscreenConfigEntry,
+    layout: dict[str, Any],
+    theme: dict[str, Any],
+    eff_overlay: dict[str, Any] | None,
+    explicit_theme: str | None,
+) -> tuple[dict[str, Any], dict[str, Any], list[str], list[str], list[str]]:
+    """Apply overlay to an unbound layout during setup, falling back cleanly on error."""
+    try:
+        next_layout, matched, unmatched, extra_warnings = apply_overlay_to_standalone_layout(
+            layout, eff_overlay, explicit_theme=explicit_theme
+        )
+        next_theme = await async_load_theme(hass, explicit_theme or next_layout["theme"])
+    except Exception as err:
+        _LOGGER.warning("Could not apply overlay to standalone layout for %s: %s", entry.title, err)
+        return layout, theme, [], [], [f"Could not apply overlay: {err}"]
+    return next_layout, next_theme, matched, unmatched, extra_warnings
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) -> bool:
@@ -72,12 +93,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
             loaded_config = await async_load_lovelace_dashboard(hass, url_path, force=False)
             loaded_compiled = compile_lovelace_dashboard(loaded_config, state_getter=hass.states.get, theme=base_theme)
             loaded_compiled = apply_overlay(loaded_compiled, eff_overlay)
-            overlay_theme = eff_overlay.get("theme") if isinstance(eff_overlay, dict) else None
-            resolved_theme = explicit_theme or (
-                loaded_compiled["layout"]["theme"]
-                if isinstance(loaded_compiled.get("layout"), dict)
-                else (overlay_theme if overlay_theme in THEMES else base_theme)
-            )
+            resolved_theme = resolve_theme_id(entry, eff_overlay, loaded_compiled, fallback=base_theme)
             theme = await async_load_theme(hass, resolved_theme)
             layout = compiled_layout_or_empty(loaded_compiled, resolved_theme)
         except Exception as err:
@@ -88,11 +104,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
                 err,
             )
             layout, theme = await async_load_layout(hass, entry)
-            layout, matched_rules, unmatched_rules, extra_warnings = apply_overlay_to_standalone_layout(
-                layout, eff_overlay, explicit_theme=explicit_theme
+            layout, theme, matched_rules, unmatched_rules, extra_warnings = await _async_apply_standalone_overlay(
+                hass, entry, layout, theme, eff_overlay, explicit_theme
             )
             overlay_warnings.extend(extra_warnings)
-            theme = await async_load_theme(hass, explicit_theme or layout["theme"])
         else:
             raw_config = loaded_config
             compiled = loaded_compiled
@@ -100,11 +115,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
             unmatched_rules = list(loaded_compiled.get("unmatched_rules", ()))
     else:
         layout, theme = await async_load_layout(hass, entry)
-        layout, matched_rules, unmatched_rules, extra_warnings = apply_overlay_to_standalone_layout(
-            layout, eff_overlay, explicit_theme=explicit_theme
+        layout, theme, matched_rules, unmatched_rules, extra_warnings = await _async_apply_standalone_overlay(
+            hass, entry, layout, theme, eff_overlay, explicit_theme
         )
         overlay_warnings.extend(extra_warnings)
-        theme = await async_load_theme(hass, explicit_theme or layout["theme"])
 
     panel = Panel(
         hass,
