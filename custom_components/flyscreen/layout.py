@@ -1,5 +1,6 @@
 """Versioned layout and theme loading for a panel."""
 
+import copy
 import json
 import logging
 from pathlib import Path
@@ -77,11 +78,18 @@ VIEW_ITEM_SCHEMA = vol.All(
     _validate_tile_domain,
 )
 
-VIEW_SECTION_SCHEMA = vol.Schema(
+VIEW_GROUP_SCHEMA = vol.Schema(
     {
         vol.Required("heading"): str,
         vol.Optional("icon"): vol.All(str, vol.Length(min=1, max=64)),
-        vol.Required("items"): [VIEW_ITEM_SCHEMA],
+        vol.Required("items"): vol.All([VIEW_ITEM_SCHEMA], vol.Length(min=1)),
+    }
+)
+
+VIEW_SECTION_SCHEMA = vol.Schema(
+    {
+        vol.Optional("title", default=""): str,
+        vol.Required("groups"): vol.All([VIEW_GROUP_SCHEMA], vol.Length(min=1)),
     }
 )
 
@@ -330,7 +338,7 @@ def list_eligible_entities(hass: HomeAssistant) -> list[dict[str, Any]]:
 
 
 def resolve_tile_names(hass: HomeAssistant, layout: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of the layout with missing tile names filled from Home Assistant."""
+    """Return a copy of the layout with missing tile and view-item names filled from Home Assistant."""
     tiles = []
     for spec in layout["tiles"]:
         tile = dict(spec)
@@ -339,4 +347,20 @@ def resolve_tile_names(hass: HomeAssistant, layout: dict[str, Any]) -> dict[str,
             tile["name"] = state.name if state else spec["entity"]
         tiles.append(tile)
     resolved = {**layout, "tiles": tiles}
+    if "views" in layout and isinstance(layout["views"], list):
+        views = copy.deepcopy(layout["views"])
+        for view in views:
+            if not isinstance(view, dict):
+                continue
+            for section in view.get("sections", ()):
+                if not isinstance(section, dict):
+                    continue
+                for group in section.get("groups", ()):
+                    if not isinstance(group, dict):
+                        continue
+                    for item in group.get("items", ()):
+                        if isinstance(item, dict) and "name" not in item and "entity" in item:
+                            state = hass.states.get(item["entity"])
+                            item["name"] = state.name if state else item["entity"]
+        resolved["views"] = views
     return resolved

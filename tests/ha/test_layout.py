@@ -56,6 +56,32 @@ async def test_invalid_layout_falls_back_safely(hass, entry, tmp_path):
     assert layout["tiles"] == [{"entity": "light.sofa", "type": "light"}]
 
 
+async def test_legacy_flat_views_layout_falls_back_safely(hass, entry, tmp_path):
+    """A stored layout using the old flat views shape fails schema cleanly and falls back."""
+    hass.config.config_dir = str(tmp_path)
+    folder = tmp_path / "flyscreen"
+    folder.mkdir()
+    (folder / "layout.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "theme": "minimal",
+                "tiles": [{"entity": "switch.fan", "type": "switch"}],
+                "views": [
+                    {
+                        "path": "home",
+                        "title": "Home",
+                        "sections": [{"heading": "Main", "items": [{"entity": "switch.fan", "type": "switch"}]}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    layout, _ = await async_load_layout(hass, entry)
+    assert layout["tiles"] == [{"entity": "light.sofa", "type": "light"}]
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -69,6 +95,65 @@ def test_layout_schema_rejects_bad_definitions(bad):
     """Mismatched domains, unknown themes, empty tiles and boolean versions are rejected."""
     with pytest.raises(vol.Invalid):
         LAYOUT_SCHEMA(bad)
+
+
+def test_resolve_tile_names_fills_views_without_mutating(hass):
+    """resolve_tile_names fills missing names in views[].sections[].groups[].items[] without mutating input."""
+    hass.states.async_set("light.sofa", "off", {"friendly_name": "Sofa lamp"})
+    layout = {
+        "version": 1,
+        "theme": "minimal",
+        "tiles": [
+            {"entity": "light.sofa", "type": "light"},
+            {"entity": "switch.fan", "type": "switch"},
+        ],
+        "views": [
+            {
+                "path": "home",
+                "title": "Home",
+                "sections": [
+                    {
+                        "title": "Main",
+                        "groups": [
+                            {
+                                "heading": "Lights",
+                                "items": [
+                                    {
+                                        "entity": "light.sofa",
+                                        "type": "light",
+                                        "tap_action": {"action": "toggle"},
+                                    },
+                                    {
+                                        "entity": "switch.fan",
+                                        "type": "switch",
+                                    },
+                                    {
+                                        "entity": "light.sofa",
+                                        "type": "light",
+                                        "name": "Custom Sofa",
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+    resolved = resolve_tile_names(hass, layout)
+    items = resolved["views"][0]["sections"][0]["groups"][0]["items"]
+    assert items[0]["name"] == "Sofa lamp"
+    assert items[1]["name"] == "switch.fan"
+    assert items[2]["name"] == "Custom Sofa"
+
+    # Original layout and nested dicts remain untouched
+    orig_items = layout["views"][0]["sections"][0]["groups"][0]["items"]
+    assert "name" not in orig_items[0]
+    assert "name" not in orig_items[1]
+    assert orig_items[2]["name"] == "Custom Sofa"
+    items[0]["tap_action"]["action"] = "none"
+    assert orig_items[0]["tap_action"]["action"] == "toggle"
 
 
 def test_bundled_layout_example_is_valid():

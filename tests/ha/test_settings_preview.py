@@ -202,6 +202,7 @@ async def test_preview_ws_commands(hass, entry, hass_ws_client):
     assert len(res["result"]["panels"]) == 1
     assert res["result"]["panels"][0]["viewport"] == {"width": 1280, "height": 800}
     assert res["result"]["panels"][0]["dashboard"] == ""
+    assert res["result"]["panels"][0]["condition_entities"] == []
 
     await ws.send_json({"id": 2, "type": "flyscreen/set_theme", "entry_id": entry.entry_id, "theme": "comic"})
     res = await ws.receive_json()
@@ -332,11 +333,12 @@ async def test_bind_dashboard_and_inspect_ws_commands(
     assert pushed["type"] == "welcome"
     assert pushed["layout"]["views"][0]["title"] == "Wall"
 
-    # Panels summary reports the bound dashboard
+    # Panels summary reports the bound dashboard and condition_entities
     await ws.send_json({"id": 2, "type": "flyscreen/panels"})
     res = await ws.receive_json()
     assert res["success"] is True
     assert res["result"]["panels"][0]["dashboard"] == "wall"
+    assert res["result"]["panels"][0]["condition_entities"] == ["binary_sensor.door"]
 
     # Inspect returns YAML, allowlist, condition_entities and diagnostics
     await ws.send_json({"id": 3, "type": "flyscreen/inspect", "entry_id": entry.entry_id})

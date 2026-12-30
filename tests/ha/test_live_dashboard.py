@@ -168,7 +168,7 @@ async def test_startup_loads_bound_dashboard_from_options(hass, open_socket):
     socket = await open_socket()
     welcome = await socket.receive_json()
     assert welcome["layout"]["tiles"] == [{"entity": "light.kitchen", "type": "light", "name": "Kitchen"}]
-    assert welcome["layout"]["views"][0]["sections"][0]["heading"] == "Kitchen"
+    assert welcome["layout"]["views"][0]["sections"][0]["groups"][0]["heading"] == "Kitchen"
     assert welcome["states"] == {"light.kitchen": {"state": "on"}}
 
 
@@ -345,7 +345,7 @@ async def test_visibility_condition_flip_and_allowlist(hass, open_socket):
     flipped = await _recv_with_timeout(socket)
     assert flipped["type"] == "welcome"
     assert [t["entity"] for t in flipped["layout"]["tiles"]] == ["light.main", "switch.siren"]
-    assert flipped["layout"]["views"][0]["sections"][0]["items"][1]["entity"] == "switch.siren"
+    assert flipped["layout"]["views"][0]["sections"][0]["groups"][0]["items"][1]["entity"] == "switch.siren"
     assert "switch.siren" in flipped["states"]
     assert "binary_sensor.alarm" not in flipped["states"]
 

@@ -293,6 +293,11 @@ class Panel:
         return bool(self._connections)
 
     @property
+    def condition_entities(self) -> list[str]:
+        """Return entities referenced by visibility conditions on the bound dashboard."""
+        return list(self._condition_entities)
+
+    @property
     def settings(self) -> dict[str, Any]:
         """Return effective per-panel settings merged from entry options and defaults."""
         opts = self.entry.options
