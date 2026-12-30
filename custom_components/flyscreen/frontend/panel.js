@@ -694,7 +694,8 @@
         var mql = window.matchMedia(cond.media_query);
         if (mql && mql.matches === false) return false;
       } catch (err) {
-        if (err) continue;
+        // Treat an invalid media query as no restriction so the tile stays visible.
+        void err;
       }
     }
     return true;
@@ -818,6 +819,7 @@
           var items = group.items || [];
           for (k = 0; k < items.length; k += 1) {
             var item = items[k];
+            if (!item || !item.entity) continue;
             var slot = document.createElement('div');
             slot.className = 'tile-slot' + (item.span === 2 ? ' is-wide' : '');
             slot.appendChild(build(item));

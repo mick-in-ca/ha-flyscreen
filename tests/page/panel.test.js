@@ -550,7 +550,7 @@ test('single-view layout renders grouped section and hides bottom view nav', () 
               groups: [
                 {
                   heading: 'Lights',
-                  items: [{ entity: LIGHT, type: 'light', name: 'Sofa', span: 1 }],
+                  items: [null, { entity: LIGHT, type: 'light', name: 'Sofa', span: 1 }],
                 },
               ],
             },
