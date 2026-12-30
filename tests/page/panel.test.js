@@ -1238,3 +1238,216 @@ test('preview mode renders forwarded trends on sparkline sensor tiles', () => {
   assert.ok(tile.querySelector('svg.spark polyline.spark-line'));
   assert.ok(tile.querySelector('.spark-dot'));
 });
+
+test('chips group renders interactive and status pills, toggles cover/switch with confirm, and handles live updates and screen_conditions', () => {
+  let wide = false;
+  window.matchMedia = (query) => {
+    if (query === '(min-width: 900px)') return { matches: wide };
+    return { matches: true };
+  };
+
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [
+        { entity: 'cover.living_blinds', type: 'cover', name: 'Blinds', confirm: true },
+        { entity: 'switch.kettle', type: 'switch', name: 'Kettle' },
+        { entity: 'sensor.temp', type: 'sensor', name: 'Temp' },
+        { entity: 'binary_sensor.door', type: 'binary_sensor', name: 'Door' },
+        { entity: 'climate.room', type: 'climate', name: 'Room' },
+        { entity: 'input_number.vol', type: 'input_number', name: 'Vol' },
+      ],
+      views: [
+        {
+          path: 'home',
+          title: 'Home',
+          sections: [
+            {
+              title: 'Main',
+              groups: [
+                {
+                  heading: 'Quick Controls',
+                  layout: 'chips',
+                  items: [
+                    { entity: 'cover.living_blinds', type: 'cover', name: 'Blinds', confirm: true },
+                    { entity: 'switch.kettle', type: 'switch', name: 'Kettle' },
+                    { entity: 'sensor.temp', type: 'sensor', name: 'Temp' },
+                    {
+                      entity: 'binary_sensor.door',
+                      type: 'binary_sensor',
+                      name: 'Door',
+                      screen_conditions: [{ condition: 'screen', media_query: '(min-width: 900px)' }],
+                    },
+                    { entity: 'climate.room', type: 'climate', name: 'Room' },
+                    { entity: 'input_number.vol', type: 'input_number', name: 'Vol' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: {
+      'cover.living_blinds': { state: 'open', position: 100 },
+      'switch.kettle': { state: 'off' },
+      'sensor.temp': { state: '21.5', unit: '°C' },
+      'binary_sensor.door': { state: 'on' },
+      'climate.room': { state: 'heat', temperature: 22.0 },
+      'input_number.vol': { state: '40', value: 40, unit: '%' },
+    },
+  });
+
+  const doc = window.document;
+  const chipsWrap = doc.querySelector('.group-chips');
+  assert.ok(chipsWrap);
+  const chips = chipsWrap.querySelectorAll('.chip');
+  assert.equal(chips.length, 6);
+
+  // Interactive domains render as <button>, passive/status domains as <div>
+  const coverChip = chips[0];
+  const switchChip = chips[1];
+  const sensorChip = chips[2];
+  const doorChip = chips[3];
+  const climateChip = chips[4];
+  const numberChip = chips[5];
+  assert.equal(coverChip.tagName, 'BUTTON');
+  assert.equal(switchChip.tagName, 'BUTTON');
+  assert.equal(sensorChip.tagName, 'DIV');
+  assert.equal(doorChip.tagName, 'DIV');
+  assert.equal(climateChip.tagName, 'DIV');
+  assert.equal(numberChip.tagName, 'DIV');
+
+  assert.equal(coverChip.classList.contains('is-on'), true);
+  assert.equal(climateChip.querySelector('.chip-state').textContent, '22.0° heat');
+  assert.equal(numberChip.querySelector('.chip-state').textContent, '40 %');
+  assert.equal(doorChip.hidden, true);
+
+  // Resizing wider shows the screen-conditioned chip
+  wide = true;
+  window.dispatchEvent(new window.Event('resize'));
+  assert.equal(doorChip.hidden, false);
+
+  // Cover chip with confirm: true requires double-tap; sends close_cover when open
+  coverChip.click();
+  assert.equal(coverChip.classList.contains('is-armed'), true);
+  assert.equal(socket.sent.filter((m) => m.type === 'set').length, 0);
+
+  coverChip.click();
+  assert.equal(coverChip.classList.contains('is-armed'), false);
+  let setMsgs = socket.sent.filter((m) => m.type === 'set');
+  assert.equal(setMsgs.length, 1);
+  assert.equal(setMsgs[0].entity, 'cover.living_blinds');
+  assert.equal(setMsgs[0].action, 'close_cover');
+
+  // Live state update flips cover chip to closed in place; next confirmed tap sends open_cover
+  socket.receive({ type: 'state', entity: 'cover.living_blinds', state: { state: 'closed', position: 0 } });
+  assert.equal(doc.querySelector('.chip-cover'), coverChip);
+  assert.equal(coverChip.classList.contains('is-on'), false);
+
+  coverChip.click();
+  coverChip.click();
+  setMsgs = socket.sent.filter((m) => m.type === 'set');
+  assert.equal(setMsgs.length, 2);
+  assert.equal(setMsgs[1].action, 'open_cover');
+
+  // Switch chip reuses tap() toggle immediately
+  switchChip.click();
+  setMsgs = socket.sent.filter((m) => m.type === 'set');
+  assert.equal(setMsgs.length, 3);
+  assert.equal(setMsgs[2].entity, 'switch.kettle');
+  assert.equal(setMsgs[2].state, 'on');
+
+  // Disconnect disables interactive chips
+  socket.close();
+  assert.equal(coverChip.disabled, true);
+  assert.equal(switchChip.disabled, true);
+});
+
+test('applies is-alert from tile or group style while honoring item default override', () => {
+  connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'comic',
+      tiles: [
+        { entity: 'binary_sensor.leak', type: 'binary_sensor', name: 'Leak' },
+        { entity: 'switch.ok', type: 'switch', name: 'OK', style: 'default' },
+        { entity: 'sensor.cost', type: 'sensor', name: 'Cost', style: 'alert' },
+      ],
+      views: [
+        {
+          path: 'home',
+          title: 'Home',
+          sections: [
+            {
+              title: 'Alerts',
+              groups: [
+                {
+                  heading: 'Critical',
+                  style: 'alert',
+                  items: [
+                    { entity: 'binary_sensor.leak', type: 'binary_sensor', name: 'Leak' },
+                    { entity: 'switch.ok', type: 'switch', name: 'OK', style: 'default' },
+                  ],
+                },
+                {
+                  heading: 'Chips',
+                  layout: 'chips',
+                  items: [
+                    { entity: 'sensor.cost', type: 'sensor', name: 'Cost', style: 'alert' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    theme: { id: 'comic', name: 'Comic', version: 1 },
+    states: {
+      'binary_sensor.leak': { state: 'on' },
+      'switch.ok': { state: 'off' },
+      'sensor.cost': { state: '150', unit: '$' },
+    },
+  });
+
+  const doc = window.document;
+  assert.equal(doc.querySelector('[data-entity="binary_sensor.leak"]').classList.contains('is-alert'), true);
+  assert.equal(doc.querySelector('[data-entity="switch.ok"]').classList.contains('is-alert'), false);
+  assert.equal(doc.querySelector('[data-entity="sensor.cost"]').classList.contains('is-alert'), true);
+});
+
+test('injects custom_css into #custom-css on welcome and clears it when omitted', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [{ entity: LIGHT, type: 'light', name: 'Sofa' }],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { [LIGHT]: { state: 'off' } },
+    custom_css: '.tile.is-alert { border-width: 3px; }',
+  });
+
+  const styleEl = window.document.getElementById('custom-css');
+  assert.ok(styleEl);
+  assert.equal(styleEl.textContent, '.tile.is-alert { border-width: 3px; }');
+
+  // Subsequent welcome without custom_css clears the style tag
+  socket.receive({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [{ entity: LIGHT, type: 'light', name: 'Sofa' }],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { [LIGHT]: { state: 'off' } },
+  });
+  assert.equal(styleEl.textContent, '');
+});

@@ -18,6 +18,7 @@
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
   var app = window.FlyscreenApp;
+  var customCssEl = document.getElementById('custom-css');
   var list = document.getElementById('tiles');
   var message = document.getElementById('message');
   var viewNav = document.getElementById('view-nav');
@@ -728,13 +729,19 @@
       var current = typeof state.current_temperature === 'number'
         ? 'Now ' + state.current_temperature.toFixed(1) + '\u00b0'
         : '';
-      tile.state.textContent = target;
-      tile.sub.textContent = unavailable ? raw : (raw + (current ? ' \u00b7 ' + current : ''));
+      if (tile.isChip) {
+        tile.state.textContent = unavailable ? raw : (target !== '\u2014' ? target + ' ' + raw : raw);
+      } else {
+        tile.state.textContent = target;
+        if (tile.sub) tile.sub.textContent = unavailable ? raw : (raw + (current ? ' \u00b7 ' + current : ''));
+      }
       setTileEnabled(tile, !unavailable);
     } else if (kind === 'cover') {
       on = raw === 'open' || raw === 'opening';
+      tile.on = on;
       var pos = typeof state.position === 'number' ? ' ' + state.position + '%' : '';
       tile.state.textContent = raw + pos;
+      if (tile.isChip) tile.node.setAttribute('aria-pressed', String(on));
       setTileEnabled(tile, !unavailable);
     } else if (kind === 'sensor') {
       var unit = state.unit ? ' ' + state.unit : '';
@@ -758,7 +765,7 @@
       tile.node.setAttribute('aria-pressed', String(on));
       if (unavailable) {
         tile.state.textContent = raw;
-        tile.sub.textContent = '';
+        if (tile.sub) tile.sub.textContent = '';
       } else if (on) {
         var endMs = parseFinishesAt(state.finishes_at);
         if (!isNaN(endMs)) {
@@ -766,13 +773,13 @@
         } else {
           tile.state.textContent = state.remaining || state.duration || 'Active';
         }
-        tile.sub.textContent = 'Tap to cancel';
+        if (tile.sub) tile.sub.textContent = 'Tap to cancel';
       } else if (raw === 'paused') {
         tile.state.textContent = state.remaining || state.duration || raw;
-        tile.sub.textContent = 'Paused';
+        if (tile.sub) tile.sub.textContent = 'Paused';
       } else {
         tile.state.textContent = state.duration || raw;
-        tile.sub.textContent = 'Tap to start';
+        if (tile.sub) tile.sub.textContent = 'Tap to start';
       }
       setTileEnabled(tile, !unavailable);
       syncTimerInterval();
@@ -1066,6 +1073,28 @@
       }
       return;
     }
+    if (kind === 'cover') {
+      var curCover = tile.raw ? tile.raw.state : '';
+      var isOpen = curCover === 'open' || curCover === 'opening';
+      if (isOpen) {
+        sendCommand(
+          entity,
+          { action: 'close_cover' },
+          { state: 'closing' },
+          { states: ['closing', 'closed'] },
+          start
+        );
+      } else {
+        sendCommand(
+          entity,
+          { action: 'open_cover' },
+          { state: 'opening' },
+          { states: ['opening', 'open'] },
+          start
+        );
+      }
+      return;
+    }
     var wanted = tile.on ? 'off' : 'on';
     var opt = { state: wanted };
     if (kind === 'light') {
@@ -1180,10 +1209,89 @@
   }
 
   /**
-   * @param {Object} spec Tile from the layout.
+   * Resolves whether an item should carry the high-contrast alert style.
+   * @param {Object} spec
+   * @param {Object|null} group
+   * @returns {boolean}
+   */
+  function isAlertStyle(spec, group) {
+    if (spec && spec.style === 'alert') return true;
+    if (spec && spec.style === 'default') return false;
+    return !!(group && group.style === 'alert');
+  }
+
+  /**
+   * Builds a compact pill chip for a group with layout === 'chips'.
+   * @param {Object} spec
+   * @param {Object|null} group
    * @returns {HTMLElement}
    */
-  function build(spec) {
+  function buildChip(spec, group) {
+    var kind = spec.type;
+    var interactive = (
+      kind === 'light' ||
+      kind === 'switch' ||
+      kind === 'input_boolean' ||
+      kind === 'scene' ||
+      kind === 'script' ||
+      kind === 'timer' ||
+      kind === 'cover'
+    );
+    var node = document.createElement(interactive ? 'button' : 'div');
+    var name = document.createElement('span');
+    var state = document.createElement('span');
+    var confirmBadge = null;
+
+    if (interactive) node.type = 'button';
+    node.className = 'chip chip-' + kind + (isAlertStyle(spec, group) ? ' is-alert' : '');
+    node.setAttribute('data-entity', spec.entity);
+    name.className = 'name chip-name';
+    name.textContent = spec.name || spec.entity;
+    state.className = 'state chip-state';
+
+    node.appendChild(name);
+    node.appendChild(state);
+    if (interactive && needsConfirm(spec)) {
+      confirmBadge = document.createElement('span');
+      confirmBadge.className = 'tile-confirm-badge';
+      confirmBadge.textContent = 'Tap again';
+      confirmBadge.hidden = true;
+      node.appendChild(confirmBadge);
+    }
+
+    var tile = {
+      spec: spec,
+      node: node,
+      state: state,
+      sub: null,
+      controls: [],
+      confirmBadge: confirmBadge,
+      dimBtn: null,
+      sparkWrap: null,
+      isChip: true,
+      on: false,
+      raw: { state: 'unavailable' },
+      touched: 0,
+      confirmed: { state: 'unavailable' }
+    };
+    if (!tiles[spec.entity]) tiles[spec.entity] = [];
+    tiles[spec.entity].push(tile);
+
+    if (interactive) {
+      bindPress(node, tile, function () {
+        confirmOrRun(tile, 'tap', function () { tap(tile); });
+      });
+    }
+
+    return node;
+  }
+
+  /**
+   * @param {Object} spec Tile from the layout.
+   * @param {Object|null} group Optional enclosing group metadata.
+   * @returns {HTMLElement}
+   */
+  function build(spec, group) {
     var kind = spec.type;
     var interactive = (
       kind === 'light' ||
@@ -1207,7 +1315,11 @@
     var sparkWrap = null;
 
     if (interactive) node.type = 'button';
-    node.className = 'tile tile-' + kind + (spec.span === 2 ? ' is-wide' : '') + (hasSpark ? ' has-spark' : '');
+    node.className = 'tile tile-' + kind +
+      (spec.span === 2 ? ' is-wide' : '') +
+      (hasSpark ? ' has-spark' : '') +
+      (isAlertStyle(spec, group) ? ' is-alert' : '');
+    node.setAttribute('data-entity', spec.entity);
     typeLabel.className = 'tile-type';
     typeLabel.textContent = kind.replace(/_/g, ' ');
     name.className = 'name';
@@ -1534,21 +1646,26 @@
             sectionEl.appendChild(headingEl);
           }
 
+          var isChips = group.layout === 'chips';
           var groupTilesEl = document.createElement('div');
-          groupTilesEl.className = 'group-tiles';
+          groupTilesEl.className = isChips ? 'group-chips' : 'group-tiles';
           var slotEntries = [];
           var items = group.items || [];
           for (k = 0; k < items.length; k += 1) {
             var item = items[k];
             if (!item || !item.entity) continue;
-            var slot = document.createElement('div');
-            slot.className = 'tile-slot' + (item.span === 2 ? ' is-wide' : '');
-            slot.appendChild(build(item));
-            groupTilesEl.appendChild(slot);
-            slotEntries.push({
-              el: slot,
-              conditions: item.screen_conditions && item.screen_conditions.length ? item.screen_conditions : null
-            });
+            var conds = item.screen_conditions && item.screen_conditions.length ? item.screen_conditions : null;
+            if (isChips) {
+              var chipEl = buildChip(item, group);
+              groupTilesEl.appendChild(chipEl);
+              slotEntries.push({ el: chipEl, conditions: conds });
+            } else {
+              var slot = document.createElement('div');
+              slot.className = 'tile-slot' + (item.span === 2 ? ' is-wide' : '');
+              slot.appendChild(build(item, group));
+              groupTilesEl.appendChild(slot);
+              slotEntries.push({ el: slot, conditions: conds });
+            }
           }
           sectionEl.appendChild(groupTilesEl);
           groupEntries.push({ heading: headingEl, tilesEl: groupTilesEl, slots: slotEntries });
@@ -1672,6 +1789,9 @@
     if (previewMode && !previewInteractive) closePopup();
     activeLayoutVersion = data.layout.version || 1;
     activePageVersion = data.page_version || '';
+    if (customCssEl) {
+      customCssEl.textContent = (typeof data.custom_css === 'string') ? data.custom_css : '';
+    }
     if (data.settings) applyAppearance(data.settings);
     applyTheme(data.settings && data.settings.theme ? data.settings.theme : (data.theme ? data.theme.id : data.layout.theme));
     setStatus('connected');
