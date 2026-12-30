@@ -351,7 +351,11 @@
       if (tile.controls[i].tagName === 'BUTTON') {
         tile.controls[i].disabled = !enabled;
       } else {
-        tile.controls[i].classList.toggle('is-disabled', !enabled);
+        if (enabled) {
+          tile.controls[i].classList.remove('is-disabled');
+        } else {
+          tile.controls[i].classList.add('is-disabled');
+        }
         tile.controls[i].setAttribute('aria-disabled', String(!enabled));
       }
     }
