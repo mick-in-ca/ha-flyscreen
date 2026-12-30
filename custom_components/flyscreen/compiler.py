@@ -9,6 +9,8 @@ from typing import Any
 import voluptuous as vol
 import yaml
 from homeassistant.components.lovelace import LOVELACE_DATA
+from homeassistant.components.lovelace.const import DOMAIN as LOVELACE_DOMAIN
+from homeassistant.components.lovelace.const import MODE_STORAGE, ConfigNotFound
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import config_validation as cv
 
@@ -629,6 +631,24 @@ def _collect_inherited_screen_conditions(
     return found
 
 
+def _is_strategy_only_config(config: dict[str, Any]) -> bool:
+    """Return True when a Lovelace config defines a strategy with no static views list."""
+    return not isinstance(config.get("views"), list) and "strategy" in config
+
+
+def resolve_default_dashboard_url_path(hass: HomeAssistant) -> str | None:
+    """Return the active Lovelace url_path key for the default Overview dashboard."""
+    lovelace = hass.data.get(LOVELACE_DATA)
+    if lovelace is not None and LOVELACE_DOMAIN in lovelace.dashboards:
+        return LOVELACE_DOMAIN
+    return None
+
+
+def resolve_dashboard_url_path(hass: HomeAssistant, url_path: str | None) -> str | None:
+    """Resolve a Lovelace url_path, mapping None to the active default dashboard key."""
+    return resolve_default_dashboard_url_path(hass) if url_path is None else url_path
+
+
 def compile_lovelace_dashboard(
     config: dict[str, Any],
     *,
@@ -649,6 +669,13 @@ def compile_lovelace_dashboard(
     state_counters = {"truncated": 0, "view_items": 0}
 
     views = config.get("views") if isinstance(config, dict) else None
+    if isinstance(config, dict) and _is_strategy_only_config(config):
+        strategy = config.get("strategy")
+        strategy_type = strategy.get("type") if isinstance(strategy, dict) else None
+        label = (
+            f"strategy {strategy_type!r}" if isinstance(strategy_type, str) and strategy_type.strip() else "a strategy"
+        )
+        _add_warning(warnings, seen_warnings, f"Dashboard uses Home Assistant {label} with no static views")
     if isinstance(views, list):
         for view in views:
             if not isinstance(view, dict):
@@ -737,14 +764,27 @@ async def async_load_lovelace_dashboard(
 ) -> dict[str, Any]:
     """Load raw config for one Home Assistant Lovelace dashboard."""
     lovelace = hass.data.get(LOVELACE_DATA)
-    if lovelace is None or url_path not in lovelace.dashboards:
+    if lovelace is None:
         raise ValueError("dashboard_not_found")
-    dashboard = lovelace.dashboards[url_path]
+    resolved_url_path = resolve_dashboard_url_path(hass, url_path)
+    dashboard = lovelace.dashboards.get(resolved_url_path)
+    if dashboard is None:
+        raise ValueError("dashboard_not_found")
     try:
         config = await dashboard.async_load(force=force)
+    except ConfigNotFound as err:
+        if getattr(dashboard, "mode", None) == MODE_STORAGE:
+            _LOGGER.warning("Lovelace dashboard %r is auto-generated (no saved config)", url_path)
+            raise ValueError("dashboard_auto_generated") from err
+        _LOGGER.warning("Lovelace dashboard %r config file not found", url_path)
+        raise ValueError("dashboard_load_failed") from err
     except Exception as err:
-        _LOGGER.warning("Could not load Lovelace dashboard %r: %s", url_path, err)
+        detail = str(err) or type(err).__name__
+        _LOGGER.warning("Could not load Lovelace dashboard %r: %s", url_path, detail)
         raise ValueError("dashboard_load_failed") from err
     if not isinstance(config, dict):
         raise ValueError("dashboard_load_failed")
+    if _is_strategy_only_config(config):
+        _LOGGER.warning("Lovelace dashboard %r uses a strategy with no static views", url_path)
+        raise ValueError("dashboard_strategy_only")
     return config

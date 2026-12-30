@@ -1,8 +1,10 @@
 """Read-only Lovelace dashboard inspection and import into Flyscreen layouts."""
 
+import logging
 from typing import Any
 
 from homeassistant.components.lovelace import LOVELACE_DATA
+from homeassistant.components.lovelace.const import MODE_AUTO, MODE_STORAGE
 from homeassistant.core import HomeAssistant
 
 from .compiler import (
@@ -11,18 +13,21 @@ from .compiler import (
     async_load_lovelace_dashboard,
     compile_lovelace_dashboard,
     format_compiled_yaml,
+    resolve_default_dashboard_url_path,
 )
 from .const import DEFAULT_THEME, MAX_TILES
+
+_LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "MAX_CARD_DEPTH",
     "MAX_SKIPPED",
     "async_import_dashboard",
+    "async_list_dashboards",
     "async_load_lovelace_dashboard",
     "compile_lovelace_dashboard",
     "extract_tiles_from_lovelace",
     "format_compiled_yaml",
-    "list_dashboards",
 ]
 
 
@@ -54,23 +59,39 @@ def extract_tiles_from_lovelace(
     }
 
 
-def list_dashboards(hass: HomeAssistant) -> list[dict[str, Any]]:
-    """Return metadata for available Lovelace dashboards without modifying them."""
+async def async_list_dashboards(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Return available Lovelace dashboards, marking unconfigured storage dashboards as auto-gen."""
     lovelace = hass.data.get(LOVELACE_DATA)
     if lovelace is None:
         return []
+    default_url_path = resolve_default_dashboard_url_path(hass)
     dashboards: list[dict[str, Any]] = []
     for url_path, dashboard in lovelace.dashboards.items():
+        if url_path is None and default_url_path is not None:
+            continue
         cfg = getattr(dashboard, "config", None) or {}
         if url_path is None:
             title = str(cfg.get("title") or "Overview")
         else:
             title = str(cfg.get("title") or url_path)
+        mode = getattr(dashboard, "mode", MODE_STORAGE)
+        if mode == MODE_STORAGE and callable(getattr(dashboard, "async_get_info", None)):
+            try:
+                info = await dashboard.async_get_info()
+            except Exception as err:
+                _LOGGER.debug(
+                    "Could not read Lovelace dashboard info for %r: %s",
+                    url_path,
+                    str(err) or type(err).__name__,
+                )
+                info = None
+            if isinstance(info, dict) and info.get("mode") == MODE_AUTO:
+                mode = MODE_AUTO
         dashboards.append(
             {
                 "url_path": url_path,
                 "title": title,
-                "mode": getattr(dashboard, "mode", "storage"),
+                "mode": mode,
             }
         )
     return dashboards

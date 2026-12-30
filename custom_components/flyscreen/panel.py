@@ -42,7 +42,12 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from .compiler import async_load_lovelace_dashboard, compile_lovelace_dashboard, format_compiled_yaml
+from .compiler import (
+    async_load_lovelace_dashboard,
+    compile_lovelace_dashboard,
+    format_compiled_yaml,
+    resolve_dashboard_url_path,
+)
 from .const import (
     COLOR_MODES,
     CONF_BRIGHTNESS,
@@ -657,11 +662,15 @@ class Panel:
         self._compiled_views = new_views
         self._async_apply_layout(new_layout, self.theme)
 
+    @property
+    def dashboard_event_url_path(self) -> str | None:
+        """Return the Lovelace url_path key that matches this panel's bound dashboard."""
+        return resolve_dashboard_url_path(self.hass, dashboard_url_path(self.dashboard))
+
     async def _async_lovelace_updated(self, event: Event[dict[str, Any]]) -> None:
-        if not self.dashboard:
+        if not self.dashboard or "url_path" not in event.data:
             return
-        bound_url_path = dashboard_url_path(self.dashboard)
-        if "url_path" not in event.data or event.data["url_path"] != bound_url_path:
+        if event.data["url_path"] != self.dashboard_event_url_path:
             return
         await self._async_reload_bound_dashboard(self.dashboard, expected_gen=self._dashboard_generation)
 
