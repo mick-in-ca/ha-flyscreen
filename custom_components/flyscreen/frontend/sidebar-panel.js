@@ -7,6 +7,7 @@ class FlyscreenSidebarPanel extends HTMLElement {
     this._narrow = false;
     this._entryId = '';
     this._loadedEntryId = '';
+    this._loadingEntryId = '';
     this._data = null;
     this._rendered = false;
     this._disconnected = false;
@@ -38,10 +39,12 @@ class FlyscreenSidebarPanel extends HTMLElement {
       this._subConnection = nextConn;
       this._subscribeStates(nextConn);
       this._subscribeLovelace(nextConn);
+      if (prevConn) {
+        this._loadedEntryId = '';
+        this._loadingEntryId = '';
+      }
     }
-    if (this._hass && this._entryId && this._loadedEntryId !== this._entryId) {
-      this._loadPanel();
-    }
+    this._ensureLoaded();
   }
 
   get narrow() {
@@ -67,6 +70,7 @@ class FlyscreenSidebarPanel extends HTMLElement {
     if (changed) {
       this._data = null;
       this._loadedEntryId = '';
+      this._loadingEntryId = '';
       if (this._hass && !this._disconnected) {
         this._loadPanel();
       }
@@ -87,19 +91,31 @@ class FlyscreenSidebarPanel extends HTMLElement {
       this._subscribeStates(conn);
       this._subscribeLovelace(conn);
     }
-    if (this._hass && this._entryId && this._loadedEntryId !== this._entryId) {
-      this._loadPanel();
-    }
+    this._ensureLoaded();
   }
 
   disconnectedCallback() {
     this._disconnected = true;
     this._listening = false;
+    this._loadedEntryId = '';
+    this._loadingEntryId = '';
+    this._iframeReady = false;
     window.removeEventListener('message', this._onMessage);
     this._teardownSubscriptions();
     if (this._refreshTimer) {
       clearTimeout(this._refreshTimer);
       this._refreshTimer = null;
+    }
+  }
+
+  _ensureLoaded() {
+    if (
+      this._hass &&
+      this._entryId &&
+      this._loadedEntryId !== this._entryId &&
+      this._loadingEntryId !== this._entryId
+    ) {
+      this._loadPanel();
     }
   }
 
@@ -130,7 +146,8 @@ class FlyscreenSidebarPanel extends HTMLElement {
         display: block;
         position: relative;
         width: 100%;
-        height: 100%;
+        height: calc(100vh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px));
+        height: calc(100dvh - var(--safe-area-inset-top, 0px) - var(--safe-area-inset-bottom, 0px));
         overflow: hidden;
         background: var(--primary-background-color, #111315);
         color: var(--primary-text-color, #f1efe8);
@@ -246,6 +263,7 @@ class FlyscreenSidebarPanel extends HTMLElement {
       return;
     }
     const seq = ++this._loadSeq;
+    this._loadingEntryId = entryId;
     try {
       const res = await this._hass.callWS({
         type: 'flyscreen/sidebar_panel',
@@ -253,11 +271,14 @@ class FlyscreenSidebarPanel extends HTMLElement {
       });
       if (this._disconnected || seq !== this._loadSeq || entryId !== this._entryId) return;
       this._loadedEntryId = entryId;
+      this._loadingEntryId = '';
       this._data = res;
       this._clearError();
       this._pushPanel();
     } catch (err) {
       if (this._disconnected || seq !== this._loadSeq || entryId !== this._entryId) return;
+      this._loadedEntryId = entryId;
+      this._loadingEntryId = '';
       this._data = null;
       const msg = err && typeof err.message === 'string' && err.message ? err.message : 'This Flyscreen panel is unavailable.';
       this._showError(msg);

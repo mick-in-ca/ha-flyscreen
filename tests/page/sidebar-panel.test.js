@@ -1,0 +1,157 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { afterEach, test } = require('node:test');
+const { JSDOM } = require('jsdom');
+
+const sidebarPath = path.join(__dirname, '../../custom_components/flyscreen/frontend/sidebar-panel.js');
+const sidebarSource = fs.readFileSync(sidebarPath, 'utf8');
+
+let dom;
+
+function bootSidebar() {
+  if (dom) dom.window.close();
+  dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'http://192.0.2.10:8123/flyscreen-abc',
+    runScripts: 'outside-only',
+  });
+  dom.window.eval(sidebarSource);
+  return dom.window;
+}
+
+afterEach(() => {
+  if (dom) {
+    dom.window.close();
+    dom = null;
+  }
+});
+
+test('sidebar panel uses explicit viewport height so it does not collapse inside ha-panel-custom', () => {
+  const win = bootSidebar();
+  const el = win.document.createElement('flyscreen-sidebar-panel');
+  el.panel = { config: { entry_id: 'entry-1' } };
+  win.document.body.appendChild(el);
+
+  const style = el.shadowRoot.querySelector('style');
+  assert.ok(style, 'renders shadow style');
+  const hostRule = style.textContent.match(/:host\s*\{([^}]*)\}/);
+  assert.ok(hostRule, 'defines :host rule');
+  assert.ok(!/\bheight\s*:\s*100%\s*;/.test(hostRule[1]), ':host must not rely on height: 100%');
+  assert.match(hostRule[1], /100vh/, ':host sets viewport height fallback');
+  assert.match(hostRule[1], /100dvh/, ':host sets dynamic viewport height');
+});
+
+test('sidebar panel loads once across HA mount sequence and hass updates while in flight, then pushes to iframe', async () => {
+  const win = bootSidebar();
+  const el = win.document.createElement('flyscreen-sidebar-panel');
+
+  const wsCalls = [];
+  let resolvePanel;
+  const conn = {
+    subscribeEvents: async () => () => {},
+  };
+  const makeHass = () => ({
+    connection: conn,
+    callWS: (msg) => {
+      wsCalls.push(msg);
+      return new Promise((resolve) => {
+        resolvePanel = resolve;
+      });
+    },
+  });
+
+  // Match HaPanelCustom._createPanel order: properties set before appendChild.
+  el.panel = { config: { entry_id: 'entry-1' } };
+  el.hass = makeHass();
+  el.narrow = true;
+  win.document.body.appendChild(el);
+
+  // Subsequent hass ticks while the WS call is still in flight must not cancel/re-request it.
+  el.hass = makeHass();
+  el.hass = makeHass();
+
+  assert.equal(wsCalls.length, 1);
+  assert.deepEqual({ ...wsCalls[0] }, { type: 'flyscreen/sidebar_panel', entry_id: 'entry-1' });
+
+  const posted = [];
+  const frame = el.shadowRoot.getElementById('frame');
+  Object.defineProperty(frame, 'contentWindow', {
+    configurable: true,
+    value: {
+      postMessage: (msg, origin) => posted.push({ msg, origin }),
+    },
+  });
+
+  // Resolve WS response before iframe finishes loading.
+  resolvePanel({
+    entry_id: 'entry-1',
+    layout: { version: 2, theme: 'comic', tiles: [{ entity: 'light.sofa', type: 'light' }] },
+    theme: { id: 'comic', name: 'Comic', version: 1 },
+    settings: { theme: 'comic', color_mode: 'light' },
+    page_version: '0.3.0',
+    states: { 'light.sofa': { state: 'on' } },
+    trends: {},
+  });
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+  assert.equal(posted.length, 0, 'waits until iframe load before posting');
+
+  frame.dispatchEvent(new win.Event('load'));
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].origin, 'http://192.0.2.10:8123');
+  assert.equal(posted[0].msg.type, 'flyscreen-preview');
+  assert.equal(posted[0].msg.interactive, true);
+  assert.equal(posted[0].msg.theme.id, 'comic');
+  assert.equal(el.shadowRoot.getElementById('menu-btn').hidden, false);
+});
+
+test('sidebar panel shows error once without retrying on every hass tick, and retries on reconnect', async () => {
+  const win = bootSidebar();
+  const el = win.document.createElement('flyscreen-sidebar-panel');
+
+  const wsCalls = [];
+  let shouldFail = true;
+  const conn1 = { subscribeEvents: async () => () => {} };
+  const conn2 = { subscribeEvents: async () => () => {} };
+  const makeHass = (connection) => ({
+    connection,
+    callWS: async (msg) => {
+      wsCalls.push(msg);
+      if (shouldFail) throw new Error('Unauthorized');
+      return {
+        entry_id: 'entry-1',
+        layout: { version: 1, theme: 'minimal', tiles: [] },
+        theme: { id: 'minimal', version: 1 },
+        settings: { theme: 'minimal' },
+        page_version: '0.3.0',
+        states: {},
+      };
+    },
+  });
+
+  el.panel = { config: { entry_id: 'entry-1' } };
+  el.hass = makeHass(conn1);
+  win.document.body.appendChild(el);
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+  assert.equal(wsCalls.length, 1);
+  assert.equal(el.shadowRoot.getElementById('status').hidden, false);
+  assert.equal(el.shadowRoot.getElementById('status').textContent, 'Unauthorized');
+  assert.equal(el.shadowRoot.getElementById('frame').hidden, true);
+
+  // Additional hass updates on the same connection do not spam WS retries.
+  el.hass = makeHass(conn1);
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  assert.equal(wsCalls.length, 1);
+
+  // Reconnecting with a new HA connection retries cleanly and clears the error.
+  shouldFail = false;
+  el.hass = makeHass(conn2);
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+  assert.equal(wsCalls.length, 2);
+  assert.equal(el.shadowRoot.getElementById('status').hidden, true);
+  assert.equal(el.shadowRoot.getElementById('frame').hidden, false);
+});
