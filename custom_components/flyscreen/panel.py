@@ -3,9 +3,11 @@
 import asyncio
 import logging
 import math
+import re
 from collections import deque
 from collections.abc import Callable
 from datetime import date
+from hashlib import sha256
 from typing import Any
 
 from aiohttp import web
@@ -46,6 +48,10 @@ from .const import (
     CONF_RETURN_AFTER,
     CONF_SEASON,
     CONF_SHORTCUT_PACKAGE,
+    CONF_SIDEBAR_ADMIN_ONLY,
+    CONF_SIDEBAR_ENABLED,
+    CONF_SIDEBAR_ICON,
+    CONF_SIDEBAR_TITLE,
     CONF_THEME,
     CONF_WAKE_SENSOR,
     DASHBOARD_DEFAULT,
@@ -55,6 +61,10 @@ from .const import (
     DEFAULT_IDLE_TIMEOUT,
     DEFAULT_RETURN_AFTER,
     DEFAULT_SEASON,
+    DEFAULT_SIDEBAR_ADMIN_ONLY,
+    DEFAULT_SIDEBAR_ENABLED,
+    DEFAULT_SIDEBAR_ICON,
+    DEFAULT_SIDEBAR_TITLE,
     DEFAULT_THEME,
     DEFAULT_VIEWPORT_HEIGHT,
     DEFAULT_VIEWPORT_WIDTH,
@@ -74,6 +84,15 @@ DEFAULT_MIN_TEMP = 5.0
 DEFAULT_MAX_TEMP = 40.0
 COVER_ACTIONS = ("open_cover", "close_cover", "stop_cover")
 EVENT_LOVELACE_UPDATED = "lovelace_updated"
+SIDEBAR_ICON_RE = re.compile(r"^mdi:[a-z0-9-]+$")
+
+
+def sidebar_url_path(entry_id: str) -> str:
+    """Derive a deterministic, safe HA sidebar url_path that never collides with 'flyscreen'."""
+    slug = re.sub(r"[^a-z0-9_-]", "", entry_id.lower())[:24]
+    if not slug:
+        slug = sha256(entry_id.encode("utf-8")).hexdigest()[:12]
+    return f"flyscreen-{slug}"
 
 
 def dashboard_url_path(dashboard_id: str) -> str | None:
@@ -325,6 +344,25 @@ class Panel:
             CONF_WAKE_SENSOR: str(opts.get(CONF_WAKE_SENSOR, "")),
             CONF_SHORTCUT_PACKAGE: str(opts.get(CONF_SHORTCUT_PACKAGE, "")),
             CONF_RETURN_AFTER: _safe_int(opts.get(CONF_RETURN_AFTER), DEFAULT_RETURN_AFTER),
+        }
+
+    @property
+    def sidebar_config(self) -> dict[str, Any]:
+        """Return effective Home Assistant left-sidebar registration settings for this panel."""
+        opts = self.entry.options
+        enabled = opts.get(CONF_SIDEBAR_ENABLED, DEFAULT_SIDEBAR_ENABLED) is True
+        raw_title = opts.get(CONF_SIDEBAR_TITLE, DEFAULT_SIDEBAR_TITLE)
+        title = raw_title.strip() if isinstance(raw_title, str) else DEFAULT_SIDEBAR_TITLE
+        raw_icon = opts.get(CONF_SIDEBAR_ICON, DEFAULT_SIDEBAR_ICON)
+        icon = raw_icon if isinstance(raw_icon, str) and SIDEBAR_ICON_RE.fullmatch(raw_icon) else DEFAULT_SIDEBAR_ICON
+        raw_admin = opts.get(CONF_SIDEBAR_ADMIN_ONLY, DEFAULT_SIDEBAR_ADMIN_ONLY)
+        admin_only = raw_admin if isinstance(raw_admin, bool) else DEFAULT_SIDEBAR_ADMIN_ONLY
+        return {
+            "enabled": enabled,
+            "title": title,
+            "icon": icon,
+            "admin_only": admin_only,
+            "url_path": sidebar_url_path(self.entry.entry_id),
         }
 
     def _subscribe_states(self) -> None:
@@ -790,6 +828,7 @@ class Panel:
         brightness_pct: int | None = None,
         temperature: float | None = None,
         hvac_mode: str | None = None,
+        context: Context | None = None,
     ) -> bool:
         """Run an allowed action on one of this panel's entities. Returns whether it worked.
 
@@ -815,7 +854,7 @@ class Panel:
                 service,
                 data,
                 blocking=True,
-                context=Context(),
+                context=context or Context(),
             )
         except HomeAssistantError as err:
             _LOGGER.warning("Panel %s could not set %s (%s): %s", self.entry.title, entity, service, err)
