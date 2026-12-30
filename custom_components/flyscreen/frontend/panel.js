@@ -17,6 +17,7 @@
   var app = window.FlyscreenApp;
   var list = document.getElementById('tiles');
   var message = document.getElementById('message');
+  var viewNav = document.getElementById('view-nav');
   var drawer = document.getElementById('drawer');
   var drawerScrim = document.getElementById('drawer-scrim');
   var drawerClose = document.getElementById('drawer-close');
@@ -30,6 +31,13 @@
   var pullIndicator = document.getElementById('pull-indicator');
   var tiles = {};
   var pending = {};
+  var viewPages = [];
+  var viewNavButtons = [];
+  var viewSpecs = [];
+  var trackedSections = [];
+  var activeViewIndex = 0;
+  var activeViewPath = '';
+  var hasViewNav = false;
   var socket = null;
   var retry = RETRY_MIN_MS;
   var lastId = 0;
@@ -80,7 +88,8 @@
       'theme-' + activeTheme +
       ' mode-' + activeColorMode +
       ' season-' + activeSeason +
-      ' effects-' + activeEffects;
+      ' effects-' + activeEffects +
+      (hasViewNav ? ' has-view-nav' : '');
   }
 
   /**
@@ -192,6 +201,7 @@
     window.addEventListener('resize', function () {
       updateMeta();
       scheduleViewportReport();
+      updateScreenConditions();
     });
 
     var startX = 0;
@@ -337,12 +347,10 @@
   }
 
   /**
-   * @param {string} entity
+   * @param {Object} tile
    * @param {Object} state
    */
-  function draw(entity, state) {
-    var tile = tiles[entity];
-    if (!tile) return;
+  function drawTile(tile, state) {
     var kind = tile.spec.type;
     var raw = state.state;
     var unavailable = raw === 'unavailable' || raw === 'unknown';
@@ -388,6 +396,18 @@
   }
 
   /**
+   * @param {string} entity
+   * @param {Object} state
+   */
+  function draw(entity, state) {
+    var entries = tiles[entity];
+    if (!entries) return;
+    for (var i = 0; i < entries.length; i += 1) {
+      drawTile(entries[i], state);
+    }
+  }
+
+  /**
    * Sends a command with optimistic UI draw and automatic rollback on failure or timeout.
    * @param {string} entity
    * @param {Object} payload Fields to include in the set message.
@@ -397,8 +417,8 @@
    */
   function sendCommand(entity, payload, optimistic, match, start) {
     if (previewMode && !previewInteractive) return;
-    var tile = tiles[entity];
-    if (!tile) return;
+    var entries = tiles[entity];
+    if (!entries || !entries.length) return;
     var id = ++lastId;
     var msg = { type: 'set', id: id, entity: entity };
     Object.keys(payload).forEach(function (k) { msg[k] = payload[k]; });
@@ -411,19 +431,20 @@
 
   /**
    * Shows the wanted state at once and asks for it.
-   * @param {string} entity
+   * @param {Object} tile
    */
-  function tap(entity) {
+  function tap(tile) {
     if (previewMode && !previewInteractive) return;
-    var tile = tiles[entity];
     if (!tile) return;
+    var entity = tile.spec.entity;
     var start = tile.touched || performance.now();
     tile.touched = 0;
     var kind = tile.spec.type;
     if (kind === 'scene') {
       sendCommand(entity, { action: 'turn_on' }, { state: 'active' }, { onResult: true }, start);
       setTimeout(function () {
-        if (tiles[entity]) draw(entity, tiles[entity].confirmed);
+        var entries = tiles[entity];
+        if (entries && entries.length) draw(entity, entries[0].confirmed);
       }, 900);
       return;
     }
@@ -445,7 +466,8 @@
     var wait = pending[id];
     if (!wait) return;
     delete pending[id];
-    if (tiles[wait.entity]) draw(wait.entity, tiles[wait.entity].confirmed);
+    var entries = tiles[wait.entity];
+    if (entries && entries.length) draw(wait.entity, entries[0].confirmed);
   }
 
   /**
@@ -468,8 +490,11 @@
       delete pending[id];
       timeUntilPainted('tap_result', wait.start);
     });
-    if (tiles[entity]) {
-      tiles[entity].confirmed = state;
+    var entries = tiles[entity];
+    if (entries) {
+      for (var i = 0; i < entries.length; i += 1) {
+        entries[i].confirmed = state;
+      }
       draw(entity, state);
     }
   }
@@ -477,18 +502,18 @@
   /**
    * Attaches fast touch/mouse press feedback listeners to a button element.
    * @param {HTMLElement} target
-   * @param {string} entity
+   * @param {Object} tile
    * @param {Function} onClick
    */
-  function bindPress(target, entity, onClick) {
+  function bindPress(target, tile, onClick) {
     function press(event) {
-      if (event.type === 'mousedown' && tiles[entity].touched) return;
-      tiles[entity].touched = eventTime(event);
+      if (event.type === 'mousedown' && tile.touched) return;
+      tile.touched = eventTime(event);
       target.classList.add('is-down');
-      timeUntilPainted('tap_feedback', tiles[entity].touched);
+      timeUntilPainted('tap_feedback', tile.touched);
     }
     function release() { target.classList.remove('is-down'); }
-    function cancel() { tiles[entity].touched = 0; release(); }
+    function cancel() { tile.touched = 0; release(); }
     target.addEventListener('touchstart', press);
     target.addEventListener('mousedown', press);
     target.addEventListener('touchend', release);
@@ -504,21 +529,22 @@
   /**
    * Creates a small button for secondary controls inside a tile.
    * @param {string} label
-   * @param {string} entity
+   * @param {Object} tile
    * @param {Function} onClick
    * @returns {HTMLButtonElement}
    */
-  function makeControl(label, entity, onClick) {
+  function makeControl(label, tile, onClick) {
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ctrl';
     btn.textContent = label;
-    bindPress(btn, entity, onClick);
+    bindPress(btn, tile, onClick);
     return btn;
   }
 
   /**
    * @param {Object} spec Tile from the layout.
+   * @returns {HTMLElement}
    */
   function build(spec) {
     var kind = spec.type;
@@ -537,7 +563,7 @@
     typeLabel.className = 'tile-type';
     typeLabel.textContent = kind;
     name.className = 'name';
-    name.textContent = spec.name;
+    name.textContent = spec.name || spec.entity;
     state.className = 'state';
     sub.className = 'sub';
 
@@ -548,7 +574,7 @@
     node.appendChild(header);
     node.appendChild(body);
 
-    tiles[spec.entity] = {
+    var tile = {
       spec: spec,
       node: node,
       state: state,
@@ -559,17 +585,18 @@
       touched: 0,
       confirmed: { state: 'unavailable' }
     };
+    if (!tiles[spec.entity]) tiles[spec.entity] = [];
+    tiles[spec.entity].push(tile);
 
     if (interactive) {
-      bindPress(node, spec.entity, function () { tap(spec.entity); });
+      bindPress(node, tile, function () { tap(tile); });
     }
 
     if (kind === 'climate') {
       var step = typeof spec.step === 'number' ? spec.step : 0.5;
       var climateRow = document.createElement('div');
       climateRow.className = 'controls';
-      var downBtn = makeControl('\u2212', spec.entity, function () {
-        var tile = tiles[spec.entity];
+      var downBtn = makeControl('\u2212', tile, function () {
         var start = tile.touched || performance.now();
         tile.touched = 0;
         if (typeof tile.raw.temperature !== 'number') return;
@@ -588,8 +615,7 @@
           start
         );
       });
-      var upBtn = makeControl('+', spec.entity, function () {
-        var tile = tiles[spec.entity];
+      var upBtn = makeControl('+', tile, function () {
         var start = tile.touched || performance.now();
         tile.touched = 0;
         if (typeof tile.raw.temperature !== 'number') return;
@@ -615,19 +641,19 @@
     } else if (kind === 'cover') {
       var coverRow = document.createElement('div');
       coverRow.className = 'controls';
-      var openBtn = makeControl('Open', spec.entity, function () {
-        var start = tiles[spec.entity].touched || performance.now();
-        tiles[spec.entity].touched = 0;
+      var openBtn = makeControl('Open', tile, function () {
+        var start = tile.touched || performance.now();
+        tile.touched = 0;
         sendCommand(spec.entity, { action: 'open_cover' }, { state: 'opening' }, { states: ['opening', 'open'] }, start);
       });
-      var stopBtn = makeControl('Stop', spec.entity, function () {
-        var start = tiles[spec.entity].touched || performance.now();
-        tiles[spec.entity].touched = 0;
+      var stopBtn = makeControl('Stop', tile, function () {
+        var start = tile.touched || performance.now();
+        tile.touched = 0;
         sendCommand(spec.entity, { action: 'stop_cover' }, null, { onResult: true }, start);
       });
-      var closeBtn = makeControl('Close', spec.entity, function () {
-        var start = tiles[spec.entity].touched || performance.now();
-        tiles[spec.entity].touched = 0;
+      var closeBtn = makeControl('Close', tile, function () {
+        var start = tile.touched || performance.now();
+        tile.touched = 0;
         sendCommand(spec.entity, { action: 'close_cover' }, { state: 'closing' }, { states: ['closing', 'closed'] }, start);
       });
       controls.push(openBtn, stopBtn, closeBtn);
@@ -637,7 +663,210 @@
       node.appendChild(coverRow);
     }
 
-    list.appendChild(node);
+    return node;
+  }
+
+  /**
+   * Clamps a view's max_columns value to 1..4 (default 2).
+   * @param {*} value
+   * @returns {number}
+   */
+  function clampColumns(value) {
+    if (typeof value !== 'number' || isNaN(value)) return 2;
+    var n = Math.floor(value);
+    if (n < 1) return 1;
+    if (n > 4) return 4;
+    return n;
+  }
+
+  /**
+   * Evaluates client-side screen visibility conditions via matchMedia.
+   * @param {Array|null} conditions
+   * @returns {boolean}
+   */
+  function matchesScreenConditions(conditions) {
+    if (!conditions || !conditions.length) return true;
+    if (typeof window.matchMedia !== 'function') return true;
+    for (var i = 0; i < conditions.length; i += 1) {
+      var cond = conditions[i];
+      if (!cond || typeof cond.media_query !== 'string' || !cond.media_query) continue;
+      try {
+        var mql = window.matchMedia(cond.media_query);
+        if (mql && mql.matches === false) return false;
+      } catch (err) {
+        // Treat an invalid media query as no restriction so the tile stays visible.
+        void err;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Toggles visibility on screen-conditioned tile slots, hiding empty groups/sections.
+   */
+  function updateScreenConditions() {
+    var s, g, k;
+    for (s = 0; s < trackedSections.length; s += 1) {
+      var sec = trackedSections[s];
+      var secHasVisible = false;
+      for (g = 0; g < sec.groups.length; g += 1) {
+        var grp = sec.groups[g];
+        var grpHasVisible = false;
+        for (k = 0; k < grp.slots.length; k += 1) {
+          var slotInfo = grp.slots[k];
+          var visible = matchesScreenConditions(slotInfo.conditions);
+          slotInfo.el.hidden = !visible;
+          if (visible) grpHasVisible = true;
+        }
+        if (grp.heading) grp.heading.hidden = !grpHasVisible;
+        grp.tilesEl.hidden = !grpHasVisible;
+        if (grpHasVisible) secHasVisible = true;
+      }
+      sec.col.hidden = !secHasVisible;
+    }
+  }
+
+  /**
+   * Preserves the active view across welcome updates by path, falling back to clamped index.
+   * @param {Array} views
+   * @returns {number}
+   */
+  function resolveActiveView(views) {
+    var i;
+    if (activeViewPath) {
+      for (i = 0; i < views.length; i += 1) {
+        if (views[i] && views[i].path === activeViewPath) {
+          return i;
+        }
+      }
+    }
+    if (activeViewIndex < 0) return 0;
+    if (activeViewIndex >= views.length) return views.length - 1;
+    return activeViewIndex;
+  }
+
+  /**
+   * Switches the visible view page in place without rebuilding DOM.
+   * @param {number} idx
+   */
+  function selectView(idx) {
+    var i;
+    if (idx < 0 || idx >= viewPages.length) return;
+    activeViewIndex = idx;
+    activeViewPath = (viewSpecs[idx] && viewSpecs[idx].path) ? viewSpecs[idx].path : '';
+    for (i = 0; i < viewPages.length; i += 1) {
+      viewPages[i].hidden = i !== idx;
+    }
+    for (i = 0; i < viewNavButtons.length; i += 1) {
+      var active = i === idx;
+      viewNavButtons[i].classList.toggle('is-active', active);
+      if (active) {
+        viewNavButtons[i].setAttribute('aria-current', 'page');
+      } else {
+        viewNavButtons[i].removeAttribute('aria-current');
+      }
+    }
+  }
+
+  /**
+   * @param {HTMLButtonElement} btn
+   * @param {number} index
+   */
+  function bindViewNavButton(btn, index) {
+    btn.addEventListener('click', function () {
+      selectView(index);
+    });
+  }
+
+  /**
+   * Renders grouped views, sections, headings, tile slots, and bottom view navigation.
+   * @param {Array} views
+   */
+  function renderViews(views) {
+    var i, s, g, k;
+    activeViewIndex = resolveActiveView(views);
+    activeViewPath = (views[activeViewIndex] && views[activeViewIndex].path) ? views[activeViewIndex].path : '';
+
+    for (i = 0; i < views.length; i += 1) {
+      var view = views[i] || {};
+      var page = document.createElement('div');
+      page.className = 'view-page cols-' + clampColumns(view.max_columns);
+      page.hidden = i !== activeViewIndex;
+
+      var sections = view.sections || [];
+      for (s = 0; s < sections.length; s += 1) {
+        var section = sections[s] || {};
+        var sectionCol = document.createElement('div');
+        sectionCol.className = 'section-col';
+        var sectionEl = document.createElement('section');
+        sectionEl.className = 'section';
+        var groupEntries = [];
+
+        var groups = section.groups || [];
+        for (g = 0; g < groups.length; g += 1) {
+          var group = groups[g] || {};
+          var headingEl = null;
+          if (group.heading) {
+            headingEl = document.createElement('h2');
+            headingEl.className = 'section-heading';
+            headingEl.textContent = group.heading;
+            sectionEl.appendChild(headingEl);
+          }
+
+          var groupTilesEl = document.createElement('div');
+          groupTilesEl.className = 'group-tiles';
+          var slotEntries = [];
+          var items = group.items || [];
+          for (k = 0; k < items.length; k += 1) {
+            var item = items[k];
+            if (!item || !item.entity) continue;
+            var slot = document.createElement('div');
+            slot.className = 'tile-slot' + (item.span === 2 ? ' is-wide' : '');
+            slot.appendChild(build(item));
+            groupTilesEl.appendChild(slot);
+            slotEntries.push({
+              el: slot,
+              conditions: item.screen_conditions && item.screen_conditions.length ? item.screen_conditions : null
+            });
+          }
+          sectionEl.appendChild(groupTilesEl);
+          groupEntries.push({ heading: headingEl, tilesEl: groupTilesEl, slots: slotEntries });
+        }
+
+        sectionCol.appendChild(sectionEl);
+        page.appendChild(sectionCol);
+        trackedSections.push({ col: sectionCol, groups: groupEntries });
+      }
+
+      list.appendChild(page);
+      viewPages.push(page);
+      viewSpecs.push(view);
+    }
+
+    if (views.length > 1 && viewNav) {
+      hasViewNav = true;
+      viewNav.hidden = false;
+      for (i = 0; i < views.length; i += 1) {
+        var navView = views[i] || {};
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'view-nav-btn';
+        btn.textContent = navView.title || navView.path || ('View ' + (i + 1));
+        if (i === activeViewIndex) {
+          btn.classList.add('is-active');
+          btn.setAttribute('aria-current', 'page');
+        }
+        bindViewNavButton(btn, i);
+        viewNav.appendChild(btn);
+        viewNavButtons.push(btn);
+      }
+    } else {
+      hasViewNav = false;
+      if (viewNav) viewNav.hidden = true;
+    }
+
+    syncBodyClass();
+    updateScreenConditions();
   }
 
   /** Sends the tablet's versions and sensor readings. The app calls this when a reading changes. */
@@ -723,17 +952,40 @@
     applyTheme(data.settings && data.settings.theme ? data.settings.theme : (data.theme ? data.theme.id : data.layout.theme));
     setStatus('connected');
     list.innerHTML = '';
+    if (viewNav) viewNav.innerHTML = '';
     tiles = {};
     pending = {};
-    data.layout.tiles.forEach(build);
-    Object.keys(data.states).forEach(function (entity) {
+    viewPages = [];
+    viewNavButtons = [];
+    viewSpecs = [];
+    trackedSections = [];
+
+    var views = data.layout && data.layout.views;
+    if (!views || !views.length) {
+      hasViewNav = false;
+      activeViewIndex = 0;
+      activeViewPath = '';
+      if (viewNav) viewNav.hidden = true;
+      syncBodyClass();
+      data.layout.tiles.forEach(function (spec) {
+        list.appendChild(build(spec));
+      });
+    } else {
+      renderViews(views);
+    }
+
+    var states = data.states || {};
+    Object.keys(states).forEach(function (entity) {
+      var entries = tiles[entity];
       if (previewMode && !previewInteractive) {
-        if (tiles[entity]) {
-          tiles[entity].confirmed = data.states[entity];
-          draw(entity, data.states[entity]);
+        if (entries) {
+          for (var i = 0; i < entries.length; i += 1) {
+            entries[i].confirmed = states[entity];
+          }
+          draw(entity, states[entity]);
         }
       } else {
-        confirm(entity, data.states[entity]);
+        confirm(entity, states[entity]);
       }
     });
     say('');
@@ -816,7 +1068,10 @@
       setStatus('connecting');
       if (!message.textContent) say('Reconnecting to Home Assistant');
       Object.keys(tiles).forEach(function (entity) {
-        setTileEnabled(tiles[entity], false);
+        var entries = tiles[entity];
+        for (var i = 0; i < entries.length; i += 1) {
+          setTileEnabled(entries[i], false);
+        }
       });
       setTimeout(connect, retry);
       retry = Math.min(retry * 2, RETRY_MAX_MS);
