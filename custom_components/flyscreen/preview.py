@@ -36,6 +36,7 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "title": title,
         "connected": panel.connected,
         "dashboard": panel.dashboard,
+        "condition_entities": list(panel.condition_entities),
         "viewport": panel.viewport,
         "layout": welcome["layout"],
         "theme": welcome["theme"],

@@ -148,55 +148,70 @@ def test_compile_multiview_sections_metadata_and_actions():
     assert home_view["max_columns"] == 3
     assert home_view["sections"] == [
         {
-            "heading": "Lighting",
-            "icon": "mdi:lightbulb-group",
-            "items": [
+            "title": "Main",
+            "groups": [
                 {
-                    "entity": "light.kitchen",
-                    "type": "light",
-                    "name": "Kitchen",
-                    "icon": "mdi:ceiling-light",
-                    "span": 1,
-                    "tap_action": {"action": "toggle"},
-                    "icon_tap_action": {"action": "more-info"},
-                },
-                {"entity": "climate.living", "type": "climate", "span": 1},
-                {
-                    "entity": "switch.coffee",
-                    "type": "switch",
-                    "span": 2,
-                    "tap_action": {
-                        "action": "perform-action",
-                        "perform_action": "switch.turn_on",
-                        "confirmation": True,
-                    },
-                },
-                {
-                    "entity": "cover.garage",
-                    "type": "cover",
-                    "span": 2,
-                    "tap_action": {
-                        "action": "call-service",
-                        "service": "cover.toggle",
-                        "confirmation": True,
-                    },
-                },
+                    "heading": "Lighting",
+                    "icon": "mdi:lightbulb-group",
+                    "items": [
+                        {
+                            "entity": "light.kitchen",
+                            "type": "light",
+                            "name": "Kitchen",
+                            "icon": "mdi:ceiling-light",
+                            "span": 1,
+                            "tap_action": {"action": "toggle"},
+                            "icon_tap_action": {"action": "more-info"},
+                        },
+                        {"entity": "climate.living", "type": "climate", "span": 1},
+                        {
+                            "entity": "switch.coffee",
+                            "type": "switch",
+                            "span": 2,
+                            "tap_action": {
+                                "action": "perform-action",
+                                "perform_action": "switch.turn_on",
+                                "confirmation": True,
+                            },
+                        },
+                        {
+                            "entity": "cover.garage",
+                            "type": "cover",
+                            "span": 2,
+                            "tap_action": {
+                                "action": "call-service",
+                                "service": "cover.toggle",
+                                "confirmation": True,
+                            },
+                        },
+                    ],
+                }
             ],
         }
     ]
 
     climate_view = result["views"][1]
     assert "max_columns" not in climate_view
-    assert climate_view["sections"][0]["items"] == [
-        {"entity": "climate.bedroom", "type": "climate", "span": 2},
+    assert climate_view["sections"] == [
         {
-            "entity": "sensor.hall_temp",
-            "type": "sensor",
-            "name": "Hall",
-            "icon": "mdi:thermometer",
-            "tap_action": {"action": "none"},
-        },
-        {"entity": "scene.night", "type": "scene"},
+            "title": "",
+            "groups": [
+                {
+                    "heading": "",
+                    "items": [
+                        {"entity": "climate.bedroom", "type": "climate", "span": 2},
+                        {
+                            "entity": "sensor.hall_temp",
+                            "type": "sensor",
+                            "name": "Hall",
+                            "icon": "mdi:thermometer",
+                            "tap_action": {"action": "none"},
+                        },
+                        {"entity": "scene.night", "type": "scene"},
+                    ],
+                }
+            ],
+        }
     ]
 
     # Flat tiles stay strictly compatible with TILE_SCHEMA (no icon/tap_action/screen_conditions)
@@ -400,7 +415,9 @@ def test_compile_visibility_conditions_and_allowlist_isolation():
     ]
 
     # Screen condition passed through unmodified
-    blinds_item = next(item for item in result["views"][0]["sections"][0]["items"] if item["entity"] == "cover.blinds")
+    blinds_item = next(
+        item for item in result["views"][0]["sections"][0]["groups"][0]["items"] if item["entity"] == "cover.blinds"
+    )
     assert blinds_item["screen_conditions"] == [screen_cond]
 
     # Warnings recorded for user and unknown condition types
@@ -506,7 +523,7 @@ def test_compile_duplicate_visible_entity_dedupes_flat_and_keeps_view_items():
     assert result["diagnostics"]["imported_count"] == 1
     assert result["diagnostics"]["truncated_count"] == 0
     assert len(result["views"]) == 2
-    assert result["views"][1]["sections"][0]["items"][0]["name"] == "Sofa"
+    assert result["views"][1]["sections"][0]["groups"][0]["items"][0]["name"] == "Sofa"
 
 
 def test_compile_hidden_duplicate_does_not_block_later_visible_card():
@@ -584,7 +601,7 @@ def test_compile_screen_inside_or_not_flattened_and_warns():
     result = compile_lovelace_dashboard(config, state_getter=_make_state_getter({"binary_sensor.guest": "off"}))
     assert result["allowed_entities"] == ["light.sofa"]
     assert result["condition_entities"] == ["binary_sensor.guest"]
-    item = result["views"][0]["sections"][0]["items"][0]
+    item = result["views"][0]["sections"][0]["groups"][0]["items"][0]
     assert "screen_conditions" not in item
     assert any("screen" in w and "or" in w for w in result["diagnostics"]["warnings"])
 
@@ -616,16 +633,104 @@ def test_compile_catches_layout_schema_errors(monkeypatch):
     assert any("failed validation" in w for w in result["diagnostics"]["warnings"])
 
 
+def test_compile_preserves_ha_section_boundaries_with_multiple_headings():
+    """Multiple heading cards in one HA Section stay grouped inside 1 section; separate sections stay separate."""
+    config = {
+        "views": [
+            {
+                "title": "Home",
+                "path": "home",
+                "max_columns": 2,
+                "sections": [
+                    {
+                        "title": "Left",
+                        "cards": [
+                            {"type": "tile", "entity": "sensor.status"},
+                            {"type": "heading", "heading": "Empty heading"},
+                            {"type": "heading", "heading": "Security", "icon": "mdi:shield"},
+                            {"type": "tile", "entity": "switch.alarm"},
+                            {"type": "heading", "heading": "Quick controls"},
+                            {"type": "tile", "entity": "light.porch"},
+                            {"type": "heading", "heading": "Trailing empty"},
+                        ],
+                    },
+                    {
+                        "title": "Empty section",
+                        "cards": [{"type": "heading", "heading": "Nothing here"}],
+                    },
+                    {
+                        "title": "Right",
+                        "cards": [
+                            {"type": "tile", "entity": "light.sofa"},
+                        ],
+                    },
+                ],
+            }
+        ]
+    }
+    result = compile_lovelace_dashboard(config)
+    assert result["layout"] is not None
+    sections = result["views"][0]["sections"]
+    assert len(sections) == 2
+    assert sections == [
+        {
+            "title": "Left",
+            "groups": [
+                {"heading": "Left", "items": [{"entity": "sensor.status", "type": "sensor"}]},
+                {"heading": "Security", "icon": "mdi:shield", "items": [{"entity": "switch.alarm", "type": "switch"}]},
+                {"heading": "Quick controls", "items": [{"entity": "light.porch", "type": "light"}]},
+            ],
+        },
+        {
+            "title": "Right",
+            "groups": [
+                {"heading": "Right", "items": [{"entity": "light.sofa", "type": "light"}]},
+            ],
+        },
+    ]
+
+
 def test_layout_schema_validates_views_shape():
-    """LAYOUT_SCHEMA rejects malformed views entries."""
+    """LAYOUT_SCHEMA rejects malformed views, legacy flat sections and empty groups/items."""
     import voluptuous as vol
 
+    base = {
+        "version": 1,
+        "theme": "minimal",
+        "tiles": [{"entity": "light.sofa", "type": "light"}],
+    }
+    with pytest.raises(vol.Invalid):
+        LAYOUT_SCHEMA({**base, "views": [{"path": "home"}]})
     with pytest.raises(vol.Invalid):
         LAYOUT_SCHEMA(
             {
-                "version": 1,
-                "theme": "minimal",
-                "tiles": [{"entity": "light.sofa", "type": "light"}],
-                "views": [{"path": "home"}],
+                **base,
+                "views": [
+                    {
+                        "path": "home",
+                        "title": "Home",
+                        "sections": [{"heading": "Old", "items": [{"entity": "light.sofa", "type": "light"}]}],
+                    }
+                ],
+            }
+        )
+    with pytest.raises(vol.Invalid):
+        LAYOUT_SCHEMA(
+            {
+                **base,
+                "views": [{"path": "home", "title": "Home", "sections": [{"title": "", "groups": []}]}],
+            }
+        )
+    with pytest.raises(vol.Invalid):
+        LAYOUT_SCHEMA(
+            {
+                **base,
+                "views": [
+                    {
+                        "path": "home",
+                        "title": "Home",
+                        "sections": [{"title": "", "groups": [{"heading": "Empty", "items": []}]}],
+                    }
+                ],
             }
         )

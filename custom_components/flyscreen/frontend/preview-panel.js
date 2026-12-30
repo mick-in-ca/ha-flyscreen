@@ -14,6 +14,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._inspectSeq = 0;
     this._bindInFlight = false;
     this._unsubStates = null;
+    this._unsubLovelace = null;
+    this._disconnected = false;
     this._rendered = false;
     this._resizeObserver = null;
     this._iframeReady = false;
@@ -29,17 +31,24 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._rendered = true;
     }
     if (first) {
+      this._disconnected = false;
       window.addEventListener('message', this._onMessage);
       this._loadAll();
       this._subscribeStates();
+      this._subscribeLovelace();
     }
   }
 
   disconnectedCallback() {
+    this._disconnected = true;
     window.removeEventListener('message', this._onMessage);
     if (this._unsubStates) {
       this._unsubStates();
       this._unsubStates = null;
+    }
+    if (this._unsubLovelace) {
+      this._unsubLovelace();
+      this._unsubLovelace = null;
     }
     if (this._refreshTimer) {
       clearTimeout(this._refreshTimer);
@@ -124,21 +133,48 @@ class FlyscreenPreviewPanel extends HTMLElement {
     }
   }
 
+  _scheduleRefresh() {
+    if (this._refreshTimer) clearTimeout(this._refreshTimer);
+    this._refreshTimer = setTimeout(() => {
+      this._refreshTimer = null;
+      this._loadPanels();
+    }, 200);
+  }
+
   async _subscribeStates() {
     if (!this._hass || !this._hass.connection || this._unsubStates) return;
-    this._unsubStates = await this._hass.connection.subscribeEvents((event) => {
+    const unsub = await this._hass.connection.subscribeEvents((event) => {
       const panel = this._selectedPanel();
       if (!panel) return;
       const entityId = event.data.entity_id;
       const tiles = panel.layout?.tiles || [];
-      const condEntities = this._inspectData?.condition_entities || [];
+      const condEntities = Array.isArray(panel.condition_entities)
+        ? panel.condition_entities
+        : this._inspectData?.condition_entities || [];
       if (!tiles.some((t) => t.entity === entityId) && !condEntities.includes(entityId)) return;
-      if (this._refreshTimer) clearTimeout(this._refreshTimer);
-      this._refreshTimer = setTimeout(() => {
-        this._refreshTimer = null;
-        this._loadPanels();
-      }, 200);
+      this._scheduleRefresh();
     }, 'state_changed');
+    if (this._disconnected) {
+      unsub();
+      return;
+    }
+    this._unsubStates = unsub;
+  }
+
+  async _subscribeLovelace() {
+    if (!this._hass || !this._hass.connection || this._unsubLovelace) return;
+    const unsub = await this._hass.connection.subscribeEvents((event) => {
+      const panel = this._selectedPanel();
+      if (!panel || !panel.dashboard) return;
+      const boundPath = panel.dashboard === '__default__' ? null : panel.dashboard;
+      if (!event?.data || !('url_path' in event.data) || event.data.url_path !== boundPath) return;
+      this._scheduleRefresh();
+    }, 'lovelace_updated');
+    if (this._disconnected) {
+      unsub();
+      return;
+    }
+    this._unsubLovelace = unsub;
   }
 
   _mergedStates() {

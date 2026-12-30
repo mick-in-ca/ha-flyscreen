@@ -321,10 +321,10 @@ def _evaluate_conditions(
 
 
 class _SectionAccumulator:
-    """Group compiled items into subsections started by section titles or heading cards."""
+    """Group compiled items within one HA section into heading-delimited groups."""
 
     def __init__(self, initial_heading: str = "", initial_icon: str | None = None) -> None:
-        self.sections: list[dict[str, Any]] = []
+        self.groups: list[dict[str, Any]] = []
         self._current_heading = initial_heading
         self._current_icon = initial_icon
         self._current_items: list[dict[str, Any]] = []
@@ -340,10 +340,10 @@ class _SectionAccumulator:
     def flush(self) -> None:
         if not self._current_items:
             return
-        section: dict[str, Any] = {"heading": self._current_heading, "items": self._current_items}
+        group: dict[str, Any] = {"heading": self._current_heading, "items": self._current_items}
         if self._current_icon is not None:
-            section["icon"] = self._current_icon
-        self.sections.append(section)
+            group["icon"] = self._current_icon
+        self.groups.append(group)
         self._current_items = []
 
 
@@ -374,7 +374,7 @@ def _compile_view_groups(
     seen_warnings: set[str],
     state_counters: dict[str, int],
 ) -> list[dict[str, Any]]:
-    """Compile one view's sections and legacy cards into flat subsection dicts."""
+    """Compile one view's sections and legacy cards into section/group/item dicts."""
     compiled_sections: list[dict[str, Any]] = []
 
     def walk_card(
@@ -546,7 +546,8 @@ def _compile_view_groups(
                 for card in section_cards:
                     walk_card(card, accumulator, section_conditions)
             accumulator.flush()
-            compiled_sections.extend(accumulator.sections)
+            if accumulator.groups:
+                compiled_sections.append({"title": section_title, "groups": accumulator.groups})
 
     legacy_cards = view.get("cards")
     if isinstance(legacy_cards, list):
@@ -554,7 +555,8 @@ def _compile_view_groups(
         for card in legacy_cards:
             walk_card(card, accumulator, [])
         accumulator.flush()
-        compiled_sections.extend(accumulator.sections)
+        if accumulator.groups:
+            compiled_sections.append({"title": "", "groups": accumulator.groups})
 
     return compiled_sections
 
