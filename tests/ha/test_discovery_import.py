@@ -330,3 +330,13 @@ async def test_async_list_dashboards_marks_auto_gen_and_deduplicates_migrated_de
         dashboards={None: AutoGenDashboard(), "lovelace": SavedDashboard("Overview")}
     )
     assert await async_list_dashboards(hass) == [{"url_path": "lovelace", "title": "Overview", "mode": "storage"}]
+
+    class BrokenInfoDashboard:
+        config = {"title": "Flaky"}
+        mode = "storage"
+
+        async def async_get_info(self):
+            raise RuntimeError("info failed")
+
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={"flaky": BrokenInfoDashboard()})
+    assert await async_list_dashboards(hass) == [{"url_path": "flaky", "title": "Flaky", "mode": "storage"}]

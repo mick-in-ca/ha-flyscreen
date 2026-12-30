@@ -812,3 +812,60 @@ async def test_compile_errors_are_guarded_in_bind_reload_and_condition(hass, ent
     hass.states.async_set("binary_sensor.flag", "off")
     await hass.async_block_till_done()
     assert panel.entities == ["light.main"]
+
+
+async def test_lovelace_updated_matches_migrated_default_dashboard(hass, entry, open_socket):
+    """Bound __default__ reloads on 'lovelace' events only when the migrated 'lovelace' dashboard exists."""
+    legacy_none = FakeDashboard(
+        "Overview",
+        "storage",
+        _sections_config("Overview", [{"title": "Main", "cards": [{"type": "tile", "entity": "light.legacy"}]}]),
+    )
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={None: legacy_none})
+    hass.states.async_set("light.legacy", "off")
+    hass.states.async_set("light.migrated_1", "off")
+    hass.states.async_set("light.migrated_2", "on")
+
+    panel = entry.runtime_data
+    socket = await open_socket()
+    await socket.receive_json()
+
+    # Without 'lovelace' in dashboards, 'lovelace' update events are ignored for __default__
+    await panel.async_bind_dashboard(DASHBOARD_DEFAULT)
+    await _recv_with_timeout(socket)
+    assert panel.dashboard_event_url_path is None
+    assert legacy_none.load_calls == [True]
+
+    hass.bus.async_fire("lovelace_updated", {"url_path": "lovelace"})
+    await hass.async_block_till_done()
+    assert legacy_none.load_calls == [True]
+
+    # When HA has migrated default Overview to url_path='lovelace', __default__ resolves and reloads on 'lovelace'
+    migrated = FakeDashboard(
+        "Overview",
+        "storage",
+        _sections_config("Overview", [{"title": "Main", "cards": [{"type": "tile", "entity": "light.migrated_1"}]}]),
+    )
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={None: legacy_none, "lovelace": migrated})
+    assert panel.dashboard_event_url_path == "lovelace"
+
+    # Legacy url_path=None event does not trigger reload when 'lovelace' is the active default
+    hass.bus.async_fire("lovelace_updated", {"url_path": None})
+    await hass.async_block_till_done()
+    assert migrated.load_calls == []
+
+    # Matching url_path='lovelace' reloads migrated dashboard and pushes updated welcome
+    hass.bus.async_fire("lovelace_updated", {"url_path": "lovelace"})
+    await hass.async_block_till_done()
+    assert migrated.load_calls == [True]
+    updated = await _recv_with_timeout(socket)
+    assert [t["entity"] for t in updated["layout"]["tiles"]] == ["light.migrated_1"]
+
+    migrated.data = _sections_config(
+        "Overview", [{"title": "Main", "cards": [{"type": "tile", "entity": "light.migrated_2"}]}]
+    )
+    hass.bus.async_fire("lovelace_updated", {"url_path": "lovelace"})
+    await hass.async_block_till_done()
+    assert migrated.load_calls == [True, True]
+    updated = await _recv_with_timeout(socket)
+    assert [t["entity"] for t in updated["layout"]["tiles"]] == ["light.migrated_2"]

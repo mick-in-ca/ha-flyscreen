@@ -1107,6 +1107,17 @@ async def test_async_load_lovelace_dashboard_auto_generated_and_migrated_default
     loaded = await async_load_lovelace_dashboard(hass, None, force=True)
     assert loaded == {"views": [{"title": "Migrated Overview"}]}
 
+    # Strategy-only dashboard without static views raises dashboard_strategy_only
+    class StrategyDashboard:
+        mode = "storage"
+
+        async def async_load(self, force=False):
+            return {"strategy": {"type": "map"}}
+
+    hass.data[LOVELACE_DATA] = SimpleNamespace(dashboards={"map": StrategyDashboard()})
+    with pytest.raises(ValueError, match="dashboard_strategy_only"):
+        await async_load_lovelace_dashboard(hass, "map", force=True)
+
 
 def test_compile_strategy_only_dashboard_warns():
     """A strategy-only dashboard without static views records a clear warning."""

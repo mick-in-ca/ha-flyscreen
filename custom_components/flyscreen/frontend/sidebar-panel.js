@@ -304,10 +304,11 @@ class FlyscreenSidebarPanel extends HTMLElement {
     try {
       unsub = await conn.subscribeEvents((event) => {
         if (!this._data || !this._data.dashboard) return;
-        const boundPath = this._data.dashboard === '__default__' ? null : this._data.dashboard;
         if (!event?.data || !('url_path' in event.data)) return;
-        const eventPath = event.data.url_path;
-        if (eventPath !== boundPath && !(boundPath === null && eventPath === 'lovelace')) return;
+        const boundPath = 'dashboard_url_path' in this._data
+          ? this._data.dashboard_url_path
+          : (this._data.dashboard === '__default__' ? null : this._data.dashboard);
+        if (event.data.url_path !== boundPath) return;
         this._scheduleRefresh();
       }, 'lovelace_updated');
     } catch {

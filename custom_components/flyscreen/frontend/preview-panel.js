@@ -22,6 +22,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._resizeObserver = null;
     this._iframeReady = false;
     this._refreshTimer = null;
+    this._dashboardsRefreshTimer = null;
     this._onMessage = this._handleFrameMessage.bind(this);
   }
 
@@ -55,6 +56,10 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (this._refreshTimer) {
       clearTimeout(this._refreshTimer);
       this._refreshTimer = null;
+    }
+    if (this._dashboardsRefreshTimer) {
+      clearTimeout(this._dashboardsRefreshTimer);
+      this._dashboardsRefreshTimer = null;
     }
     if (this._resizeObserver) {
       this._resizeObserver.disconnect();
@@ -143,6 +148,15 @@ class FlyscreenPreviewPanel extends HTMLElement {
     }, 200);
   }
 
+  _scheduleDashboardsRefresh() {
+    if (this._disconnected) return;
+    if (this._dashboardsRefreshTimer) clearTimeout(this._dashboardsRefreshTimer);
+    this._dashboardsRefreshTimer = setTimeout(() => {
+      this._dashboardsRefreshTimer = null;
+      if (!this._disconnected) this._loadDashboards();
+    }, 200);
+  }
+
   async _subscribeStates() {
     if (!this._hass || !this._hass.connection || this._unsubStates) return;
     let unsub;
@@ -173,14 +187,18 @@ class FlyscreenPreviewPanel extends HTMLElement {
     let unsub;
     try {
       unsub = await this._hass.connection.subscribeEvents((event) => {
-        this._loadDashboards();
-        const panel = this._selectedPanel();
-        if (!panel || !panel.dashboard) return;
-        // HA fires {"url_path": self.url_path} (null or "lovelace" for default Overview), matching panel.py.
-        const boundPath = panel.dashboard === '__default__' ? null : panel.dashboard;
         if (!event?.data || !('url_path' in event.data)) return;
         const eventPath = event.data.url_path;
-        if (eventPath !== boundPath && !(boundPath === null && eventPath === 'lovelace')) return;
+        const listed = this._dashboards.find((d) => d.url_path === eventPath);
+        if (!listed || listed.mode === 'auto-gen') {
+          this._scheduleDashboardsRefresh();
+        }
+        const panel = this._selectedPanel();
+        if (!panel || !panel.dashboard) return;
+        const boundPath = 'dashboard_url_path' in panel
+          ? panel.dashboard_url_path
+          : (panel.dashboard === '__default__' ? null : panel.dashboard);
+        if (eventPath !== boundPath) return;
         this._scheduleRefresh();
       }, 'lovelace_updated');
     } catch {

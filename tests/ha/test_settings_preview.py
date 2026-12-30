@@ -404,20 +404,29 @@ async def test_bind_dashboard_and_inspect_ws_commands(
     assert res["error"]["code"] == "dashboard_auto_generated"
     assert "Take control" in res["error"]["message"]
 
+    # Strategy-only dashboard returns actionable error instead of blanking the panel
+    hass.data[LOVELACE_DATA].dashboards["map"] = FakeDashboard("Map", "storage", {"strategy": {"type": "map"}})
+    await ws.send_json({"id": 8, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": "map"})
+    res = await ws.receive_json()
+    assert res["success"] is False
+    assert res["error"]["code"] == "dashboard_strategy_only"
+    assert "strategy" in res["error"]["message"].lower()
+
     # Unbind back to disk/area fallback
-    await ws.send_json({"id": 8, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": ""})
+    await ws.send_json({"id": 9, "type": "flyscreen/bind_dashboard", "entry_id": entry.entry_id, "dashboard": ""})
     res = await ws.receive_json()
     assert res["success"] is True
     assert res["result"]["dashboard"] == ""
+    assert res["result"]["dashboard_url_path"] is None
     await socket.receive_json()
 
     # Unknown entry_id returns not_found
-    await ws.send_json({"id": 9, "type": "flyscreen/bind_dashboard", "entry_id": "nope", "dashboard": ""})
+    await ws.send_json({"id": 10, "type": "flyscreen/bind_dashboard", "entry_id": "nope", "dashboard": ""})
     res = await ws.receive_json()
     assert res["success"] is False
     assert res["error"]["code"] == "not_found"
 
-    await ws.send_json({"id": 10, "type": "flyscreen/inspect", "entry_id": "nope"})
+    await ws.send_json({"id": 11, "type": "flyscreen/inspect", "entry_id": "nope"})
     res = await ws.receive_json()
     assert res["success"] is False
     assert res["error"]["code"] == "not_found"
