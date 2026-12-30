@@ -127,6 +127,91 @@ button.tile { cursor: pointer; }
 .ctrl:last-child { margin-right: 0; }
 .ctrl:disabled { opacity: 0.45; }
 
+.tile-confirm-badge {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-radius: 999px;
+}
+
+.tile-light .tile-dim-btn {
+  flex: 0 0 auto;
+  align-self: flex-end;
+  min-height: 34px;
+  min-width: 56px;
+  margin-top: 8px;
+  margin-right: 0;
+  padding: 4px 10px;
+  font-size: 14px;
+}
+
+/* Modal brightness slider popup (appended to document.body outside #tiles) */
+.pop-bg {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(0, 0, 0, 0.58);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.pop {
+  width: 340px;
+  max-width: 100%;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+}
+.pop-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.pop-title {
+  font-size: 21px;
+  font-weight: 700;
+}
+.pop-close {
+  width: 40px;
+  height: 40px;
+  font: 700 24px/1 sans-serif;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.pop-value {
+  font-size: 38px;
+  font-weight: 700;
+  text-align: center;
+  margin: 6px 0 14px 0;
+}
+.dim-slider {
+  width: 100%;
+  height: 44px;
+  margin: 0 0 18px 0;
+  cursor: pointer;
+}
+.pop-actions { display: flex; }
+.pop-btn {
+  flex: 1 1 0;
+  min-height: 46px;
+  padding: 8px 14px;
+  font: 700 16px/1 sans-serif;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
 #message { padding: 12px 6px; font-size: 17px; }
 #message:empty { display: none; }
 
@@ -261,12 +346,14 @@ body.theme-minimal .tile.is-on {
   border-color: #ffb81c;
   color: #111315;
 }
-body.theme-minimal .tile-switch.is-on {
+body.theme-minimal .tile-switch.is-on,
+body.theme-minimal .tile-input_boolean.is-on {
   background: #38b2ac;
   border-color: #38b2ac;
   color: #0b1615;
 }
-body.theme-minimal .tile-scene.is-on {
+body.theme-minimal .tile-scene.is-on,
+body.theme-minimal .tile-script.is-on {
   background: #f97316;
   border-color: #f97316;
   color: #111315;
@@ -278,6 +365,40 @@ body.theme-minimal .tile-climate.is-on {
 body.theme-minimal .tile-cover.is-on {
   background: #1e2a38;
   border-color: #4ea8de;
+}
+body.theme-minimal .tile-binary_sensor.is-on {
+  background: #1a2d24;
+  border-color: #22c55e;
+  color: #f1efe8;
+}
+body.theme-minimal .tile-input_number {
+  background: #1e2028;
+  border-color: #343946;
+}
+body.theme-minimal .tile-timer.is-on {
+  background: #2b2038;
+  border-color: #a855f7;
+  color: #f1efe8;
+}
+body.theme-minimal .tile.is-armed {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 2px #f59e0b;
+}
+body.theme-minimal .tile-confirm-badge {
+  background: #f59e0b;
+  color: #111315;
+}
+body.theme-minimal .pop {
+  background: #171a1f;
+  color: #f1efe8;
+  border: 1px solid #2c313a;
+  border-radius: 12px;
+}
+body.theme-minimal .pop-close,
+body.theme-minimal .pop-btn {
+  border: 1px solid #2c313a;
+  border-radius: 8px;
+  background: #1c1f24;
 }
 body.theme-minimal .tile.is-down { opacity: 0.65; }
 body.theme-minimal .ctrl {
@@ -366,14 +487,48 @@ body.theme-comic .name {
   letter-spacing: 0.02em;
 }
 body.theme-comic .tile-light.is-on { background: #ffd60a; }
-body.theme-comic .tile-switch.is-on { background: #48cae4; }
-body.theme-comic .tile-scene { background: #ffe5e5; }
-body.theme-comic .tile-scene.is-on { background: #ff595e; color: #ffffff; }
+body.theme-comic .tile-switch.is-on,
+body.theme-comic .tile-input_boolean.is-on { background: #48cae4; }
+body.theme-comic .tile-scene,
+body.theme-comic .tile-script { background: #ffe5e5; }
+body.theme-comic .tile-scene.is-on,
+body.theme-comic .tile-script.is-on { background: #ff595e; color: #ffffff; }
 body.theme-comic .tile-climate { background: #ffecd1; }
 body.theme-comic .tile-climate.is-on { background: #ff9f1c; }
 body.theme-comic .tile-cover { background: #e0f2fe; }
 body.theme-comic .tile-cover.is-on { background: #4ea8de; color: #141414; }
-body.theme-comic .tile-sensor { background: #e9f5db; }
+body.theme-comic .tile-sensor,
+body.theme-comic .tile-binary_sensor { background: #e9f5db; }
+body.theme-comic .tile-binary_sensor.is-on { background: #80ed99; color: #141414; }
+body.theme-comic .tile-input_number { background: #ede9fe; }
+body.theme-comic .tile-timer { background: #fef3c7; }
+body.theme-comic .tile-timer.is-on { background: #c084fc; color: #141414; }
+body.theme-comic .tile.is-armed {
+  border-color: #ef4444;
+  box-shadow: 5px 5px 0 #ef4444;
+}
+body.theme-comic .tile-confirm-badge {
+  background: #ef4444;
+  color: #ffffff;
+  border: 2px solid #141414;
+}
+body.theme-comic .pop {
+  background: #fff4d6;
+  color: #141414;
+  border: 4px solid #141414;
+  border-radius: 10px;
+  box-shadow: 6px 6px 0 #141414;
+}
+body.theme-comic .pop-title { text-transform: uppercase; }
+body.theme-comic .pop-close,
+body.theme-comic .pop-btn {
+  border: 3px solid #141414;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #141414;
+  box-shadow: 3px 3px 0 #141414;
+  text-transform: uppercase;
+}
 body.theme-comic .tile.is-down {
   transform: translate(3px, 3px);
   box-shadow: 2px 2px 0 #141414;
@@ -480,12 +635,14 @@ body.theme-minimal.mode-light .tile.is-on {
   border-color: #e09c00;
   color: #111315;
 }
-body.theme-minimal.mode-light .tile-switch.is-on {
+body.theme-minimal.mode-light .tile-switch.is-on,
+body.theme-minimal.mode-light .tile-input_boolean.is-on {
   background: #2b9e98;
   border-color: #1f7f7a;
   color: #ffffff;
 }
-body.theme-minimal.mode-light .tile-scene.is-on {
+body.theme-minimal.mode-light .tile-scene.is-on,
+body.theme-minimal.mode-light .tile-script.is-on {
   background: #f97316;
   border-color: #d85d0b;
   color: #ffffff;
@@ -497,6 +654,35 @@ body.theme-minimal.mode-light .tile-climate.is-on {
 body.theme-minimal.mode-light .tile-cover.is-on {
   background: #e1f1fb;
   border-color: #3b82f6;
+}
+body.theme-minimal.mode-light .tile-binary_sensor.is-on {
+  background: #dcfce7;
+  border-color: #16a34a;
+  color: #14171c;
+}
+body.theme-minimal.mode-light .tile-input_number {
+  background: #ffffff;
+  border-color: #d6dae2;
+}
+body.theme-minimal.mode-light .tile-timer.is-on {
+  background: #f3e8ff;
+  border-color: #9333ea;
+  color: #14171c;
+}
+body.theme-minimal.mode-light .tile.is-armed {
+  border-color: #d97706;
+  box-shadow: 0 0 0 2px #d97706;
+}
+body.theme-minimal.mode-light .tile-confirm-badge {
+  background: #d97706;
+  color: #ffffff;
+}
+body.theme-minimal.mode-light .pop,
+body.theme-minimal.mode-light .pop-close,
+body.theme-minimal.mode-light .pop-btn {
+  background: #ffffff;
+  color: #14171c;
+  border-color: #d6dae2;
 }
 body.theme-minimal.mode-light .ctrl {
   border-color: rgba(20, 23, 28, 0.22);
@@ -554,14 +740,17 @@ body.theme-comic.mode-dark .tile-light.is-on {
   background: #b58d1f;
   color: #141414;
 }
-body.theme-comic.mode-dark .tile-switch.is-on {
+body.theme-comic.mode-dark .tile-switch.is-on,
+body.theme-comic.mode-dark .tile-input_boolean.is-on {
   background: #2b5a7a;
   color: #f1efe8;
 }
-body.theme-comic.mode-dark .tile-scene {
+body.theme-comic.mode-dark .tile-scene,
+body.theme-comic.mode-dark .tile-script {
   background: #352728;
 }
-body.theme-comic.mode-dark .tile-scene.is-on {
+body.theme-comic.mode-dark .tile-scene.is-on,
+body.theme-comic.mode-dark .tile-script.is-on {
   background: #b83f38;
   color: #ffffff;
 }
@@ -579,8 +768,43 @@ body.theme-comic.mode-dark .tile-cover.is-on {
   background: #2d6f96;
   color: #ffffff;
 }
-body.theme-comic.mode-dark .tile-sensor {
+body.theme-comic.mode-dark .tile-sensor,
+body.theme-comic.mode-dark .tile-binary_sensor {
   background: #263128;
+}
+body.theme-comic.mode-dark .tile-binary_sensor.is-on {
+  background: #275d3b;
+  color: #f1efe8;
+}
+body.theme-comic.mode-dark .tile-input_number {
+  background: #2b2738;
+}
+body.theme-comic.mode-dark .tile-timer {
+  background: #332d22;
+}
+body.theme-comic.mode-dark .tile-timer.is-on {
+  background: #6b3f99;
+  color: #f1efe8;
+}
+body.theme-comic.mode-dark .tile.is-armed {
+  border-color: #ef4444;
+  box-shadow: 5px 5px 0 #7f1d1d;
+}
+body.theme-comic.mode-dark .tile-confirm-badge {
+  background: #dc2626;
+  color: #ffffff;
+  border-color: #0d0e11;
+}
+body.theme-comic.mode-dark .pop,
+body.theme-comic.mode-dark .pop-close,
+body.theme-comic.mode-dark .pop-btn {
+  background: #25282f;
+  color: #e6dfcc;
+  border-color: #8b8676;
+  box-shadow: 3px 3px 0 #0d0e11;
+}
+body.theme-comic.mode-dark .pop {
+  box-shadow: 6px 6px 0 #0d0e11;
 }
 body.theme-comic.mode-dark .tile.is-down {
   box-shadow: 2px 2px 0 #0d0e11;

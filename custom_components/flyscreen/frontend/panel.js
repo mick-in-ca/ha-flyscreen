@@ -6,6 +6,7 @@
   var RETRY_MAX_MS = 30000;
   var SILENCE_MS = 5000;
   var CONFIRM_MS = 5000;
+  var ARM_MS = 4000;
   var METRICS_MS = 60000;
   var SLOW_FRAME_MS = 50;
   var MAX_FRAME_GAP_MS = 2000;
@@ -31,6 +32,9 @@
   var pullIndicator = document.getElementById('pull-indicator');
   var tiles = {};
   var pending = {};
+  var armed = null;
+  var activePopup = null;
+  var timerInterval = null;
   var viewPages = [];
   var viewNavButtons = [];
   var viewSpecs = [];
@@ -218,6 +222,7 @@
     }
 
     document.addEventListener('touchstart', function (event) {
+      if (activePopup) return;
       if (event.touches.length !== 1) return;
       var touch = event.touches[0];
       startX = touch.clientX;
@@ -228,6 +233,7 @@
     });
 
     document.addEventListener('touchmove', function (event) {
+      if (activePopup) return;
       if (!tracking || event.touches.length !== 1) return;
       var touch = event.touches[0];
       var dx = touch.clientX - startX;
@@ -347,6 +353,330 @@
   }
 
   /**
+   * @param {Object} state
+   * @returns {number|null}
+   */
+  function numericValue(state) {
+    if (!state) return null;
+    if (typeof state.value === 'number' && !isNaN(state.value) && isFinite(state.value)) {
+      return state.value;
+    }
+    if (typeof state.state === 'number' && !isNaN(state.state) && isFinite(state.state)) {
+      return state.state;
+    }
+    if (typeof state.state === 'string' && state.state.replace(/^\s+|\s+$/g, '') !== '') {
+      var parsed = Number(state.state);
+      if (!isNaN(parsed) && isFinite(parsed)) return parsed;
+    }
+    return null;
+  }
+
+  /**
+   * @param {number} n
+   * @returns {string}
+   */
+  function pad2(n) {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  /**
+   * Formats remaining milliseconds as MM:SS or H:MM:SS.
+   * @param {number} msRemaining
+   * @returns {string}
+   */
+  function formatCountdown(msRemaining) {
+    var total = Math.max(0, Math.ceil(msRemaining / 1000));
+    var hours = Math.floor(total / 3600);
+    var mins = Math.floor((total % 3600) / 60);
+    var secs = total % 60;
+    if (hours > 0) {
+      return hours + ':' + pad2(mins) + ':' + pad2(secs);
+    }
+    return pad2(mins) + ':' + pad2(secs);
+  }
+
+  /**
+   * @param {*} finishesAt
+   * @returns {number}
+   */
+  function parseFinishesAt(finishesAt) {
+    if (typeof finishesAt !== 'string' || !finishesAt) return NaN;
+    return Date.parse(finishesAt);
+  }
+
+  function stopTimerInterval() {
+    if (timerInterval !== null) {
+      clearInterval(timerInterval);
+      timerInterval = null;
+    }
+  }
+
+  function hasActiveTimer() {
+    var keys = Object.keys(tiles);
+    for (var i = 0; i < keys.length; i += 1) {
+      var entries = tiles[keys[i]];
+      for (var j = 0; j < entries.length; j += 1) {
+        var t = entries[j];
+        if (t.spec.type === 'timer' && t.raw && t.raw.state === 'active' && !isNaN(parseFinishesAt(t.raw.finishes_at))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function tickTimers() {
+    if (!isOnline()) {
+      stopTimerInterval();
+      return;
+    }
+    var now = Date.now();
+    var anyActive = false;
+    var keys = Object.keys(tiles);
+    for (var i = 0; i < keys.length; i += 1) {
+      var entries = tiles[keys[i]];
+      for (var j = 0; j < entries.length; j += 1) {
+        var t = entries[j];
+        if (t.spec.type !== 'timer' || !t.raw || t.raw.state !== 'active') continue;
+        var endMs = parseFinishesAt(t.raw.finishes_at);
+        if (isNaN(endMs)) continue;
+        anyActive = true;
+        var text = formatCountdown(endMs - now);
+        if (t.state.textContent !== text) t.state.textContent = text;
+      }
+    }
+    if (!anyActive) stopTimerInterval();
+  }
+
+  function syncTimerInterval() {
+    if (isOnline() && hasActiveTimer()) {
+      if (timerInterval === null) {
+        timerInterval = setInterval(tickTimers, 1000);
+      }
+    } else {
+      stopTimerInterval();
+    }
+  }
+
+  /**
+   * @param {Object} spec
+   * @returns {boolean}
+   */
+  function needsConfirm(spec) {
+    return !!(spec && (spec.confirm === true || (spec.tap_action && spec.tap_action.confirmation === true)));
+  }
+
+  function disarm() {
+    if (!armed) return;
+    clearTimeout(armed.timer);
+    armed.tile.node.classList.remove('is-armed');
+    if (armed.tile.confirmBadge) armed.tile.confirmBadge.hidden = true;
+    armed = null;
+  }
+
+  /**
+   * @param {Object} tile
+   * @param {string} key
+   */
+  function armTile(tile, key) {
+    disarm();
+    tile.node.classList.add('is-armed');
+    if (tile.confirmBadge) {
+      tile.confirmBadge.textContent = 'Tap again';
+      tile.confirmBadge.hidden = false;
+    }
+    armed = {
+      tile: tile,
+      key: key,
+      timer: setTimeout(disarm, ARM_MS)
+    };
+  }
+
+  /**
+   * Runs fn immediately unless the tile requires double-tap safety confirmation.
+   * @param {Object} tile
+   * @param {string} key
+   * @param {Function} fn
+   */
+  function confirmOrRun(tile, key, fn) {
+    if (previewMode && !previewInteractive) {
+      tile.touched = 0;
+      return;
+    }
+    if (!isOnline()) {
+      tile.touched = 0;
+      return;
+    }
+    if (!needsConfirm(tile.spec)) {
+      disarm();
+      fn();
+      return;
+    }
+    if (armed && armed.tile === tile && armed.key === key) {
+      disarm();
+      fn();
+      return;
+    }
+    tile.touched = 0;
+    armTile(tile, key);
+  }
+
+  function closePopup() {
+    if (!activePopup) return;
+    if (activePopup.bg && activePopup.bg.parentNode) {
+      activePopup.bg.parentNode.removeChild(activePopup.bg);
+    }
+    activePopup = null;
+  }
+
+  /**
+   * Updates an open brightness popup in place when HA pushes a state change.
+   * @param {string} entity
+   * @param {Object} state
+   */
+  function syncPopupState(entity, state) {
+    if (!activePopup || activePopup.entity !== entity || activePopup.dragging) return;
+    var raw = state ? state.state : 'unavailable';
+    var unavailable = raw === 'unavailable' || raw === 'unknown';
+    activePopup.slider.disabled = unavailable || !isOnline();
+    activePopup.offBtn.disabled = unavailable || !isOnline();
+    if (unavailable) {
+      activePopup.valueEl.textContent = raw;
+      return;
+    }
+    var isOn = raw === 'on';
+    if (isOn && typeof state.brightness === 'number') {
+      activePopup.valueEl.textContent = state.brightness + '%';
+      activePopup.slider.value = String(state.brightness);
+    } else if (isOn) {
+      activePopup.valueEl.textContent = 'On';
+    } else {
+      activePopup.valueEl.textContent = 'Off';
+    }
+  }
+
+  /**
+   * Opens a modal brightness slider popup appended to document.body outside #tiles.
+   * @param {Object} tile
+   */
+  function openDimPopup(tile) {
+    if (previewMode && !previewInteractive) return;
+    if (!isOnline()) return;
+    if (!tile || !tile.raw || tile.raw.state === 'unavailable' || tile.raw.state === 'unknown') return;
+
+    closePopup();
+    var entity = tile.spec.entity;
+    var bg = document.createElement('div');
+    bg.className = 'pop-bg';
+
+    var pop = document.createElement('div');
+    pop.className = 'pop';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-modal', 'true');
+
+    var head = document.createElement('div');
+    head.className = 'pop-head';
+    var title = document.createElement('span');
+    title.className = 'pop-title';
+    title.textContent = tile.spec.name || entity;
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'pop-close';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.textContent = '\u00d7';
+
+    var valueEl = document.createElement('div');
+    valueEl.className = 'pop-value';
+    var hasBright = typeof tile.raw.brightness === 'number';
+    var initPct = hasBright ? Math.max(1, Math.min(100, Math.round(tile.raw.brightness))) : 50;
+    valueEl.textContent = tile.on ? (hasBright ? initPct + '%' : 'On') : 'Off';
+
+    var slider = document.createElement('input');
+    slider.type = 'range';
+    slider.className = 'dim-slider';
+    slider.min = '1';
+    slider.max = '100';
+    slider.value = String(initPct);
+
+    var actions = document.createElement('div');
+    actions.className = 'pop-actions';
+    var offBtn = document.createElement('button');
+    offBtn.type = 'button';
+    offBtn.className = 'pop-btn pop-off';
+    offBtn.textContent = 'Off';
+
+    head.appendChild(title);
+    head.appendChild(closeBtn);
+    actions.appendChild(offBtn);
+    pop.appendChild(head);
+    pop.appendChild(valueEl);
+    pop.appendChild(slider);
+    pop.appendChild(actions);
+    bg.appendChild(pop);
+
+    activePopup = {
+      bg: bg,
+      entity: entity,
+      valueEl: valueEl,
+      slider: slider,
+      offBtn: offBtn,
+      dragging: false
+    };
+
+    bg.addEventListener('click', function (event) {
+      if (event.target === bg) closePopup();
+    });
+    closeBtn.addEventListener('click', function () {
+      closePopup();
+    });
+    slider.addEventListener('touchstart', function () {
+      if (activePopup) activePopup.dragging = true;
+    });
+    slider.addEventListener('mousedown', function () {
+      if (activePopup) activePopup.dragging = true;
+    });
+    slider.addEventListener('touchend', function () {
+      if (activePopup) activePopup.dragging = false;
+    });
+    slider.addEventListener('mouseup', function () {
+      if (activePopup) activePopup.dragging = false;
+    });
+    slider.addEventListener('touchcancel', function () {
+      if (activePopup) activePopup.dragging = false;
+    });
+    slider.addEventListener('input', function () {
+      valueEl.textContent = slider.value + '%';
+    });
+    slider.addEventListener('change', function () {
+      if (activePopup) activePopup.dragging = false;
+      var pct = parseInt(slider.value, 10);
+      if (isNaN(pct)) return;
+      if (pct < 1) pct = 1;
+      if (pct > 100) pct = 100;
+      valueEl.textContent = pct + '%';
+      sendCommand(
+        entity,
+        { action: 'turn_on', brightness_pct: pct },
+        { state: 'on', brightness: pct, dimmable: true },
+        { state: 'on', brightness: pct },
+        performance.now()
+      );
+    });
+    offBtn.addEventListener('click', function () {
+      sendCommand(
+        entity,
+        { state: 'off' },
+        { state: 'off', dimmable: true },
+        { state: 'off' },
+        performance.now()
+      );
+      closePopup();
+    });
+
+    document.body.appendChild(bg);
+  }
+
+  /**
    * @param {Object} tile
    * @param {Object} state
    */
@@ -362,14 +692,22 @@
       tile.on = on;
       tile.state.textContent = on && state.brightness ? state.brightness + '%' : raw;
       tile.node.setAttribute('aria-pressed', String(on));
+      if (tile.dimBtn) {
+        var isDimmable = state.dimmable === true || typeof state.brightness === 'number';
+        tile.dimBtn.hidden = !isDimmable;
+        if (isDimmable) {
+          tile.dimBtn.textContent = (on && typeof state.brightness === 'number') ? state.brightness + '%' : 'Dim';
+        }
+      }
       setTileEnabled(tile, raw === 'on' || raw === 'off');
-    } else if (kind === 'switch') {
+      syncPopupState(tile.spec.entity, state);
+    } else if (kind === 'switch' || kind === 'input_boolean') {
       on = raw === 'on';
       tile.on = on;
       tile.state.textContent = raw;
       tile.node.setAttribute('aria-pressed', String(on));
       setTileEnabled(tile, raw === 'on' || raw === 'off');
-    } else if (kind === 'scene') {
+    } else if (kind === 'scene' || kind === 'script') {
       on = raw === 'active';
       tile.state.textContent = unavailable ? raw : (on ? 'Activated' : 'Tap');
       setTileEnabled(tile, !unavailable);
@@ -390,6 +728,43 @@
     } else if (kind === 'sensor') {
       var unit = state.unit ? ' ' + state.unit : '';
       tile.state.textContent = unavailable ? raw : raw + unit;
+    } else if (kind === 'binary_sensor') {
+      on = raw === 'on';
+      tile.state.textContent = raw;
+    } else if (kind === 'input_number') {
+      var numVal = numericValue(state);
+      var numUnit = state.unit || tile.spec.unit || '';
+      var unitSuffix = numUnit ? ' ' + numUnit : '';
+      if (unavailable || numVal === null) {
+        tile.state.textContent = unavailable ? raw : '\u2014';
+      } else {
+        tile.state.textContent = String(numVal) + unitSuffix;
+      }
+      setTileEnabled(tile, !unavailable && numVal !== null);
+    } else if (kind === 'timer') {
+      on = raw === 'active';
+      tile.on = on;
+      tile.node.setAttribute('aria-pressed', String(on));
+      if (unavailable) {
+        tile.state.textContent = raw;
+        tile.sub.textContent = '';
+      } else if (on) {
+        var endMs = parseFinishesAt(state.finishes_at);
+        if (!isNaN(endMs)) {
+          tile.state.textContent = formatCountdown(endMs - Date.now());
+        } else {
+          tile.state.textContent = state.remaining || state.duration || 'Active';
+        }
+        tile.sub.textContent = 'Tap to cancel';
+      } else if (raw === 'paused') {
+        tile.state.textContent = state.remaining || state.duration || raw;
+        tile.sub.textContent = 'Paused';
+      } else {
+        tile.state.textContent = state.duration || raw;
+        tile.sub.textContent = 'Tap to start';
+      }
+      setTileEnabled(tile, !unavailable);
+      syncTimerInterval();
     }
 
     tile.node.classList.toggle('is-on', on);
@@ -440,7 +815,7 @@
     var start = tile.touched || performance.now();
     tile.touched = 0;
     var kind = tile.spec.type;
-    if (kind === 'scene') {
+    if (kind === 'scene' || kind === 'script') {
       sendCommand(entity, { action: 'turn_on' }, { state: 'active' }, { onResult: true }, start);
       setTimeout(function () {
         var entries = tiles[entity];
@@ -448,14 +823,33 @@
       }, 900);
       return;
     }
+    if (kind === 'timer') {
+      if (tile.on) {
+        sendCommand(
+          entity,
+          { action: 'cancel' },
+          { state: 'idle', duration: tile.raw.duration },
+          { state: 'idle' },
+          start
+        );
+      } else {
+        sendCommand(
+          entity,
+          { action: 'start' },
+          { state: 'active', remaining: tile.raw.remaining, duration: tile.raw.duration },
+          { state: 'active' },
+          start
+        );
+      }
+      return;
+    }
     var wanted = tile.on ? 'off' : 'on';
-    sendCommand(
-      entity,
-      { state: wanted },
-      { state: wanted, brightness: tile.raw.brightness },
-      { state: wanted },
-      start
-    );
+    var opt = { state: wanted };
+    if (kind === 'light') {
+      opt.brightness = tile.raw.brightness;
+      opt.dimmable = tile.raw.dimmable;
+    }
+    sendCommand(entity, { state: wanted }, opt, { state: wanted }, start);
   }
 
   /**
@@ -481,6 +875,13 @@
       var matched = false;
       if (typeof wait.match.temperature === 'number') {
         matched = wait.match.temperature === state.temperature;
+      } else if (typeof wait.match.value === 'number') {
+        var confirmedVal = numericValue(state);
+        matched = confirmedVal !== null && Math.abs(confirmedVal - wait.match.value) < 0.0005;
+      } else if (typeof wait.match.brightness === 'number') {
+        matched = state.state === 'on' &&
+          typeof state.brightness === 'number' &&
+          Math.abs(state.brightness - wait.match.brightness) <= 1;
       } else if (wait.match.states) {
         matched = wait.match.states.indexOf(state.state) !== -1;
       } else if (wait.match.state) {
@@ -506,14 +907,26 @@
    * @param {Function} onClick
    */
   function bindPress(target, tile, onClick) {
+    function fromNestedControl(event) {
+      if (target !== tile.node || !tile.dimBtn) return false;
+      return event.target === tile.dimBtn || tile.dimBtn.contains(event.target);
+    }
     function press(event) {
+      if (fromNestedControl(event)) return;
       if (event.type === 'mousedown' && tile.touched) return;
       tile.touched = eventTime(event);
       target.classList.add('is-down');
       timeUntilPainted('tap_feedback', tile.touched);
     }
-    function release() { target.classList.remove('is-down'); }
-    function cancel() { tile.touched = 0; release(); }
+    function release(event) {
+      if (event && fromNestedControl(event)) return;
+      target.classList.remove('is-down');
+    }
+    function cancel(event) {
+      if (event && fromNestedControl(event)) return;
+      tile.touched = 0;
+      release();
+    }
     target.addEventListener('touchstart', press);
     target.addEventListener('mousedown', press);
     target.addEventListener('touchend', release);
@@ -521,6 +934,7 @@
     target.addEventListener('touchcancel', cancel);
     target.addEventListener('mouseleave', cancel);
     target.addEventListener('click', function (event) {
+      if (fromNestedControl(event)) return;
       event.stopPropagation();
       onClick();
     });
@@ -548,7 +962,14 @@
    */
   function build(spec) {
     var kind = spec.type;
-    var interactive = kind === 'light' || kind === 'switch' || kind === 'scene';
+    var interactive = (
+      kind === 'light' ||
+      kind === 'switch' ||
+      kind === 'input_boolean' ||
+      kind === 'scene' ||
+      kind === 'script' ||
+      kind === 'timer'
+    );
     var node = document.createElement(interactive ? 'button' : 'div');
     var header = document.createElement('div');
     var typeLabel = document.createElement('span');
@@ -557,11 +978,13 @@
     var state = document.createElement('span');
     var sub = document.createElement('span');
     var controls = [];
+    var confirmBadge = null;
+    var dimBtn = null;
 
     if (interactive) node.type = 'button';
     node.className = 'tile tile-' + kind + (spec.span === 2 ? ' is-wide' : '');
     typeLabel.className = 'tile-type';
-    typeLabel.textContent = kind;
+    typeLabel.textContent = kind.replace(/_/g, ' ');
     name.className = 'name';
     name.textContent = spec.name || spec.entity;
     state.className = 'state';
@@ -569,8 +992,15 @@
 
     header.appendChild(typeLabel);
     header.appendChild(name);
+    if (needsConfirm(spec)) {
+      confirmBadge = document.createElement('span');
+      confirmBadge.className = 'tile-confirm-badge';
+      confirmBadge.textContent = 'Tap again';
+      confirmBadge.hidden = true;
+      node.appendChild(confirmBadge);
+    }
     body.appendChild(state);
-    if (kind === 'climate') body.appendChild(sub);
+    if (kind === 'climate' || kind === 'timer') body.appendChild(sub);
     node.appendChild(header);
     node.appendChild(body);
 
@@ -580,6 +1010,8 @@
       state: state,
       sub: sub,
       controls: controls,
+      confirmBadge: confirmBadge,
+      dimBtn: null,
       on: false,
       raw: { state: 'unavailable' },
       touched: 0,
@@ -588,8 +1020,25 @@
     if (!tiles[spec.entity]) tiles[spec.entity] = [];
     tiles[spec.entity].push(tile);
 
+    if (kind === 'light') {
+      dimBtn = document.createElement('button');
+      dimBtn.type = 'button';
+      dimBtn.className = 'ctrl tile-dim-btn';
+      dimBtn.textContent = 'Dim';
+      dimBtn.hidden = true;
+      dimBtn.addEventListener('click', function (event) {
+        event.stopPropagation();
+        openDimPopup(tile);
+      });
+      tile.dimBtn = dimBtn;
+      controls.push(dimBtn);
+      node.appendChild(dimBtn);
+    }
+
     if (interactive) {
-      bindPress(node, tile, function () { tap(tile); });
+      bindPress(node, tile, function () {
+        confirmOrRun(tile, 'tap', function () { tap(tile); });
+      });
     }
 
     if (kind === 'climate') {
@@ -638,13 +1087,51 @@
       climateRow.appendChild(downBtn);
       climateRow.appendChild(upBtn);
       node.appendChild(climateRow);
+    } else if (kind === 'input_number') {
+      var numRow = document.createElement('div');
+      numRow.className = 'controls';
+      var stepNumber = function (delta) {
+        var start = tile.touched || performance.now();
+        tile.touched = 0;
+        var cur = numericValue(tile.raw);
+        if (cur === null) return;
+        var numStep = (typeof tile.raw.step === 'number' && tile.raw.step > 0)
+          ? tile.raw.step
+          : (typeof spec.step === 'number' && spec.step > 0 ? spec.step : 1);
+        var next = Math.round((cur + delta * numStep) * 1000) / 1000;
+        if (typeof tile.raw.min === 'number' && next < tile.raw.min) next = tile.raw.min;
+        if (typeof tile.raw.max === 'number' && next > tile.raw.max) next = tile.raw.max;
+        next = Math.round(next * 1000) / 1000;
+        sendCommand(
+          spec.entity,
+          { action: 'set_value', value: next },
+          {
+            state: String(next),
+            value: next,
+            min: tile.raw.min,
+            max: tile.raw.max,
+            step: tile.raw.step,
+            unit: tile.raw.unit
+          },
+          { value: next },
+          start
+        );
+      };
+      var decBtn = makeControl('\u2212', tile, function () { stepNumber(-1); });
+      var incBtn = makeControl('+', tile, function () { stepNumber(1); });
+      controls.push(decBtn, incBtn);
+      numRow.appendChild(decBtn);
+      numRow.appendChild(incBtn);
+      node.appendChild(numRow);
     } else if (kind === 'cover') {
       var coverRow = document.createElement('div');
       coverRow.className = 'controls';
       var openBtn = makeControl('Open', tile, function () {
-        var start = tile.touched || performance.now();
-        tile.touched = 0;
-        sendCommand(spec.entity, { action: 'open_cover' }, { state: 'opening' }, { states: ['opening', 'open'] }, start);
+        confirmOrRun(tile, 'open', function () {
+          var start = tile.touched || performance.now();
+          tile.touched = 0;
+          sendCommand(spec.entity, { action: 'open_cover' }, { state: 'opening' }, { states: ['opening', 'open'] }, start);
+        });
       });
       var stopBtn = makeControl('Stop', tile, function () {
         var start = tile.touched || performance.now();
@@ -652,9 +1139,11 @@
         sendCommand(spec.entity, { action: 'stop_cover' }, null, { onResult: true }, start);
       });
       var closeBtn = makeControl('Close', tile, function () {
-        var start = tile.touched || performance.now();
-        tile.touched = 0;
-        sendCommand(spec.entity, { action: 'close_cover' }, { state: 'closing' }, { states: ['closing', 'closed'] }, start);
+        confirmOrRun(tile, 'close', function () {
+          var start = tile.touched || performance.now();
+          tile.touched = 0;
+          sendCommand(spec.entity, { action: 'close_cover' }, { state: 'closing' }, { states: ['closing', 'closed'] }, start);
+        });
       });
       controls.push(openBtn, stopBtn, closeBtn);
       coverRow.appendChild(openBtn);
@@ -946,6 +1435,9 @@
    * @param {Object} data
    */
   function renderWelcome(data) {
+    disarm();
+    stopTimerInterval();
+    if (previewMode && !previewInteractive) closePopup();
     activeLayoutVersion = data.layout.version || 1;
     activePageVersion = data.page_version || '';
     if (data.settings) applyAppearance(data.settings);
@@ -1063,6 +1555,8 @@
     };
     current.onclose = function () {
       clearTimeout(silence);
+      stopTimerInterval();
+      disarm();
       if (stopped) return;
       if (loaded && disconnectedAt === 0) disconnectedAt = performance.now();
       setStatus('connecting');

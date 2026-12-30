@@ -195,6 +195,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const out = panel ? { ...panel.states } : {};
     const tiles = panel?.layout?.tiles || [];
     if (!tiles.length || !this._hass?.states) return out;
+    const dimmableModes = new Set(['brightness', 'color_temp', 'hs', 'rgb', 'rgbw', 'rgbww', 'xy']);
     tiles.forEach((tile) => {
       if (out[tile.entity]) return;
       const st = this._hass.states[tile.entity];
@@ -202,9 +203,20 @@ class FlyscreenPreviewPanel extends HTMLElement {
         out[tile.entity] = { state: 'unavailable' };
         return;
       }
-      const drawn = { state: tile.type === 'scene' && st.state !== 'unavailable' ? 'ready' : st.state };
-      if (tile.type === 'light' && typeof st.attributes?.brightness === 'number') {
-        drawn.brightness = Math.max(1, Math.round((st.attributes.brightness / 255) * 100));
+      const unavailable = st.state === 'unavailable' || st.state === 'unknown';
+      const drawn = {
+        state: (tile.type === 'scene' || tile.type === 'script') && !unavailable ? 'ready' : st.state,
+      };
+      if (tile.type === 'light') {
+        if (typeof st.attributes?.brightness === 'number' && Number.isFinite(st.attributes.brightness)) {
+          drawn.brightness = Math.max(1, Math.round((st.attributes.brightness / 255) * 100));
+          drawn.dimmable = true;
+        } else if (
+          Array.isArray(st.attributes?.supported_color_modes)
+          && st.attributes.supported_color_modes.some((m) => dimmableModes.has(m))
+        ) {
+          drawn.dimmable = true;
+        }
       } else if (tile.type === 'cover' && typeof st.attributes?.current_position === 'number') {
         drawn.position = st.attributes.current_position;
       } else if (tile.type === 'climate') {
@@ -220,6 +232,33 @@ class FlyscreenPreviewPanel extends HTMLElement {
       } else if (tile.type === 'sensor') {
         const unit = tile.unit || st.attributes?.unit_of_measurement;
         if (unit) drawn.unit = String(unit);
+      } else if (tile.type === 'binary_sensor') {
+        if (typeof st.attributes?.device_class === 'string' && st.attributes.device_class.trim()) {
+          drawn.device_class = st.attributes.device_class;
+        }
+      } else if (tile.type === 'input_number') {
+        if (typeof st.attributes?.min === 'number' && Number.isFinite(st.attributes.min)) {
+          drawn.min = st.attributes.min;
+        }
+        if (typeof st.attributes?.max === 'number' && Number.isFinite(st.attributes.max)) {
+          drawn.max = st.attributes.max;
+        }
+        const rawStep = st.attributes?.step;
+        drawn.step = typeof rawStep === 'number' && Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 1.0;
+        const unit = tile.unit || st.attributes?.unit_of_measurement;
+        if (unit) drawn.unit = String(unit);
+        const parsed = typeof st.state === 'string' && st.state.trim() !== '' ? Number(st.state) : NaN;
+        if (Number.isFinite(parsed)) drawn.value = parsed;
+      } else if (tile.type === 'timer') {
+        if (typeof st.attributes?.finishes_at === 'string' && st.attributes.finishes_at) {
+          drawn.finishes_at = st.attributes.finishes_at;
+        }
+        if (st.attributes?.remaining != null && String(st.attributes.remaining)) {
+          drawn.remaining = String(st.attributes.remaining);
+        }
+        if (st.attributes?.duration != null && String(st.attributes.duration)) {
+          drawn.duration = String(st.attributes.duration);
+        }
       }
       out[tile.entity] = drawn;
     });
@@ -258,6 +297,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (cmd.brightness_pct !== undefined) wsCmd.brightness_pct = cmd.brightness_pct;
     if (cmd.temperature !== undefined) wsCmd.temperature = cmd.temperature;
     if (cmd.hvac_mode !== undefined) wsCmd.hvac_mode = cmd.hvac_mode;
+    if (cmd.value !== undefined) wsCmd.value = cmd.value;
     let ok = false;
     try {
       const res = await this._hass.callWS(wsCmd);
