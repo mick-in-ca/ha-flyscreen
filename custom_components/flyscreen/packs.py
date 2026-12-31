@@ -304,10 +304,20 @@ def _month_day(value: Any) -> str:
 
 
 _EASTER_OFFSET = vol.All(strict_int, vol.Range(min=-90, max=90))
+
+
+def _ordered_offsets(rule: dict[str, Any]) -> dict[str, Any]:
+    """Refuse an Easter range that could never match; unlike dates, offsets do not wrap."""
+    if rule.get("end", rule["start"]) < rule["start"]:
+        raise vol.Invalid("easter end must not be before start")
+    return rule
+
+
 _RULES = {
     "date": vol.Schema({vol.Required("type"): "date", vol.Required("start"): _month_day, "end": _month_day}),
-    "easter": vol.Schema(
-        {vol.Required("type"): "easter", vol.Required("start"): _EASTER_OFFSET, "end": _EASTER_OFFSET}
+    "easter": vol.All(
+        vol.Schema({vol.Required("type"): "easter", vol.Required("start"): _EASTER_OFFSET, "end": _EASTER_OFFSET}),
+        _ordered_offsets,
     ),
     "entity": vol.Schema(
         {

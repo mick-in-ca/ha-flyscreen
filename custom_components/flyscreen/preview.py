@@ -255,7 +255,7 @@ def ws_set_theme(
         vol.Required("entry_id"): str,
         vol.Optional(CONF_THEME): valid_theme_id,
         vol.Optional(CONF_COLOR_MODE): vol.In(COLOR_MODES),
-        vol.Optional(CONF_SEASON): str,
+        vol.Optional(CONF_SEASON): vol.All(str, vol.Length(max=64)),
         vol.Optional(CONF_EFFECTS): vol.In(EFFECT_MODES),
     }
 )
