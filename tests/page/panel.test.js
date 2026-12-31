@@ -1552,6 +1552,13 @@ test('Flyscreen.registerWidget loads script once, mounts alongside normal views,
   assert.equal(labelEl.textContent, 'Daily Chores: 3 (25)');
   assert.equal(capturedApi.getState('sensor.chores').attributes.points, 25);
 
+  // Mutating getState() output does not corrupt shared widget state
+  const mutated = capturedApi.getState('sensor.chores');
+  mutated.attributes.points = 9999;
+  mutated.state = 'tampered';
+  assert.equal(capturedApi.getState('sensor.chores').state, '3');
+  assert.equal(capturedApi.getState('sensor.chores').attributes.points, 25);
+
   // api.call sends widget_call over WebSocket and delivers result to callback + onResult listener
   const results = [];
   const cbResults = [];
@@ -1603,9 +1610,24 @@ test('widget api.call is a safe no-op in read-only preview mode and bridges flys
   Object.defineProperty(window, 'parent', { value: fakeParent, configurable: true });
 
   let widgetApi = null;
+  let mountCount = 0;
+  let unmountCount = 0;
+  let lastRenderedState = '';
+  let nodeRef = null;
   window.Flyscreen.registerWidget('chores', {
-    mount(_container, _config, api) {
+    mount(container, _config, api) {
+      mountCount += 1;
       widgetApi = api;
+      nodeRef = window.document.createElement('div');
+      nodeRef.className = 'preview-chore';
+      container.appendChild(nodeRef);
+    },
+    update(states) {
+      lastRenderedState = states['sensor.chores'] ? states['sensor.chores'].state : '';
+      if (nodeRef) nodeRef.textContent = lastRenderedState;
+    },
+    unmount() {
+      unmountCount += 1;
     },
   });
 
@@ -1664,6 +1686,38 @@ test('widget api.call is a safe no-op in read-only preview mode and bridges flys
     data: { type: 'flyscreen-result', id, ok: true },
   }));
   assert.deepEqual(JSON.parse(JSON.stringify(outcomes)), [{ id, ok: true }]);
+
+  // 3. State-only flyscreen-preview refresh updates mounted widget in place without unmounting
+  //    or cancelling an in-flight api.call
+  const mountsBeforeRefresh = mountCount;
+  const unmountsBeforeRefresh = unmountCount;
+  const originalNode = nodeRef;
+  const inflightId = widgetApi.call('input_boolean', 'turn_on', { entity_id: 'input_boolean.chore_1' });
+
+  window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    data: {
+      ...baseMsg,
+      interactive: true,
+      widget_states: { 'sensor.chores': { state: '5', attributes: { points: 50 } } },
+    },
+  }));
+  assert.equal(mountCount, mountsBeforeRefresh);
+  assert.equal(unmountCount, unmountsBeforeRefresh);
+  assert.equal(window.document.querySelector('.preview-chore'), originalNode);
+  assert.equal(lastRenderedState, '5');
+  assert.equal(widgetApi.getState('sensor.chores').attributes.points, 50);
+
+  // In-flight call still resolves cleanly after the in-place preview refresh
+  window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    source: fakeParent,
+    data: { type: 'flyscreen-result', id: inflightId, ok: true },
+  }));
+  assert.deepEqual(JSON.parse(JSON.stringify(outcomes)), [
+    { id, ok: true },
+    { id: inflightId, ok: true },
+  ]);
 });
 
 test('widget load error and throwing lifecycle callbacks degrade gracefully without breaking panel.js', () => {

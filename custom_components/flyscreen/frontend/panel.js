@@ -69,6 +69,8 @@
   var themeOverride = null;
   var previewMode = /[?&]preview=1(?:&|$)/.test(location.search);
   var previewInteractive = false;
+  var previewRendered = false;
+  var lastLayoutSignature = '';
   var slowFrames = 0;
   var lastFrameTime = 0;
   var frameWatchUntil = 0;
@@ -1669,6 +1671,21 @@
   }
 
   /**
+   * Deep-copies a JSON-safe widget state object so one widget cannot mutate shared state.
+   * @param {*} value
+   * @returns {*}
+   */
+  function cloneJsonValue(value) {
+    if (value === null || typeof value !== 'object') return value;
+    try {
+      return JSON.parse(JSON.stringify(value));
+    } catch (err) {
+      void err;
+      return value;
+    }
+  }
+
+  /**
    * Creates the widget API handle bound to one mounted widget view instance.
    * @param {Object} inst
    * @returns {Object}
@@ -1678,7 +1695,9 @@
       readOnly: previewMode && !previewInteractive,
       getState: function (entityId) {
         if (typeof entityId !== 'string') return null;
-        return Object.prototype.hasOwnProperty.call(widgetStates, entityId) ? widgetStates[entityId] : null;
+        return Object.prototype.hasOwnProperty.call(widgetStates, entityId)
+          ? cloneJsonValue(widgetStates[entityId])
+          : null;
       },
       call: function (domain, service, data, callback) {
         if (previewMode && !previewInteractive) return null;
@@ -1728,16 +1747,11 @@
   }
 
   /**
-   * Returns a shallow copy of widgetStates so one widget cannot mutate shared map keys.
+   * Returns a deep copy of widgetStates so a widget cannot mutate shared state objects.
    * @returns {Object}
    */
   function snapshotWidgetStates() {
-    var out = {};
-    var keys = Object.keys(widgetStates);
-    for (var i = 0; i < keys.length; i += 1) {
-      out[keys[i]] = widgetStates[keys[i]];
-    }
-    return out;
+    return cloneJsonValue(widgetStates) || {};
   }
 
   /**
@@ -2065,6 +2079,46 @@
   }
 
   /**
+   * Applies CSS, appearance, states, widget_states, and trends in place without rebuilding DOM.
+   * Used by preview/sidebar refreshes when the layout structure has not changed.
+   * @param {Object} data
+   */
+  function updatePreviewInPlace(data) {
+    if (customCssEl) {
+      customCssEl.textContent = (typeof data.custom_css === 'string') ? data.custom_css : '';
+    }
+    if (widgetCssEl) {
+      widgetCssEl.textContent = (typeof data.widget_css === 'string') ? data.widget_css : '';
+    }
+    if (data.settings) applyAppearance(data.settings);
+    applyTheme(data.settings && data.settings.theme ? data.settings.theme : (data.theme ? data.theme.id : data.layout.theme));
+
+    var states = data.states || {};
+    Object.keys(states).forEach(function (entity) {
+      var entries = tiles[entity];
+      if (previewMode && !previewInteractive) {
+        if (entries) {
+          for (var i = 0; i < entries.length; i += 1) {
+            entries[i].confirmed = states[entity];
+          }
+          draw(entity, states[entity]);
+        }
+      } else {
+        confirm(entity, states[entity]);
+      }
+    });
+    if (data.trends) drawTrends(data.trends);
+
+    widgetStates = {};
+    if (data.widget_states && typeof data.widget_states === 'object') {
+      Object.keys(data.widget_states).forEach(function (eid) {
+        widgetStates[eid] = data.widget_states[eid];
+      });
+    }
+    updateMountedWidgets();
+  }
+
+  /**
    * Draws a welcome or preview payload.
    * @param {Object} data
    */
@@ -2075,6 +2129,12 @@
     if (previewMode && !previewInteractive) closePopup();
     activeLayoutVersion = data.layout.version || 1;
     activePageVersion = data.page_version || '';
+    try {
+      lastLayoutSignature = JSON.stringify(data.layout || {});
+    } catch (err) {
+      void err;
+      lastLayoutSignature = '';
+    }
     if (customCssEl) {
       customCssEl.textContent = (typeof data.custom_css === 'string') ? data.custom_css : '';
     }
@@ -2247,9 +2307,28 @@
       if (event.origin !== location.origin) return;
       if (!event.data) return;
       if (event.data.type === 'flyscreen-preview') {
-        previewInteractive = event.data.interactive === true;
-        themeOverride = null;
-        renderWelcome(event.data);
+        var nextInteractive = event.data.interactive === true;
+        var nextLayoutSig = '';
+        try {
+          nextLayoutSig = JSON.stringify(event.data.layout || {});
+        } catch (err) {
+          void err;
+          nextLayoutSig = '';
+        }
+        if (
+          previewRendered &&
+          nextInteractive === previewInteractive &&
+          nextLayoutSig &&
+          nextLayoutSig === lastLayoutSignature
+        ) {
+          themeOverride = null;
+          updatePreviewInPlace(event.data);
+        } else {
+          previewInteractive = nextInteractive;
+          themeOverride = null;
+          renderWelcome(event.data);
+          previewRendered = true;
+        }
       } else if (
         event.data.type === 'flyscreen-result' &&
         previewInteractive &&
