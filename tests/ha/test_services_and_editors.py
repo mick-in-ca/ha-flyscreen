@@ -317,11 +317,15 @@ def test_widget_chrome44_compat_and_rollback_on_io_error(tmp_path, monkeypatch):
     clean_css = "/* display: grid; gap: 8px; */\n.box { display: block; }\n"
     assert check_widget_chrome44_compat(clean_js, clean_css) == []
 
-    # Division followed by ES6 syntax is still caught (division must not swallow code as a regex).
-    div_then_es6 = "var half = a / 2; const y = x / 3;\nwindow.Flyscreen.registerWidget('d', {});\n"
-    div_warnings = check_widget_chrome44_compat(div_then_es6, "")
-    assert len(div_warnings) == 1
-    assert "const" in div_warnings[0]
+    # Division after operands, strings, or ++ must not swallow trailing ES6 syntax as a regex literal.
+    for snippet, expected_tok in (
+        ("var half = a / 2; const y = x / 3;\nwindow.Flyscreen.registerWidget('d', {});\n", "const"),
+        ("var n = \"a\" / 2; var f = () => 1;\nwindow.Flyscreen.registerWidget('d', {});\n", "=>"),
+        ("var z = x++ / 2; let q = 1;\nwindow.Flyscreen.registerWidget('d', {});\n", "let"),
+    ):
+        div_warnings = check_widget_chrome44_compat(snippet, "")
+        assert len(div_warnings) == 1
+        assert expected_tok in div_warnings[0]
 
     # ES6+ JS and unsupported Chrome 44 CSS produce clear advisory warnings.
     es6_js = "const f = (x) => `hi ${x?.name ?? 'world'}`;\nwindow.Flyscreen.registerWidget('w', {});\n"

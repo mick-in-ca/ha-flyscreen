@@ -1671,33 +1671,15 @@ def list_installed_widgets_sync(base_dir: Path) -> list[dict[str, Any]]:
     return found
 
 
-_REGEX_PREFIX_CHARS = frozenset("(=,:[!&|?{};+*-~^%<>\n")
+_REGEX_PREFIX_CHARS = frozenset("(=,:[!&|?{};+*-~^%<>")
 _REGEX_PREFIX_KEYWORDS = frozenset({"return", "case", "throw", "in", "of", "typeof", "void", "delete", "else", "do"})
-
-
-def _can_start_regex(out: list[str]) -> bool:
-    """Return True if a '/' at the current position can start a JS regex literal."""
-    j = len(out) - 1
-    while j >= 0 and out[j] in (" ", "\t", "\r"):
-        j -= 1
-    if j < 0:
-        return True
-    ch = out[j]
-    if ch in _REGEX_PREFIX_CHARS:
-        return True
-    if ch.isalnum() or ch in ("_", "$"):
-        end = j + 1
-        while j >= 0 and (out[j].isalnum() or out[j] in ("_", "$")):
-            j -= 1
-        word = "".join(out[j + 1 : end])
-        return word in _REGEX_PREFIX_KEYWORDS
-    return False
 
 
 def _strip_js_comments_and_strings(js: str) -> tuple[str, bool]:
     """Strip JS comments, regex literals, and strings, returning (code_only, has_template_literal)."""
     out: list[str] = []
     has_template = False
+    expect_regex = True
     i = 0
     n = len(js)
     while i < n:
@@ -1714,7 +1696,7 @@ def _strip_js_comments_and_strings(js: str) -> tuple[str, bool]:
                 i += 1
             i = i + 2 if i + 1 < n else n
             out.append(" ")
-        elif ch == "/" and _can_start_regex(out):
+        elif ch == "/" and expect_regex:
             # Consume JS regex literal (respecting escapes and [...] character classes).
             i += 1
             in_class = False
@@ -1734,6 +1716,7 @@ def _strip_js_comments_and_strings(js: str) -> tuple[str, bool]:
                     break
                 i += 1
             out.append(" ")
+            expect_regex = False
         elif ch in ("'", '"'):
             quote = ch
             i += 1
@@ -1746,6 +1729,7 @@ def _strip_js_comments_and_strings(js: str) -> tuple[str, bool]:
                     break
                 i += 1
             out.append(" ")
+            expect_regex = False
         elif ch == "`":
             has_template = True
             i += 1
@@ -1758,8 +1742,33 @@ def _strip_js_comments_and_strings(js: str) -> tuple[str, bool]:
                     break
                 i += 1
             out.append(" ")
+            expect_regex = False
+        elif ch in ("+", "-") and nxt == ch:
+            # Postfix ++ / -- leaves an operand (so a following '/' is division).
+            out.append(ch)
+            out.append(nxt)
+            i += 2
+        elif ch.isalpha() or ch in ("_", "$"):
+            start = i
+            i += 1
+            while i < n and (js[i].isalnum() or js[i] in ("_", "$")):
+                i += 1
+            word = js[start:i]
+            out.append(word)
+            expect_regex = word in _REGEX_PREFIX_KEYWORDS
+        elif ch.isdigit():
+            start = i
+            i += 1
+            while i < n and (js[i].isalnum() or js[i] in (".", "_")):
+                i += 1
+            out.append(js[start:i])
+            expect_regex = False
         else:
             out.append(ch)
+            if ch in _REGEX_PREFIX_CHARS:
+                expect_regex = True
+            elif ch in (")", "]"):
+                expect_regex = False
             i += 1
     return "".join(out), has_template
 

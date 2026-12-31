@@ -1974,6 +1974,10 @@ test('bundled Lucide icons render on tiles and chips from card icon, state icon,
   assert.equal(window.FlyscreenIcons.resolve({ type: 'sensor' }, { device_class: 'temperature' }), 'thermometer');
   assert.equal(window.FlyscreenIcons.resolve({ type: 'cover' }, { device_class: 'garage' }), 'warehouse');
   assert.equal(window.FlyscreenIcons.resolve({ type: 'input_boolean' }, { icon: 'mdi:airplane' }), 'plane');
+  // Prototype keys never crash or match Object.prototype methods.
+  assert.equal(window.FlyscreenIcons.resolve({ type: 'light', icon: 'lucide:constructor' }, {}), 'lightbulb');
+  assert.equal(window.FlyscreenIcons.resolve({ type: 'light', icon: 'mdi:toString' }, {}), 'lightbulb');
+  assert.ok(window.FlyscreenIcons.createSvg('constructor', 'lucide-icon').querySelector('path'));
 
   // Dynamic state icon update swaps the SVG cleanly in place.
   const tempTile = doc.querySelector('[data-entity="sensor.temp"]');

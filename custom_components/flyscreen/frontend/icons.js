@@ -193,17 +193,22 @@
     alarm_control_panel: 'shield'
   };
 
+  function own(obj, key) {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : null;
+  }
+
   function mapIconString(raw) {
     if (typeof raw !== 'string') return null;
     var trimmed = raw.trim().toLowerCase();
     if (!trimmed) return null;
     if (trimmed.indexOf('lucide:') === 0) {
       var direct = trimmed.slice(7);
-      return ICON_DATA[direct] ? direct : null;
+      return own(ICON_DATA, direct) ? direct : null;
     }
     var name = trimmed.indexOf('mdi:') === 0 ? trimmed.slice(4) : trimmed;
-    if (MDI_EXACT[name]) return MDI_EXACT[name];
-    if (ICON_DATA[name]) return name;
+    var exact = own(MDI_EXACT, name);
+    if (exact) return exact;
+    if (own(ICON_DATA, name)) return name;
     for (var i = 0; i < KEYWORDS.length; i++) {
       if (name.indexOf(KEYWORDS[i][0]) !== -1) return KEYWORDS[i][1];
     }
@@ -216,14 +221,15 @@
     var stateIcon = state && typeof state.icon === 'string' ? mapIconString(state.icon) : null;
     if (stateIcon) return stateIcon;
     var dc = state && typeof state.device_class === 'string' ? state.device_class.toLowerCase() : '';
-    if (dc && DEVICE_CLASS_MAP[dc]) return DEVICE_CLASS_MAP[dc];
+    var dcIcon = dc ? own(DEVICE_CLASS_MAP, dc) : null;
+    if (dcIcon) return dcIcon;
     if (spec && spec.style === 'alert') return 'alert-triangle';
     var kind = spec && spec.type ? spec.type : '';
-    return DOMAIN_DEFAULT[kind] || 'activity';
+    return own(DOMAIN_DEFAULT, kind) || 'activity';
   }
 
   function createIconSvg(iconName, className) {
-    var primitives = ICON_DATA[iconName] || ICON_DATA.activity;
+    var primitives = own(ICON_DATA, iconName) || ICON_DATA.activity;
     var svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('fill', 'none');
