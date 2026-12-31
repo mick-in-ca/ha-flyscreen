@@ -1,0 +1,71 @@
+/*
+ * Example widget: a chore list that takes its look from the panel theme (fs-* classes)
+ * and its identity from the view's character (api.character).
+ *
+ * Widget config:
+ *   name: Kid's display name
+ *   character: a character ID, such as ninja or dollhouse
+ *   items: [{ entity: input_boolean.make_bed, label: Make bed }]
+ */
+(function () {
+  function word(api, key, fallback) {
+    var words = api.character && api.character.words;
+    return (words && Object.prototype.hasOwnProperty.call(words, key)) ? words[key] : fallback;
+  }
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  window.Flyscreen.registerWidget('star-chart', {
+    mount: function (container, config, api) {
+      var items = (config && config.items) || [];
+      var card = el('div', 'star-chart fs-card');
+      var title = word(api, 'title', '{name}').replace('{name}', (config && config.name) || '');
+      var refs = [];
+      var cheers = (api.character && api.character.celebrations) || ['Done!'];
+      var cheer = el('div', 'star-chart-cheer fs-badge');
+      card.appendChild(el('div', 'fs-title', title));
+      card.appendChild(el('div', 'fs-heading', word(api, 'tasks', 'Today')));
+      var bar = el('span', 'fs-bar');
+      var fill = el('span', 'fs-bar-fill');
+      bar.appendChild(fill);
+      card.appendChild(bar);
+      items.forEach(function (item) {
+        var button = el('button', 'star-chart-item fs-btn', item.label || item.entity);
+        button.type = 'button';
+        button.disabled = !!api.readOnly;
+        button.addEventListener('click', function () {
+          var state = api.getState(item.entity);
+          var done = !!state && state.state === 'on';
+          if (!done) {
+            cheer.textContent = cheers[Math.floor(Math.random() * cheers.length)];
+            cheer.hidden = false;
+          }
+          api.call('input_boolean', done ? 'turn_off' : 'turn_on', { entity_id: item.entity });
+        });
+        refs.push({ entity: item.entity, button: button });
+        card.appendChild(button);
+      });
+      cheer.hidden = true;
+      card.appendChild(cheer);
+      container.appendChild(card);
+      api.chart = { refs: refs, fill: fill };
+    },
+    update: function (states, config, api) {
+      var chart = api.chart;
+      var done = 0;
+      if (!chart) return;
+      chart.refs.forEach(function (ref) {
+        var on = !!states[ref.entity] && states[ref.entity].state === 'on';
+        if (on) done += 1;
+        ref.button.className = 'star-chart-item fs-btn' + (on ? ' is-on' : '');
+        ref.button.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      chart.fill.style.width = (chart.refs.length ? Math.round(100 * done / chart.refs.length) : 0) + '%';
+    }
+  });
+}());

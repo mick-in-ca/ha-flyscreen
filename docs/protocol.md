@@ -105,4 +105,5 @@ An HA admin can install ES5 widget scripts and optional CSS/manifest files insid
   | `fs-bar` with a `fs-bar-fill` child | progress; set the fill's `width` | |
 
   A blank theme (`base: none`) leaves these plain but usable. A theme restyles them with `body.theme-<id> .fs-card` and so on.
+- **Characters:** a view whose `config.character` names a character gets the class `character-<id>` on its container and `api.character` (`id`, `name`, and when set `accent`, `words`, `ranks`, `celebrations`; otherwise `null`). Take wording from `words` with your own fallbacks. Character CSS is served with the widget CSS and scopes itself with `body .character-<id>`. Characters are `<id>.json` + `<id>.css` files in `/config/flyscreen/characters/`, managed in the **Characters** tab or by the `flyscreen.*_character` services. `examples/widgets/star-chart.js` shows both.
 - `api` provides `getState(entityId)`, `call(domain, service, data[, callback])` (sends `widget_call` on the tablet or interactive dashboard/sidebar; safe no-op in read-only preview), `onResult(fn)` (subscribes to `{id, ok}` command outcomes and returns an unsubscribe function), and `readOnly`.

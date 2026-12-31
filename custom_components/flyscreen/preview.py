@@ -1,5 +1,6 @@
 """Authenticated Home Assistant sidebar preview for Flyscreen panels."""
 
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -41,8 +42,9 @@ from .overlay import (
     async_save_widget,
     parse_recipe_import_sync,
 )
+from .packs import KINDS, PackSourceError, delete_pack, list_packs, read_pack, save_pack
 from .panel import SIDEBAR_ICON_RE, extract_widget_call_entities, sidebar_url_path
-from .services import async_reload_all_panel_overlays, async_reload_all_panel_themes
+from .services import async_reload_all_panel_overlays, async_reload_all_panel_packs, async_reload_all_panel_themes
 from .themes import (
     ThemeSourceError,
     async_delete_theme,
@@ -943,6 +945,84 @@ async def ws_get_theme(
     connection.send_result(msg["id"], source)
 
 
+async def _async_pack_call(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    func: Any,
+    *args: Any,
+) -> tuple[bool, Any]:
+    """Run one pack operation in the executor, replying with an error when it fails."""
+    try:
+        result = await hass.async_add_executor_job(func, Path(hass.config.path(DOMAIN)), KINDS[msg["kind"]], *args)
+    except PackSourceError as err:
+        connection.send_error(msg["id"], err.code, str(err))
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_pack", str(err))
+    except OSError as err:
+        connection.send_error(msg["id"], "save_failed", str(err))
+    else:
+        return True, result
+    return False, None
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "flyscreen/list_packs", vol.Required("kind"): vol.In(KINDS)})
+@websocket_api.async_response
+async def ws_list_packs(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """List built-in and user-installed packs of one kind."""
+    ok, packs = await _async_pack_call(hass, connection, msg, list_packs)
+    if ok:
+        connection.send_result(msg["id"], {"packs": packs})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): "flyscreen/get_pack", vol.Required("kind"): vol.In(KINDS), vol.Required("pack_id"): str}
+)
+@websocket_api.async_response
+async def ws_get_pack(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Return one pack's metadata and CSS."""
+    ok, pack = await _async_pack_call(hass, connection, msg, read_pack, msg["pack_id"])
+    if ok:
+        connection.send_result(msg["id"], pack)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/save_pack",
+        vol.Required("kind"): vol.In(KINDS),
+        vol.Required("pack_id"): str,
+        vol.Required("name"): str,
+        vol.Optional("description"): str,
+        vol.Optional("css", default=""): str,
+        vol.Optional("data"): vol.Any(str, dict),
+    }
+)
+@websocket_api.async_response
+async def ws_save_pack(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Validate and save one pack, then push it to every loaded panel."""
+    fields = {key: msg[key] for key in ("name", "css", "description", "data") if key in msg}
+    ok, saved = await _async_pack_call(hass, connection, msg, partial(save_pack, **fields), msg["pack_id"])
+    if ok:
+        reloaded, failed = await async_reload_all_panel_packs(hass)
+        connection.send_result(msg["id"], {"saved": saved, "reloaded_panels": reloaded, "failed_panels": failed})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): "flyscreen/delete_pack", vol.Required("kind"): vol.In(KINDS), vol.Required("pack_id"): str}
+)
+@websocket_api.async_response
+async def ws_delete_pack(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Delete one user pack and push the change to every loaded panel."""
+    ok, deleted = await _async_pack_call(hass, connection, msg, delete_pack, msg["pack_id"])
+    if ok:
+        reloaded, failed = await async_reload_all_panel_packs(hass) if deleted else ([], [])
+        connection.send_result(msg["id"], {"deleted": deleted, "reloaded_panels": reloaded, "failed_panels": failed})
+
+
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
@@ -1064,6 +1144,10 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get_theme)
     websocket_api.async_register_command(hass, ws_save_theme)
     websocket_api.async_register_command(hass, ws_delete_theme)
+    websocket_api.async_register_command(hass, ws_list_packs)
+    websocket_api.async_register_command(hass, ws_get_pack)
+    websocket_api.async_register_command(hass, ws_save_pack)
+    websocket_api.async_register_command(hass, ws_delete_pack)
 
     if "frontend" in hass.config.components:
         from homeassistant.components import panel_custom

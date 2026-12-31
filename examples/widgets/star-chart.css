@@ -1,0 +1,5 @@
+.star-chart { max-width: 560px; margin: 0 auto; }
+.star-chart .fs-heading { margin-top: 12px; }
+.star-chart .fs-bar { margin-bottom: 12px; }
+.star-chart-item { display: block; width: 100%; margin-bottom: 8px; }
+.star-chart-cheer { margin-top: 4px; }

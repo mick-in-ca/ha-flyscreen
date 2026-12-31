@@ -150,6 +150,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
         widget_css=widget_css,
         theme_catalog=theme_catalog,
     )
+    await panel.async_load_packs()
     entry.runtime_data = panel
     entry.async_on_unload(panel.async_start())
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

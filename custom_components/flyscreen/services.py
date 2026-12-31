@@ -6,6 +6,8 @@ bind dashboards, edit overlays/CSS, manage drop-in widgets, and inspect results
 without SSH or manual file uploads.
 """
 
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
@@ -24,6 +26,7 @@ from .overlay import (
     async_save_overlay,
     async_save_widget,
 )
+from .packs import KINDS, PackKind, PackSourceError, delete_pack, list_packs, read_pack, save_pack
 from .themes import (
     ThemeSourceError,
     async_delete_theme,
@@ -79,6 +82,15 @@ SCHEMA_SAVE_WIDGET = vol.Schema(
     }
 )
 SCHEMA_THEME_ID = vol.Schema({vol.Required("id"): str})
+SCHEMA_SAVE_PACK = vol.Schema(
+    {
+        vol.Required("id"): str,
+        vol.Required("name"): str,
+        vol.Optional("description"): str,
+        vol.Optional("css", default=""): str,
+        vol.Optional("data"): vol.Any(str, dict),
+    }
+)
 SCHEMA_SAVE_THEME = vol.Schema(
     {
         vol.Required("id"): str,
@@ -159,6 +171,56 @@ async def async_reload_all_panel_themes(hass: HomeAssistant) -> tuple[list[str],
         else:
             failed.append(entry.entry_id)
     return reloaded, failed
+
+
+async def async_reload_all_panel_packs(hass: HomeAssistant) -> tuple[list[str], list[str]]:
+    """Reload installed packs on every loaded panel and push updates live."""
+    reloaded: list[str] = []
+    failed: list[str] = []
+    for entry in _loaded_entries(hass):
+        (reloaded if await entry.runtime_data.async_reload_packs() else failed).append(entry.entry_id)
+    return reloaded, failed
+
+
+def _register_pack_services(hass: HomeAssistant, kind: PackKind) -> None:
+    """Register admin-only list, get, save and delete services for one kind of pack."""
+
+    async def _run(func: Any, *args: Any) -> Any:
+        try:
+            return await hass.async_add_executor_job(func, Path(hass.config.path(DOMAIN)), kind, *args)
+        except (vol.Invalid, PackSourceError) as err:
+            raise ServiceValidationError(str(err)) from err
+        except OSError as err:
+            raise HomeAssistantError(f"Could not access {kind.plural}: {err}") from err
+
+    async def handle_list(call: ServiceCall) -> ServiceResponse:
+        await _async_require_admin(hass, call)
+        return {kind.plural: await _run(list_packs)}
+
+    async def handle_get(call: ServiceCall) -> ServiceResponse:
+        await _async_require_admin(hass, call)
+        return await _run(read_pack, call.data["id"])
+
+    async def handle_save(call: ServiceCall) -> ServiceResponse:
+        await _async_require_admin(hass, call)
+        fields = {key: value for key, value in call.data.items() if key != "id"}
+        saved = await _run(partial(save_pack, **fields), call.data["id"])
+        reloaded, failed = await async_reload_all_panel_packs(hass)
+        return {**saved, "reloaded_panels": reloaded, "failed_panels": failed}
+
+    async def handle_delete(call: ServiceCall) -> ServiceResponse:
+        await _async_require_admin(hass, call)
+        deleted = await _run(delete_pack, call.data["id"])
+        reloaded, failed = await async_reload_all_panel_packs(hass) if deleted else ([], [])
+        return {"id": call.data["id"], "deleted": deleted, "reloaded_panels": reloaded, "failed_panels": failed}
+
+    for service, handler, schema, response in (
+        (f"list_{kind.plural}", handle_list, vol.Schema({}), SupportsResponse.ONLY),
+        (f"get_{kind.name}", handle_get, SCHEMA_THEME_ID, SupportsResponse.ONLY),
+        (f"save_{kind.name}", handle_save, SCHEMA_SAVE_PACK, SupportsResponse.OPTIONAL),
+        (f"delete_{kind.name}", handle_delete, SCHEMA_THEME_ID, SupportsResponse.OPTIONAL),
+    ):
+        hass.services.async_register(DOMAIN, service, handler, schema=schema, supports_response=response)
 
 
 async def async_setup_services(hass: HomeAssistant) -> None:
@@ -435,5 +497,8 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         schema=SCHEMA_PANEL_ONLY,
         supports_response=SupportsResponse.ONLY,
     )
+
+    for kind in KINDS.values():
+        _register_pack_services(hass, kind)
 
     hass.data[DATA_SERVICES] = True

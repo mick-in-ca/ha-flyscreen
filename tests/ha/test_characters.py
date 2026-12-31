@@ -1,0 +1,136 @@
+"""Tests for pluggable characters: storage, payload, services, WebSocket and built-ins."""
+
+import json
+from pathlib import Path
+
+import pytest
+import voluptuous as vol
+from homeassistant.core import Context
+
+from custom_components.flyscreen.const import DOMAIN
+from custom_components.flyscreen.overlay import check_widget_chrome44_compat, export_recipe, validate_custom_css
+from custom_components.flyscreen.packs import (
+    CHARACTER,
+    PackSourceError,
+    apply_characters,
+    delete_pack,
+    load_catalog,
+    read_pack,
+    save_pack,
+)
+
+EXAMPLES = Path(__file__).parents[2] / "examples" / "widgets"
+
+
+@pytest.fixture(autouse=True)
+def expected_lingering_timers():
+    """Home Assistant integration tests leave harmless internal timers."""
+    return True
+
+
+def test_builtin_characters_load_and_are_protected(tmp_path):
+    """Ninja and dollhouse ship valid, scoped to their own class, and cannot be changed."""
+    catalog = load_catalog(tmp_path, CHARACTER)
+    assert sorted(catalog) == ["dollhouse", "ninja"]
+    for pack_id, pack in catalog.items():
+        assert pack["builtin"] is True
+        assert f".character-{pack_id}" in pack["css"]
+        assert check_widget_chrome44_compat("window.Flyscreen.registerWidget('x', {});", pack["css"]) == []
+    with pytest.raises(vol.Invalid, match="Built-in"):
+        save_pack(tmp_path, CHARACTER, "ninja", name="Mine")
+    with pytest.raises(vol.Invalid, match="Built-in"):
+        delete_pack(tmp_path, CHARACTER, "ninja")
+
+
+def test_custom_character_round_trip_and_guards(tmp_path):
+    """A saved character is listed, versioned, validated and deletable."""
+    data = json.dumps({"accent": "#00aa88", "words": {"title": "{name}'s ship"}, "ranks": ["Cadet"]})
+    assert (
+        save_pack(tmp_path, CHARACTER, "space", name="Space", data=data, css="body .character-space { color: red; }")[
+            "version"
+        ]
+        == 1
+    )
+    assert save_pack(tmp_path, CHARACTER, "space", name="Space 2", data=data)["version"] == 2
+    pack = read_pack(tmp_path, CHARACTER, "space")
+    assert (pack["name"], pack["css"], pack["ranks"]) == ("Space 2", "", ["Cadet"])
+
+    for bad in (
+        {"css": "@import 'https://example.com/a.css';"},
+        {"css": "body { background: url(https://example.com/a.png); }"},
+        {"data": {"accent": "red"}},
+        {"data": {"script": "alert(1)"}},
+        {"data": {"id": "other"}},
+        {"data": "[]"},
+    ):
+        with pytest.raises(vol.Invalid):
+            save_pack(tmp_path, CHARACTER, "bad", name="Bad", **bad)
+    with pytest.raises(vol.Invalid):
+        save_pack(tmp_path, CHARACTER, "../escape", name="Bad")
+
+    assert delete_pack(tmp_path, CHARACTER, "space") is True
+    with pytest.raises(PackSourceError):
+        read_pack(tmp_path, CHARACTER, "space")
+
+
+def test_apply_characters_only_touches_widget_views_that_name_one(tmp_path):
+    """Views get the character's data, and only the CSS in use is returned once."""
+    views = [
+        {"path": "a", "widget": "w", "config": {"character": "ninja"}},
+        {"path": "b", "widget": "w", "config": {"character": "ninja"}},
+        {"path": "c", "widget": "w", "config": {"character": "nobody"}},
+        {"path": "d", "sections": []},
+    ]
+    result, css = apply_characters(views, load_catalog(tmp_path, CHARACTER))
+    assert result[0]["character"]["words"]["title"] == "{name}'s dojo"
+    assert "css" not in result[0]["character"]
+    assert result[2] == views[2] and result[3] == views[3]
+    assert "character" not in views[0]
+    assert css.count("body .character-ninja {") == 1
+    assert "dollhouse" not in css
+
+
+async def test_character_services_and_ws(hass, entry, tmp_path, hass_ws_client, hass_admin_user):
+    """An admin can save, list and delete characters by service and WebSocket."""
+    hass.config.config_dir = str(tmp_path)
+    admin = Context(user_id=hass_admin_user.id)
+    saved = await hass.services.async_call(
+        DOMAIN, "save_character", {"id": "space", "name": "Space"}, blocking=True, return_response=True, context=admin
+    )
+    assert saved["reloaded_panels"] == [entry.entry_id]
+    listed = await hass.services.async_call(
+        DOMAIN, "list_characters", {}, blocking=True, return_response=True, context=admin
+    )
+    assert [item["id"] for item in listed["characters"]] == ["dollhouse", "ninja", "space"]
+
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "flyscreen/get_pack", "kind": "character", "pack_id": "space"})
+    assert (await client.receive_json())["result"]["name"] == "Space"
+    await client.send_json_auto_id(
+        {"type": "flyscreen/save_pack", "kind": "character", "pack_id": "ninja", "name": "x"}
+    )
+    assert (await client.receive_json())["error"]["code"] == "invalid_pack"
+    await client.send_json_auto_id({"type": "flyscreen/delete_pack", "kind": "character", "pack_id": "space"})
+    assert (await client.receive_json())["result"]["deleted"] is True
+
+
+def test_example_widget_is_chrome44_safe():
+    """The shipped example passes the same checks as an installed widget."""
+    js = (EXAMPLES / "star-chart.js").read_text(encoding="utf-8")
+    css = (EXAMPLES / "star-chart.css").read_text(encoding="utf-8")
+    assert validate_custom_css(css)[0] is not None
+    assert check_widget_chrome44_compat(js, css) == []
+
+
+def test_recipe_keeps_builtin_character_ids_only():
+    """A shared recipe keeps a built-in character but redacts a household's own."""
+    overlay = {
+        "version": 1,
+        "widget_views": [
+            {"path": "a", "title": "A", "widget": "w", "config": {"character": "ninja", "name": "Sky"}},
+            {"path": "b", "title": "B", "widget": "w", "config": {"character": "our-dog"}},
+        ],
+    }
+    recipe = export_recipe({"layout": {"version": 1, "tiles": []}}, overlay)["yaml"]
+    assert "ninja" in recipe
+    assert "our-dog" not in recipe and "Sky" not in recipe

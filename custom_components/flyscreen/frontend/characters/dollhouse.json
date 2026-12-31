@@ -1,0 +1,27 @@
+{
+  "id": "dollhouse",
+  "version": 1,
+  "name": "Dollhouse",
+  "accent": "#d63f7a",
+  "description": "Rosy rooftops: jobs, treats and hearts.",
+  "words": {
+    "title": "{name}'s dollhouse",
+    "tasks": "Today's jobs",
+    "bonus": "Special jobs",
+    "rewards": "Treat jar",
+    "points": "hearts",
+    "empty": "All tidy!"
+  },
+  "ranks": [
+    "Helper",
+    "Decorator",
+    "Designer",
+    "Architect",
+    "House captain"
+  ],
+  "celebrations": [
+    "Lovely!",
+    "Ta-da!",
+    "So tidy!"
+  ]
+}

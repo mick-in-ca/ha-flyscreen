@@ -1,0 +1,29 @@
+{
+  "id": "ninja",
+  "version": 1,
+  "name": "Ninja",
+  "accent": "#2f7fd1",
+  "description": "Mountain dojo: missions, training and belts.",
+  "words": {
+    "title": "{name}'s dojo",
+    "tasks": "Training",
+    "bonus": "Bonus missions",
+    "rewards": "Treasure vault",
+    "points": "stars",
+    "empty": "Training complete!"
+  },
+  "ranks": [
+    "White belt",
+    "Yellow belt",
+    "Orange belt",
+    "Green belt",
+    "Blue belt",
+    "Brown belt",
+    "Black belt"
+  ],
+  "celebrations": [
+    "Hi-yah!",
+    "Swift!",
+    "Well done, ninja!"
+  ]
+}
