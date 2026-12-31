@@ -86,6 +86,7 @@ First real tablet run over Wi-Fi against local test Home Assistant (`just dev`) 
      - *Done when:* a real multi-section wall dashboard gets full overlay styling without modifying HA Storage config, and automated tests verify overlay matching, CSS sanitization, and privacy scrubbing on export.
    - **4h — Drop-in widget hook (done):** lightweight `Flyscreen.registerWidget(...)` contract for admin-installed ES5 JS/CSS views in `/config/flyscreen/widgets/`, with entity/service access granted in server-side panel config and strictly intersected server-side with any widget declaration.
      - *Done when:* a drop-in widget runs on Android 6 WebView within the Chrome 44 baseline, and tests confirm calls outside the server-side panel allowlist are rejected.
+   - **4i — In-HA overlay/widget editing & admin HA services (`ha-mcp` ready) (done):** admin-only `Overlay` (YAML + custom CSS + recipe import) and `Widgets` (create/edit/delete) tabs inside the Flyscreen HA page, plus matching admin-only `flyscreen.*` Home Assistant services (`list_panels`, `bind_dashboard`, `get_overlay`, `set_overlay`, `list_widgets`, `get_widget`, `save_widget`, `delete_widget`, `inspect`, `export_recipe`) backed by `/config/flyscreen/` so all setup works inside HA or through `ha-mcp` without SSH or manual file uploads.
 5. **Release:** HACS packaging, signed APK, short install guide. Test a clean install from start to finish.
 
 Test against Home Assistant Container throughout.

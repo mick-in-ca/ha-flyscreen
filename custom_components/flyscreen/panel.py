@@ -1418,6 +1418,42 @@ class Panel:
             custom_css=self._custom_css,
         )
 
+    async def async_reload_overlay(self) -> bool:
+        """Reload overlay YAML, custom CSS and drop-in widgets for this panel and push live.
+
+        Works for both dashboard-bound panels and unbound fallback panels.
+        """
+        if self.dashboard:
+            return await self._async_reload_bound_dashboard(self.dashboard, expected_gen=self._dashboard_generation)
+        expected_gen = self._dashboard_generation
+        loaded = await async_load_layout(self.hass, self.entry, fallback=True)
+        if loaded is None or self._dashboard_generation != expected_gen or self.dashboard:
+            return False
+        layout, _theme = loaded
+        try:
+            overlay_result = await async_load_overlay(self.hass, self.entry)
+            if self._dashboard_generation != expected_gen or self.dashboard:
+                return False
+            explicit_theme = explicit_entry_theme(self.entry)
+            eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
+            layout, matched_rules, unmatched_rules, extra_warnings = apply_overlay_to_standalone_layout(
+                layout, eff_overlay, explicit_theme=explicit_theme
+            )
+            theme = await async_load_theme(self.hass, explicit_theme or layout["theme"])
+        except Exception as err:
+            _LOGGER.warning("Keeping existing layout for %s after overlay reload failed: %s", self.entry.title, err)
+            return False
+        if self._dashboard_generation != expected_gen or self.dashboard:
+            return False
+        self._set_overlay_state(
+            overlay_result,
+            matched_rules=matched_rules,
+            unmatched_rules=unmatched_rules,
+        )
+        self._diagnostics = _merge_warnings(_empty_diagnostics(), [*self._overlay_warnings, *extra_warnings])
+        self._async_apply_layout(layout, theme)
+        return True
+
     async def async_reload_layout(self) -> bool:
         """Reload the bound Lovelace dashboard (force=True) or disk layout and push live.
 
