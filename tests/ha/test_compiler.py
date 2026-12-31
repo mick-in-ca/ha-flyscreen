@@ -1283,6 +1283,16 @@ def test_compile_executable_tap_actions_and_reject_unsafe():
                                     "target": {"entity_id": "light.sofa"},
                                 },
                             },
+                            {
+                                "type": "tile",
+                                "entity": "sensor.bad_conflict",
+                                "tap_action": {
+                                    "action": "perform-action",
+                                    "perform_action": "script.turn_on",
+                                    "data": {"entity_id": "script.a"},
+                                    "target": {"entity_id": "script.b"},
+                                },
+                            },
                         ],
                     }
                 ],
@@ -1318,6 +1328,7 @@ def test_compile_executable_tap_actions_and_reject_unsafe():
         "sensor.bad_area",
         "sensor.bad_wildcard",
         "sensor.bad_mismatch",
+        "sensor.bad_conflict",
     ):
         assert "tap_action" not in by_entity[bad_eid]
     warnings = result["diagnostics"]["warnings"]

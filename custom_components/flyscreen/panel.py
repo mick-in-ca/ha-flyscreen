@@ -88,6 +88,7 @@ from .const import (
     MAX_WIDGET_CALL_DATA_BYTES,
     MAX_WIDGET_ENTITIES,
     MAX_WIDGET_STATE_BYTES,
+    MAX_WIDGET_STATES_TOTAL_BYTES,
     SEASONS,
     SPARKLINE_TYPES,
     THEMES,
@@ -1140,7 +1141,19 @@ class Panel:
         }
 
     def _widget_states(self) -> dict[str, Any]:
-        return {entity: describe_widget_state(self.hass.states.get(entity)) for entity in self._widget_entities}
+        out: dict[str, Any] = {}
+        total_bytes = 2
+        for entity in self._widget_entities:
+            described = describe_widget_state(self.hass.states.get(entity))
+            encoded = json.dumps({entity: described}, separators=(",", ":")).encode("utf-8")
+            if total_bytes + len(encoded) <= MAX_WIDGET_STATES_TOTAL_BYTES:
+                out[entity] = described
+                total_bytes += len(encoded)
+            else:
+                minimal = {"state": described["state"], "attributes": {}, "truncated": True}
+                out[entity] = minimal
+                total_bytes += len(json.dumps({entity: minimal}, separators=(",", ":")).encode("utf-8"))
+        return out
 
     @callback
     def async_update_settings(self, **changes: Any) -> None:

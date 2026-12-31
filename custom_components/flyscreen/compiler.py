@@ -99,7 +99,7 @@ def _sanitize_tap_value(value: Any, *, depth: int = 0) -> tuple[bool, Any]:
     if value is None or type(value) is bool or isinstance(value, (int, str)):
         return True, value
     if isinstance(value, float):
-        return (math.isfinite(value), value) if math.isfinite(value) else (False, None)
+        return (True, value) if math.isfinite(value) else (False, None)
     if isinstance(value, list):
         if len(value) > _MAX_TAP_ACTION_DATA_ITEMS:
             return False, None
@@ -219,7 +219,7 @@ def resolve_compiled_tap_action(
 
 
 def _merge_raw_action_data(raw: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
-    """Merge HA tap_action target and data/service_data into one sanitized dict."""
+    """Merge HA tap_action target and data/service_data, rejecting duplicate entity_id sources."""
     merged: dict[str, Any] = {}
     for source_key in ("service_data", "data"):
         raw_source = raw.get(source_key)
@@ -230,6 +230,8 @@ def _merge_raw_action_data(raw: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         ok, clean_source = _sanitize_tap_value(raw_source)
         if not ok or not isinstance(clean_source, dict):
             return False, {}
+        if "entity_id" in clean_source and "entity_id" in merged:
+            return False, {}
         merged.update(clean_source)
 
     raw_target = raw.get("target")
@@ -238,6 +240,8 @@ def _merge_raw_action_data(raw: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
             return False, {}
         for key, val in raw_target.items():
             if not isinstance(key, str) or key != "entity_id":
+                return False, {}
+            if "entity_id" in merged:
                 return False, {}
             ok, clean_val = _sanitize_tap_value(val)
             if not ok:
