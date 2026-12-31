@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import itertools
 import json
 import logging
 import math
@@ -112,6 +113,7 @@ _FORBIDDEN_WIDGET_TARGET_KEYS = frozenset({"area_id", "device_id", "floor_id", "
 _MAX_WIDGET_ATTR_DEPTH = 6
 _MAX_WIDGET_ATTR_KEYS = 100
 _MAX_WIDGET_ATTR_ITEMS = 200
+_WIDGET_LOAD_SEQ = itertools.count(1)
 
 
 def sidebar_url_path(entry_id: str) -> str:
@@ -498,6 +500,19 @@ class Connection:
         """Wrap a socket that has already said hello."""
         self.socket = socket
         self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(MAX_QUEUED)
+        self._inflight_widget_calls: int = 0
+
+    def acquire_widget_call_slot(self, limit: int) -> bool:
+        """Reserve an in-flight widget_call slot if below limit."""
+        if self._inflight_widget_calls >= limit:
+            return False
+        self._inflight_widget_calls += 1
+        return True
+
+    def release_widget_call_slot(self) -> None:
+        """Release a previously reserved in-flight widget_call slot."""
+        if self._inflight_widget_calls > 0:
+            self._inflight_widget_calls -= 1
 
     @callback
     def send(self, message: dict[str, Any]) -> None:
@@ -611,6 +626,7 @@ class Panel:
         self._widget_specs: list[dict[str, Any]] = []
         self._widget_views: list[dict[str, Any]] = []
         self._widget_scripts: dict[str, str] = {}
+        self._widget_scripts_rev: int = 0
         self._widget_css: str = ""
         self._widget_entities: list[str] = []
         self._widget_entities_set: frozenset[str] = frozenset()
@@ -634,6 +650,13 @@ class Panel:
     def widget_script(self, name: str) -> str | None:
         """Return validated JS source for an actively enabled widget on this panel, or None."""
         return self._widget_scripts.get(name)
+
+    def widget_script_info(self, name: str) -> tuple[int, str] | None:
+        """Return (load_revision, js_source) for an actively enabled widget, or None."""
+        script = self._widget_scripts.get(name)
+        if script is None:
+            return None
+        return (self._widget_scripts_rev, script)
 
     def widget_view_entities(self, path: str, widget: str | None = None) -> list[str]:
         """Return effective allowed entities for one widget view (matching path and optional widget name)."""
@@ -684,6 +707,7 @@ class Panel:
         self._widget_specs = specs
         self._widget_views = copy.deepcopy(list(widget_views)) if widget_views else []
         self._widget_scripts = scripts
+        self._widget_scripts_rev = next(_WIDGET_LOAD_SEQ)
         self._widget_css = widget_css if isinstance(widget_css, str) else ""
         self._widget_entities = entities
         self._widget_entities_set = frozenset(entities)

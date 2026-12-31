@@ -70,7 +70,7 @@ def _filter_views_for_read(
             continue
         if isinstance(view.get("widget"), str):
             allowed = panel.widget_view_entities(str(view.get("path", "")), view["widget"]) if panel is not None else []
-            if not allowed or any(can_read(entity_id) for entity_id in allowed):
+            if allowed and any(can_read(entity_id) for entity_id in allowed):
                 filtered_views.append(view)
             continue
         filtered_sections: list[dict[str, Any]] = []

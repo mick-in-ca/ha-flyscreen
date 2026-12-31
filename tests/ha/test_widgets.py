@@ -27,6 +27,7 @@ from custom_components.flyscreen.const import (
     MAX_WIDGET_MANIFEST_BYTES,
     MAX_WIDGET_STATE_BYTES,
 )
+from custom_components.flyscreen.http import MAX_INFLIGHT_WIDGET_CALLS
 from custom_components.flyscreen.overlay import (
     OVERLAY_SCHEMA,
     export_recipe,
@@ -1082,3 +1083,175 @@ async def test_widget_view_merges_with_bound_dashboard_and_reloads_cleanly(hass,
     assert "widget_states" not in updated
     assert (await client.get("/flyscreen/widgets/board.js")).status == 404
     await socket.close()
+
+
+async def test_widget_call_handles_unexpected_exception_and_inflight_limit(hass, tmp_path, hass_client_no_auth):
+    """Unexpected service exceptions still reply ok=False, and excess concurrent widget_calls are capped."""
+    hass.config.config_dir = str(tmp_path)
+    flyscreen_dir = tmp_path / "flyscreen"
+    widgets_dir = flyscreen_dir / "widgets"
+    widgets_dir.mkdir(parents=True)
+    (widgets_dir / "runner.js").write_text("Flyscreen.registerWidget('runner', {});\n", encoding="utf-8")
+    (flyscreen_dir / "panel-cap.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "widget_views": [
+                    {
+                        "path": "runner",
+                        "title": "Runner",
+                        "widget": "runner",
+                        "allow": {
+                            "entities": [],
+                            "services": ["notify.boom", "notify.slow"],
+                        },
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    gate = asyncio.Event()
+    started = asyncio.Event()
+    started_count = 0
+
+    async def boom_service(_call):
+        raise ValueError("unexpected handler crash")
+
+    async def slow_service(_call):
+        nonlocal started_count
+        started_count += 1
+        if started_count >= MAX_INFLIGHT_WIDGET_CALLS:
+            started.set()
+        await gate.wait()
+
+    hass.services.async_register("notify", "boom", boom_service)
+    hass.services.async_register("notify", "slow", slow_service)
+    hass.states.async_set(LIGHT, "off")
+
+    cfg = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="panel-cap",
+        title="Cap Panel",
+        data={
+            CONF_HOST: "192.0.2.33",
+            CONF_KEY_HASH: hash_key(KEY),
+            CONF_LIGHT: LIGHT,
+            "model": "Tablet",
+            "app_version": "0.1.0",
+        },
+    )
+    cfg.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+
+    _client, socket, _welcome = await _connect_tablet(hass_client_no_auth)
+
+    # 1. Unexpected ValueError still replies ok=False and releases the slot
+    await socket.send_json(
+        {"type": "widget_call", "id": 1, "widget": "runner", "domain": "notify", "service": "boom", "data": {}}
+    )
+    assert await _recv_with_timeout(socket) == {"type": "result", "id": 1, "ok": False}
+
+    # 2. Fill all in-flight slots, then verify the next call is rejected immediately with ok=False
+    for req_id in range(10, 10 + MAX_INFLIGHT_WIDGET_CALLS):
+        await socket.send_json(
+            {"type": "widget_call", "id": req_id, "widget": "runner", "domain": "notify", "service": "slow", "data": {}}
+        )
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+
+    overflow_id = 10 + MAX_INFLIGHT_WIDGET_CALLS
+    await socket.send_json(
+        {
+            "type": "widget_call",
+            "id": overflow_id,
+            "widget": "runner",
+            "domain": "notify",
+            "service": "slow",
+            "data": {},
+        }
+    )
+    assert await _recv_with_timeout(socket) == {"type": "result", "id": overflow_id, "ok": False}
+
+    # Release blocked calls and verify all complete and slots recover
+    gate.set()
+    results = {}
+    for _ in range(MAX_INFLIGHT_WIDGET_CALLS):
+        msg = await _recv_with_timeout(socket, wait_seconds=2.0)
+        results[msg["id"]] = msg["ok"]
+    assert all(results[req_id] is True for req_id in range(10, 10 + MAX_INFLIGHT_WIDGET_CALLS))
+
+    # Subsequent call succeeds after slots are released
+    await socket.send_json(
+        {"type": "widget_call", "id": 99, "widget": "runner", "domain": "notify", "service": "slow", "data": {}}
+    )
+    assert await _recv_with_timeout(socket) == {"type": "result", "id": 99, "ok": True}
+    await socket.close()
+
+
+async def test_sidebar_hides_empty_allowlist_widget_from_non_admin(hass, tmp_path, hass_ws_client):
+    """Widget views with empty entity allowlists are visible to admins but hidden from non-admin sidebar users."""
+    hass.config.config_dir = str(tmp_path)
+    flyscreen_dir = tmp_path / "flyscreen"
+    widgets_dir = flyscreen_dir / "widgets"
+    widgets_dir.mkdir(parents=True)
+    (widgets_dir / "admin_note.js").write_text("Flyscreen.registerWidget('admin_note', {});\n", encoding="utf-8")
+    (widgets_dir / "admin_note.css").write_text(".note { color: red; }\n", encoding="utf-8")
+    (flyscreen_dir / "panel-empty-allow.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "widget_views": [
+                    {
+                        "path": "notes",
+                        "title": "Admin Notes",
+                        "widget": "admin_note",
+                        "config": {"note": "Private household config"},
+                        "allow": {"entities": [], "services": ["notify.send"]},
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    hass.states.async_set(LIGHT, "off")
+    cfg = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="panel-empty-allow",
+        title="Notes Panel",
+        data={
+            CONF_HOST: "192.0.2.34",
+            CONF_KEY_HASH: hash_key(KEY),
+            CONF_LIGHT: LIGHT,
+            "model": "Tablet",
+            "app_version": "0.1.0",
+        },
+        options={CONF_SIDEBAR_ENABLED: True, CONF_SIDEBAR_ADMIN_ONLY: False},
+    )
+    cfg.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+
+    admin_ws = await hass_ws_client(hass)
+    _, user_ws = await _create_non_admin_ws(
+        hass,
+        hass_ws_client,
+        {"entities": {"entity_ids": {LIGHT: {POLICY_READ: True, POLICY_CONTROL: True}}}},
+    )
+
+    # Admin receives the empty-allowlist widget view and its CSS
+    await admin_ws.send_json({"id": 1, "type": "flyscreen/sidebar_panel", "entry_id": cfg.entry_id})
+    admin_res = (await admin_ws.receive_json())["result"]
+    assert any(v.get("widget") == "admin_note" for v in admin_res["layout"]["views"])
+    assert admin_res["widget_css"] == ".note { color: red; }\n"
+
+    # Non-admin does NOT receive the empty-allowlist widget view, its config, or its CSS
+    await user_ws.send_json({"id": 2, "type": "flyscreen/sidebar_panel", "entry_id": cfg.entry_id})
+    user_res = (await user_ws.receive_json())["result"]
+    assert not any(v.get("widget") == "admin_note" for v in user_res["layout"].get("views", []))
+    assert user_res["widget_css"] == ""
+    assert "Private household config" not in json.dumps(user_res)
