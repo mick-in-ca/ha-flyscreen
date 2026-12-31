@@ -335,7 +335,8 @@ def _schedule(value: Any) -> list[dict[str, Any]]:
         raise vol.Invalid("schedule must be a list of at most 16 rules")
     result = []
     for rule in value:
-        schema = _RULES.get(rule.get("type")) if isinstance(rule, dict) else None
+        kind = rule.get("type") if isinstance(rule, dict) else None
+        schema = _RULES.get(kind) if isinstance(kind, str) else None
         if schema is None:
             raise vol.Invalid("each schedule rule needs type date, easter or entity")
         result.append(schema(rule))

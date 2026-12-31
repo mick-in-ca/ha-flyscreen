@@ -76,6 +76,7 @@ def test_override_and_restore_builtin_and_bad_input(tmp_path):
         {"type": "easter", "start": 5, "end": -2},
         {"type": "entity", "entity_id": "not-an-entity"},
         {"type": "cron"},
+        {"type": ["date"]},
         "daily",
     ):
         with pytest.raises(vol.Invalid):
