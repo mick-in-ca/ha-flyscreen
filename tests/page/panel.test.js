@@ -67,6 +67,17 @@ function connected(welcome = WELCOME) {
 beforeEach(() => boot());
 afterEach(() => window.close());
 
+test('every shared widget class is styled plain and by both built-in themes', () => {
+  ['fs-card', 'fs-title', 'fs-heading', 'fs-btn', 'fs-badge', 'fs-muted', 'fs-bar', 'fs-bar-fill'].forEach((name) => {
+    assert.match(cssSource, new RegExp('^\\.' + name + ' \\{', 'm'), name + ' base');
+  });
+  ['fs-card', 'fs-heading', 'fs-btn', 'fs-badge', 'fs-bar', 'fs-bar-fill'].forEach((name) => {
+    ['comic', 'minimal'].forEach((theme) => {
+      assert.ok(cssSource.includes('body.theme-' + theme + ' .' + name), theme + ' ' + name);
+    });
+  });
+});
+
 test('scripts are ES5, which every Android 6 WebView can run', () => {
   acorn.parse(iconsSource, { ecmaVersion: 5 });
   acorn.parse(source, { ecmaVersion: 5 });

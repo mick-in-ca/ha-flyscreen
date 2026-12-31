@@ -92,4 +92,17 @@ An HA admin can install ES5 widget scripts and optional CSS/manifest files insid
 - `GET /flyscreen/widgets/<name>.js` serves validated widget JavaScript only when `<name>` is actively enabled on at least one loaded panel, returning `404` otherwise, with `Cache-Control: no-cache` and `X-Content-Type-Options: nosniff`. Like `/flyscreen/`, this route is unauthenticated and shared across panels on the HA instance, so widget JS must contain no personal data or secrets (keep per-panel settings in overlay `config` and live data in Home Assistant entities).
 - **Trust model:** only Home Assistant administrators can install and enable widget files under `/config/flyscreen/widgets/`. On paired tablets (no HA login), the server-side allowlist intersection strictly bounds what the widget can read and invoke. Inside HA's preview and sidebar iframes, the panel page runs same-origin with Home Assistant (like custom Lovelace cards), so widget JS is trusted admin-installed code in browser sessions and must not be installed from untrusted sources.
 - Widget scripts must target the Android 6 WebView baseline (ES5 JS, Chrome 44 CSS) and register via `window.Flyscreen.registerWidget(name, { mount(container, config, api), update(states, config, api), unmount(container) })`.
+- **Follow the theme:** style widgets with the shared classes and keep widget CSS to layout and artwork. Hard-coded colors, borders and fonts in widget CSS do not change with the theme.
+
+  | Class | Use | States |
+  |---|---|---|
+  | `fs-card` | panel that groups content | |
+  | `fs-title` | the view's main title | |
+  | `fs-heading` | section heading | |
+  | `fs-btn` | anything tappable | `is-on`, `is-active`, `:disabled` |
+  | `fs-badge` | short count or label | |
+  | `fs-muted` | secondary text | |
+  | `fs-bar` with a `fs-bar-fill` child | progress; set the fill's `width` | |
+
+  A blank theme (`base: none`) leaves these plain but usable. A theme restyles them with `body.theme-<id> .fs-card` and so on.
 - `api` provides `getState(entityId)`, `call(domain, service, data[, callback])` (sends `widget_call` on the tablet or interactive dashboard/sidebar; safe no-op in read-only preview), `onResult(fn)` (subscribes to `{id, ok}` command outcomes and returns an unsubscribe function), and `readOnly`.

@@ -839,7 +839,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
         "  window.Flyscreen.registerWidget('my-widget', {",
         '    mount: function (container, config, api) {',
         "      var el = document.createElement('div');",
-        "      el.className = 'my-widget-box';",
+        "      el.className = 'my-widget-box fs-card';",
         "      el.textContent = (config && config.title) || 'Hello from widget';",
         '      container.appendChild(el);',
         '    },',
