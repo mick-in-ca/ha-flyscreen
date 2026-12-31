@@ -261,22 +261,22 @@ def unscoped_selectors(css: str, scope: str) -> list[str]:
     bad: list[str] = []
     blocks: list[bool] = []  # one entry per open block: True inside @keyframes
     prelude = ""
-    for token in _CSS_TOKEN_RE.findall(css):
-        if token.startswith("/*"):
+    for piece in _CSS_TOKEN_RE.findall(css):
+        if piece.startswith("/*"):
             continue
-        if token == "{":
+        if piece == "{":
             selector = prelude.strip()
             keyframes = selector.startswith("@") and "keyframes" in selector.split(None, 1)[0]
             if not selector.startswith("@") and not (blocks and blocks[-1]):
                 bad.extend(part.strip() for part in selector.split(",") if not inside.match(part.strip()))
             blocks.append(keyframes or bool(blocks and blocks[-1]))
             prelude = ""
-        elif token in ("}", ";"):
-            if token == "}" and blocks:
+        elif piece in ("}", ";"):
+            if piece == "}" and blocks:
                 blocks.pop()
             prelude = ""
         else:
-            prelude += token
+            prelude += piece
     return bad
 
 
