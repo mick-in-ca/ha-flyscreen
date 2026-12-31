@@ -697,7 +697,14 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._inspectData = res.inspect || null;
       this._resetRecipeExport();
       if (res.panel) this._replacePanel(res.panel);
-      if (clear) {
+      if (res.reloaded === false) {
+        this._setOverlayStatus(
+          clear
+            ? 'Overlay cleared on disk, but live reload did not complete — check Inspect.'
+            : 'Overlay saved on disk, but live reload did not complete — check Inspect.',
+          true,
+        );
+      } else if (clear) {
         this._setOverlayStatus('Overlay cleared and panel reloaded.');
       } else {
         const matched = res.inspect?.matched_rules?.length || 0;
@@ -871,7 +878,16 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._widgetSelected = res.saved?.name || name;
       this._widgetDirty = false;
       if (res.panel) this._replacePanel(res.panel);
-      this._setWidgetStatus(`Saved widget '${this._widgetSelected}' and reloaded panels.`);
+      const warns = Array.isArray(res.saved?.warnings) ? res.saved.warnings : [];
+      const failed = Array.isArray(res.failed_panels) ? res.failed_panels : [];
+      if (failed.length || warns.length) {
+        const notes = [];
+        if (failed.length) notes.push(`${failed.length} panel(s) failed to reload`);
+        if (warns.length) notes.push(warns.join(' '));
+        this._setWidgetStatus(`Saved widget '${this._widgetSelected}' with warnings: ${notes.join('; ')}`, true);
+      } else {
+        this._setWidgetStatus(`Saved widget '${this._widgetSelected}' and reloaded panels.`);
+      }
     } catch (err) {
       this._setWidgetStatus(err.message || 'Could not save widget.', true);
     } finally {
@@ -902,7 +918,15 @@ class FlyscreenPreviewPanel extends HTMLElement {
       if (cssEl) cssEl.value = '';
       if (manifestEl) manifestEl.value = '';
       if (res.panel) this._replacePanel(res.panel);
-      this._setWidgetStatus(`Deleted widget '${name}' and reloaded panels.`);
+      const failed = Array.isArray(res.failed_panels) ? res.failed_panels : [];
+      if (failed.length) {
+        this._setWidgetStatus(
+          `Deleted widget '${name}', but ${failed.length} panel(s) failed to reload.`,
+          true,
+        );
+      } else {
+        this._setWidgetStatus(`Deleted widget '${name}' and reloaded panels.`);
+      }
     } catch (err) {
       this._setWidgetStatus(err.message || 'Could not delete widget.', true);
     } finally {

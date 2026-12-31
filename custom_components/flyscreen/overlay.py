@@ -54,6 +54,25 @@ _BEHAVIOR_RE = re.compile(r"behavior\s*:")
 _FORBIDDEN_CSS_FUNC_RE = re.compile(r"(?:^|[^a-z0-9_-])(?:-webkit-image-set|image-set|image|cross-fade|src)\s*\(")
 _URL_CALL_RE = re.compile(r"url\s*\(")
 _SAFE_DATA_IMAGE_RE = re.compile(r"^data:image/(?:svg\+xml|png|webp)[;,]")
+_ES6_KEYWORD_RE = re.compile(r"\b(?:const|let|class|async)\b")
+_ES6_ARROW_RE = re.compile(r"=>")
+_ES6_OPTIONAL_CHAIN_RE = re.compile(r"\?\.")
+_ES6_NULLISH_RE = re.compile(r"\?\?")
+_CSS_CHROME44_CHECKS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"display\s*:\s*(?:inline-)?grid\b", re.IGNORECASE), "display: grid"),
+    (re.compile(r"position\s*:\s*sticky\b", re.IGNORECASE), "position: sticky"),
+    (re.compile(r"\bvar\s*\(\s*--", re.IGNORECASE), "CSS custom properties var(--...)"),
+    (re.compile(r"(?:^|[;\s{])(?:row-|column-)?gap\s*:", re.IGNORECASE), "gap:"),
+    (re.compile(r"(?:^|[;\s{])inset\s*:", re.IGNORECASE), "inset:"),
+)
+
+
+class WidgetSourceError(ValueError):
+    """Raised when reading a drop-in widget fails due to invalid name or missing files."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _strict_int(value: Any) -> int:
@@ -1303,10 +1322,12 @@ def panel_overlay_target_path(config_dir: Path, unique_id: str | None) -> Path:
     return overlay_candidate_paths(config_dir, unique_id)[0]
 
 
-def panel_css_filename(unique_id: str | None) -> str:
+def panel_css_filename(unique_id: str | None, entry_id: str | None = None) -> str:
     """Return the default per-panel custom CSS filename inside <config>/flyscreen/."""
     if unique_id and _UNIQUE_ID_RE.fullmatch(unique_id):
         return f"{unique_id}.css"
+    if entry_id and _UNIQUE_ID_RE.fullmatch(entry_id):
+        return f"{entry_id}.css"
     return "custom.css"
 
 
@@ -1462,6 +1483,8 @@ def save_overlay_sync(
     except yaml.YAMLError as err:
         raise vol.Invalid(f"Invalid YAML syntax: {err}") from err
     overlay = OVERLAY_SCHEMA(parsed)
+    if "css" in overlay:
+        _validate_css_rel_path(overlay["css"], resolved_base)
 
     final_yaml = overlay_yaml
     written_css_file = overlay.get("css", "")
@@ -1471,7 +1494,9 @@ def save_overlay_sync(
             validated_css, css_warnings = validate_custom_css(custom_css)
             if validated_css is None:
                 raise vol.Invalid("; ".join(css_warnings))
-            css_rel = overlay.get("css") or default_css_file
+            # Always write custom CSS to this panel's own default file so saving one panel
+            # never clobbers a shared CSS file referenced by other panels.
+            css_rel = default_css_file
             css_target = _validate_css_rel_path(css_rel, resolved_base)
             _resolve_safe_write_path(target_path, resolved_base)
             if "css" not in overlay:
@@ -1486,6 +1511,14 @@ def save_overlay_sync(
                     updated_overlay["css"] = css_rel
                     candidate_yaml = yaml.safe_dump(updated_overlay, sort_keys=False, allow_unicode=True)
                     OVERLAY_SCHEMA(yaml.safe_load(candidate_yaml))
+                final_yaml = candidate_yaml
+            elif overlay.get("css") != css_rel:
+                updated_overlay = dict(overlay)
+                updated_overlay["css"] = css_rel
+                candidate_yaml = yaml.safe_dump(updated_overlay, sort_keys=False, allow_unicode=True)
+                if len(candidate_yaml.encode("utf-8")) > MAX_OVERLAY_YAML_BYTES:
+                    raise vol.Invalid(f"overlay_yaml exceeds maximum size of {MAX_OVERLAY_YAML_BYTES} bytes")
+                OVERLAY_SCHEMA(yaml.safe_load(candidate_yaml))
                 final_yaml = candidate_yaml
             _atomic_write_text(css_target, validated_css, resolved_base)
             written_css_file = css_rel
@@ -1635,17 +1668,98 @@ def list_installed_widgets_sync(base_dir: Path) -> list[dict[str, Any]]:
     return found
 
 
+def _strip_js_comments_and_strings(js: str) -> tuple[str, bool]:
+    """Strip JS comments and single/double-quoted strings, returning (code_only, has_template_literal)."""
+    out: list[str] = []
+    has_template = False
+    i = 0
+    n = len(js)
+    while i < n:
+        ch = js[i]
+        nxt = js[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and js[i] != "\n":
+                i += 1
+            out.append(" ")
+        elif ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (js[i] == "*" and js[i + 1] == "/"):
+                i += 1
+            i = i + 2 if i + 1 < n else n
+            out.append(" ")
+        elif ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if js[i] == "\\":
+                    i += 2
+                    continue
+                if js[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            out.append(" ")
+        elif ch == "`":
+            has_template = True
+            i += 1
+            while i < n:
+                if js[i] == "\\":
+                    i += 2
+                    continue
+                if js[i] == "`":
+                    i += 1
+                    break
+                i += 1
+            out.append(" ")
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out), has_template
+
+
+def check_widget_chrome44_compat(js: str, css: str = "") -> list[str]:
+    """Return advisory Chrome 44 / Android 6 WebView compatibility warnings for widget JS and CSS."""
+    warnings: list[str] = []
+    code, has_template = _strip_js_comments_and_strings(js)
+    js_hits: list[str] = []
+    keywords = sorted(set(_ES6_KEYWORD_RE.findall(code)))
+    if keywords:
+        js_hits.extend(keywords)
+    if _ES6_ARROW_RE.search(code):
+        js_hits.append("arrow function (=>)")
+    if has_template:
+        js_hits.append("template literal (`...`)")
+    if _ES6_OPTIONAL_CHAIN_RE.search(code):
+        js_hits.append("optional chaining (?.)")
+    if _ES6_NULLISH_RE.search(code):
+        js_hits.append("nullish coalescing (??)")
+    if js_hits:
+        warnings.append(
+            f"Widget JS uses ES6+ syntax ({', '.join(js_hits)}) that may fail on Android 6 / Chrome 44 WebView; use ES5"
+        )
+    if "registerWidget" not in code:
+        warnings.append("Widget JS does not appear to call window.Flyscreen.registerWidget(...)")
+
+    if css:
+        css_no_comments = _CSS_COMMENT_RE.sub(" ", css)
+        css_hits = [label for pattern, label in _CSS_CHROME44_CHECKS if pattern.search(css_no_comments)]
+        if css_hits:
+            warnings.append(f"Widget CSS uses features ({', '.join(css_hits)}) unsupported on Chrome 44 WebView")
+    return warnings
+
+
 def read_widget_source_sync(base_dir: Path, name: str) -> dict[str, Any]:
     """Read one installed widget's JS, optional CSS, and optional manifest JSON text."""
     if not isinstance(name, str) or not WIDGET_NAME_RE.fullmatch(name):
-        raise ValueError("invalid_widget_name")
+        raise WidgetSourceError("invalid_widget_name", "Invalid widget name")
     widgets_dir = base_dir / WIDGETS_DIR
     if not widgets_dir.exists() or widgets_dir.is_symlink():
-        raise ValueError("widget_not_found")
+        raise WidgetSourceError("widget_not_found", "Widget not found")
     resolved_base = base_dir.resolve()
     resolved_widgets = widgets_dir.resolve()
     if resolved_widgets == resolved_base or not resolved_widgets.is_relative_to(resolved_base):
-        raise ValueError("widget_not_found")
+        raise WidgetSourceError("widget_not_found", "Widget not found")
 
     js_text, _js_warnings, js_existed = _read_widget_file(
         widgets_dir,
@@ -1655,7 +1769,7 @@ def read_widget_source_sync(base_dir: Path, name: str) -> dict[str, Any]:
         required=True,
     )
     if not js_existed or js_text is None:
-        raise ValueError("widget_not_found")
+        raise WidgetSourceError("widget_not_found", "Widget not found")
 
     css_text, _css_w, _css_existed = _read_widget_file(
         widgets_dir,
@@ -1746,29 +1860,60 @@ def save_widget_sync(
     if validated_manifest_text is not None:
         _resolve_safe_write_path(manifest_target, resolved_widgets)
 
-    _atomic_write_text(js_target, js if js.endswith("\n") else f"{js}\n", resolved_widgets)
-
-    if validated_css is not None:
-        if validated_css:
-            _atomic_write_text(
-                css_target,
-                validated_css if validated_css.endswith("\n") else f"{validated_css}\n",
-                resolved_widgets,
-            )
+    # Snapshot existing files for best-effort rollback and write manifest/CSS before JS
+    # so a new JS file is never paired with a stale wider manifest on partial failure.
+    snapshots: dict[Path, str | None] = {}
+    for path in (manifest_target, css_target, js_target):
+        if path.is_file() and not path.is_symlink():
+            try:
+                snapshots[path] = path.read_text(encoding="utf-8")
+            except OSError:
+                snapshots[path] = None
         else:
-            _safe_unlink(css_target, resolved_widgets)
+            snapshots[path] = None
 
-    if validated_manifest_text is not None:
-        if validated_manifest_text:
-            _atomic_write_text(manifest_target, validated_manifest_text, resolved_widgets)
-        else:
-            _safe_unlink(manifest_target, resolved_widgets)
+    try:
+        if validated_manifest_text is not None:
+            if validated_manifest_text:
+                _atomic_write_text(manifest_target, validated_manifest_text, resolved_widgets)
+            else:
+                _safe_unlink(manifest_target, resolved_widgets)
+
+        if validated_css is not None:
+            if validated_css:
+                _atomic_write_text(
+                    css_target,
+                    validated_css if validated_css.endswith("\n") else f"{validated_css}\n",
+                    resolved_widgets,
+                )
+            else:
+                _safe_unlink(css_target, resolved_widgets)
+
+        _atomic_write_text(js_target, js if js.endswith("\n") else f"{js}\n", resolved_widgets)
+    except OSError:
+        for path, previous in snapshots.items():
+            try:
+                if previous is None:
+                    _safe_unlink(path, resolved_widgets)
+                else:
+                    _atomic_write_text(path, previous, resolved_widgets)
+            except OSError, vol.Invalid:
+                pass
+        raise
+
+    effective_css = (
+        validated_css
+        if validated_css is not None
+        else (css_target.read_text(encoding="utf-8") if css_target.is_file() and not css_target.is_symlink() else "")
+    )
+    compat_warnings = check_widget_chrome44_compat(js, effective_css)
 
     return {
         "name": name,
         "js_bytes": js_bytes,
-        "has_css": bool((resolved_widgets / f"{name}.css").is_file()),
-        "has_manifest": bool((resolved_widgets / f"{name}.json").is_file()),
+        "has_css": bool(css_target.is_file()),
+        "has_manifest": bool(manifest_target.is_file()),
+        "warnings": compat_warnings,
     }
 
 
@@ -1807,7 +1952,7 @@ async def async_save_overlay(
     """Validate and save one panel's overlay YAML and optional custom CSS."""
     base_dir = Path(hass.config.path(LAYOUT_DIR))
     target = panel_overlay_target_path(base_dir.parent, entry.unique_id)
-    default_css = panel_css_filename(entry.unique_id)
+    default_css = panel_css_filename(entry.unique_id, entry.entry_id)
     return await hass.async_add_executor_job(
         lambda: save_overlay_sync(target, base_dir, overlay_yaml, custom_css=custom_css, default_css_file=default_css)
     )

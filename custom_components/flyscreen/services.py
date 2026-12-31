@@ -16,6 +16,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN
 from .overlay import (
+    WidgetSourceError,
     async_delete_widget,
     async_list_installed_widgets,
     async_read_overlay_source,
@@ -114,13 +115,16 @@ def _resolve_panel_entry(hass: HomeAssistant, data: dict[str, Any]) -> ConfigEnt
     raise ServiceValidationError("Multiple Flyscreen panels exist; specify entry_id or panel")
 
 
-async def async_reload_all_panel_overlays(hass: HomeAssistant) -> list[str]:
-    """Reload overlays and drop-in widgets on every loaded Flyscreen panel."""
+async def async_reload_all_panel_overlays(hass: HomeAssistant) -> tuple[list[str], list[str]]:
+    """Reload overlays and drop-in widgets on every loaded panel, returning (reloaded, failed)."""
     reloaded: list[str] = []
+    failed: list[str] = []
     for entry in _loaded_entries(hass):
         if await entry.runtime_data.async_reload_overlay():
             reloaded.append(entry.entry_id)
-    return reloaded
+        else:
+            failed.append(entry.entry_id)
+    return reloaded, failed
 
 
 async def async_setup_services(hass: HomeAssistant) -> None:
@@ -191,10 +195,11 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         except OSError as err:
             raise HomeAssistantError(f"Could not write overlay file: {err}") from err
         panel = entry.runtime_data
-        await panel.async_reload_overlay()
+        reloaded = await panel.async_reload_overlay()
         inspect = panel.inspect_data()
         return {
             "entry_id": entry.entry_id,
+            "reloaded": reloaded,
             "deleted": saved["deleted"],
             "path": saved["path"],
             "css_file": saved["css_file"],
@@ -213,7 +218,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         await _async_require_admin(hass, call)
         try:
             return await async_read_widget_source(hass, call.data["name"])
-        except ValueError as err:
+        except WidgetSourceError as err:
             raise ServiceValidationError(str(err)) from err
 
     async def handle_save_widget(call: ServiceCall) -> ServiceResponse:
@@ -230,8 +235,8 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             raise ServiceValidationError(str(err)) from err
         except OSError as err:
             raise HomeAssistantError(f"Could not save widget: {err}") from err
-        reloaded = await async_reload_all_panel_overlays(hass)
-        return {**saved, "reloaded_panels": reloaded}
+        reloaded, failed = await async_reload_all_panel_overlays(hass)
+        return {**saved, "reloaded_panels": reloaded, "failed_panels": failed}
 
     async def handle_delete_widget(call: ServiceCall) -> ServiceResponse:
         await _async_require_admin(hass, call)
@@ -241,8 +246,13 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             raise ServiceValidationError(str(err)) from err
         except OSError as err:
             raise HomeAssistantError(f"Could not delete widget: {err}") from err
-        reloaded = await async_reload_all_panel_overlays(hass) if deleted else []
-        return {"name": call.data["name"], "deleted": deleted, "reloaded_panels": reloaded}
+        reloaded, failed = await async_reload_all_panel_overlays(hass) if deleted else ([], [])
+        return {
+            "name": call.data["name"],
+            "deleted": deleted,
+            "reloaded_panels": reloaded,
+            "failed_panels": failed,
+        }
 
     async def handle_inspect(call: ServiceCall) -> ServiceResponse:
         await _async_require_admin(hass, call)

@@ -17,6 +17,8 @@ from custom_components.flyscreen.const import CONF_KEY_HASH, CONF_LIGHT, DOMAIN
 from custom_components.flyscreen.overlay import (
     MAX_OVERLAY_YAML_BYTES,
     MAX_WIDGET_JS_BYTES,
+    WidgetSourceError,
+    check_widget_chrome44_compat,
     delete_widget_sync,
     list_installed_widgets_sync,
     panel_css_filename,
@@ -125,6 +127,20 @@ def test_save_and_read_overlay_preserves_comments_and_manages_css(tmp_path):
     # Clearing custom_css when YAML pointed at a shared CSS file unlinks the YAML key only.
     shared_css = base_dir / "shared.css"
     shared_css.write_text(".tile { color: #fff; }\n", encoding="utf-8")
+    # Writing custom_css when YAML points at a shared CSS file writes only to this panel's own CSS file.
+    isolated = save_overlay_sync(
+        target,
+        base_dir,
+        "version: 1\ncss: shared.css\n",
+        custom_css=".tile { color: #0f0; }",
+        default_css_file=default_css,
+    )
+    assert isolated["css_file"] == default_css
+    assert shared_css.read_text(encoding="utf-8") == ".tile { color: #fff; }\n"
+    assert (base_dir / default_css).read_text(encoding="utf-8") == ".tile { color: #0f0; }"
+    assert yaml.safe_load(target.read_text(encoding="utf-8"))["css"] == default_css
+    assert panel_css_filename(None, "entry_abc") == "entry_abc.css"
+
     save_overlay_sync(
         target,
         base_dir,
@@ -276,6 +292,70 @@ def test_widget_storage_crud_and_security(tmp_path):
     assert delete_widget_sync(base_dir, "demo_card") is True
     assert delete_widget_sync(base_dir, "demo_card") is False
     assert list_installed_widgets_sync(base_dir) == []
+
+    # Missing or invalid widget raises dedicated WidgetSourceError with code.
+    with pytest.raises(WidgetSourceError) as exc_missing:
+        read_widget_source_sync(base_dir, "demo_card")
+    assert exc_missing.value.code == "widget_not_found"
+    with pytest.raises(WidgetSourceError) as exc_invalid:
+        read_widget_source_sync(base_dir, "../bad")
+    assert exc_invalid.value.code == "invalid_widget_name"
+
+
+def test_widget_chrome44_compat_and_rollback_on_io_error(tmp_path, monkeypatch):
+    """Chrome 44 compat checker ignores strings/comments, flags ES6+/grid, and IO errors roll back."""
+    base_dir = tmp_path / "flyscreen"
+
+    # Clean ES5 widget with strings/comments containing ES6 tokens yields zero warnings.
+    clean_js = (
+        "// const notCode = () => `hi`;\n"
+        "var label = 'let x = a?.b ?? 1';\n"
+        "window.Flyscreen.registerWidget('clean', { mount: function () {} });\n"
+    )
+    clean_css = "/* display: grid; gap: 8px; */\n.box { display: block; }\n"
+    assert check_widget_chrome44_compat(clean_js, clean_css) == []
+
+    # ES6+ JS and unsupported Chrome 44 CSS produce clear advisory warnings.
+    es6_js = "const f = (x) => `hi ${x?.name ?? 'world'}`;\nwindow.Flyscreen.registerWidget('w', {});\n"
+    modern_css = ".box { display: grid; gap: 8px; color: var(--fg); }\n"
+    warnings = check_widget_chrome44_compat(es6_js, modern_css)
+    assert len(warnings) == 2
+    assert "const" in warnings[0] and "=>" in warnings[0] and "template literal" in warnings[0]
+    assert "display: grid" in warnings[1] and "gap:" in warnings[1] and "var(--...)" in warnings[1]
+
+    # Save valid initial widget, then fail the .js write and verify manifest/css roll back.
+    save_widget_sync(
+        base_dir,
+        "rollback_w",
+        SAMPLE_WIDGET_JS,
+        css=".v1 { color: #111; }",
+        manifest={"entities": ["light.sofa"]},
+    )
+
+    from custom_components.flyscreen import overlay as overlay_mod
+
+    real_write = overlay_mod._atomic_write_text
+
+    def fail_on_js(target, text, resolved_base):
+        if target.name == "rollback_w.js":
+            raise OSError("disk full")
+        real_write(target, text, resolved_base)
+
+    monkeypatch.setattr(overlay_mod, "_atomic_write_text", fail_on_js)
+    with pytest.raises(OSError, match="disk full"):
+        save_widget_sync(
+            base_dir,
+            "rollback_w",
+            "window.Flyscreen.registerWidget('rollback_w', {});",
+            css=".v2 { color: #222; }",
+            manifest={"entities": ["switch.other"]},
+        )
+
+    # Restore real write and verify v1 manifest + CSS were rolled back intact.
+    monkeypatch.setattr(overlay_mod, "_atomic_write_text", real_write)
+    src = read_widget_source_sync(base_dir, "rollback_w")
+    assert ".v1" in src["css"]
+    assert json.loads(src["manifest"]) == {"entities": ["light.sofa"]}
 
 
 # ---------------------------------------------------------------------------
@@ -442,6 +522,7 @@ async def test_services_end_to_end_ha_mcp_workflow(hass, entry, tmp_path, hass_a
         context=admin_ctx,
         return_response=True,
     )
+    assert set_res["reloaded"] is True
     assert set_res["deleted"] is False
     assert set_res["css_file"] == "panel-0001.css"
     assert "entity: light.sofa" in set_res["matched_rules"]
@@ -620,6 +701,7 @@ async def test_editor_ws_commands_overlay_recipe_and_widgets(
     )
     res = await ws.receive_json()
     assert res["success"] is True
+    assert res["result"]["reloaded"] is True
     assert res["result"]["saved"]["css_file"] == "panel-0001.css"
     assert res["result"]["panel"]["layout"]["theme"] == "comic"
     pushed = await socket.receive_json()
@@ -690,3 +772,57 @@ async def test_editor_ws_commands_overlay_recipe_and_widgets(
         res = await ro_ws.receive_json()
         assert res["success"] is False
         assert res["error"]["code"] == "unauthorized"
+
+
+async def test_reload_failure_surfaced_in_services_and_ws(
+    hass, entry, tmp_path, hass_admin_user, hass_ws_client, monkeypatch
+):
+    """When async_reload_overlay returns False, services and WS report reloaded=False / failed_panels."""
+    hass.config.config_dir = str(tmp_path)
+    admin_ctx = Context(user_id=hass_admin_user.id)
+
+    async def fail_reload():
+        return False
+
+    monkeypatch.setattr(entry.runtime_data, "async_reload_overlay", fail_reload)
+
+    set_res = await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SET_OVERLAY,
+        {"overlay_yaml": "version: 1\ntheme: minimal\n"},
+        blocking=True,
+        context=admin_ctx,
+        return_response=True,
+    )
+    assert set_res["reloaded"] is False
+
+    save_w = await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SAVE_WIDGET,
+        {"name": "es6_demo", "js": "const x = () => 1;\nwindow.Flyscreen.registerWidget('es6_demo', {});\n"},
+        blocking=True,
+        context=admin_ctx,
+        return_response=True,
+    )
+    assert save_w["reloaded_panels"] == []
+    assert save_w["failed_panels"] == [entry.entry_id]
+    assert save_w["warnings"]
+
+    ws = await hass_ws_client(hass)
+    await ws.send_json(
+        {
+            "id": 1,
+            "type": "flyscreen/save_overlay",
+            "entry_id": entry.entry_id,
+            "overlay_yaml": "version: 1\ntheme: comic\n",
+        }
+    )
+    res = await ws.receive_json()
+    assert res["success"] is True
+    assert res["result"]["reloaded"] is False
+
+    await ws.send_json({"id": 2, "type": "flyscreen/delete_widget", "entry_id": entry.entry_id, "name": "es6_demo"})
+    res = await ws.receive_json()
+    assert res["success"] is True
+    assert res["result"]["reloaded_panels"] == []
+    assert res["result"]["failed_panels"] == [entry.entry_id]

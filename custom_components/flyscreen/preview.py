@@ -32,6 +32,7 @@ from .const import (
 from .http import ALLOWED_ACTIONS, strict_int, strict_number
 from .importer import async_list_dashboards
 from .overlay import (
+    WidgetSourceError,
     async_delete_widget,
     async_list_installed_widgets,
     async_read_overlay_source,
@@ -719,11 +720,12 @@ async def ws_save_overlay(
         connection.send_error(msg["id"], "save_failed", str(err))
         return
     panel = entry.runtime_data
-    await panel.async_reload_overlay()
+    reloaded = await panel.async_reload_overlay()
     source = await async_read_overlay_source(hass, entry)
     connection.send_result(
         msg["id"],
         {
+            "reloaded": reloaded,
             "panel": _panel_summary(entry.entry_id, entry.title, panel),
             "source": source,
             "saved": saved,
@@ -740,15 +742,19 @@ async def ws_save_overlay(
         vol.Optional("custom_css", default=""): str,
     }
 )
-@websocket_api.callback
-def ws_import_recipe(
+@websocket_api.async_response
+async def ws_import_recipe(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
     """Validate a pasted shareable recipe YAML into editable overlay text without writing disk."""
+    recipe_yaml = msg["recipe_yaml"]
+    custom_css = msg["custom_css"]
     try:
-        imported = parse_recipe_import_sync(msg["recipe_yaml"], custom_css=msg["custom_css"])
+        imported = await hass.async_add_executor_job(
+            lambda: parse_recipe_import_sync(recipe_yaml, custom_css=custom_css)
+        )
     except vol.Invalid as err:
         connection.send_error(msg["id"], "invalid_recipe", str(err))
         return
@@ -790,10 +796,8 @@ async def ws_get_widget(
     """Return one installed drop-in widget's JS, CSS and manifest text."""
     try:
         source = await async_read_widget_source(hass, msg["name"])
-    except ValueError as err:
-        code = str(err)
-        message = "Invalid widget name" if code == "invalid_widget_name" else "Widget not found"
-        connection.send_error(msg["id"], code, message)
+    except WidgetSourceError as err:
+        connection.send_error(msg["id"], err.code, str(err))
         return
     connection.send_result(msg["id"], source)
 
@@ -830,9 +834,14 @@ async def ws_save_widget(
     except OSError as err:
         connection.send_error(msg["id"], "save_failed", str(err))
         return
-    reloaded = await async_reload_all_panel_overlays(hass)
+    reloaded, failed = await async_reload_all_panel_overlays(hass)
     widgets = await async_list_installed_widgets(hass)
-    result: dict[str, Any] = {"saved": saved, "widgets": widgets, "reloaded_panels": reloaded}
+    result: dict[str, Any] = {
+        "saved": saved,
+        "widgets": widgets,
+        "reloaded_panels": reloaded,
+        "failed_panels": failed,
+    }
     entry_id = msg.get("entry_id")
     if isinstance(entry_id, str) and entry_id:
         entry = hass.config_entries.async_get_entry(entry_id)
@@ -864,9 +873,15 @@ async def ws_delete_widget(
     except OSError as err:
         connection.send_error(msg["id"], "delete_failed", str(err))
         return
-    reloaded = await async_reload_all_panel_overlays(hass) if deleted else []
+    reloaded, failed = await async_reload_all_panel_overlays(hass) if deleted else ([], [])
     widgets = await async_list_installed_widgets(hass)
-    result: dict[str, Any] = {"name": msg["name"], "deleted": deleted, "widgets": widgets, "reloaded_panels": reloaded}
+    result: dict[str, Any] = {
+        "name": msg["name"],
+        "deleted": deleted,
+        "widgets": widgets,
+        "reloaded_panels": reloaded,
+        "failed_panels": failed,
+    }
     entry_id = msg.get("entry_id")
     if isinstance(entry_id, str) and entry_id:
         entry = hass.config_entries.async_get_entry(entry_id)
