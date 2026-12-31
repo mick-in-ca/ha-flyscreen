@@ -253,6 +253,8 @@
       setThemeCss('');
     } else if (hasOwn(themeCssCache, chosen)) {
       setThemeCss(themeCssCache[chosen]);
+      // The theme may have been edited since it was cached.
+      fetchCustomThemeCss(chosen);
     } else {
       setThemeCss('');
       fetchCustomThemeCss(chosen);

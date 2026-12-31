@@ -2050,3 +2050,30 @@ test('custom pluggable theme injects #theme-css, applies base+custom classes, an
   assert.ok(!doc.body.classList.contains('theme-comic'));
   assert.equal(doc.getElementById('theme-css').textContent, 'body.theme-blank-slate { background: #000; }');
 });
+
+test('switching back to an edited custom theme in the drawer refetches its CSS', () => {
+  let served = 'body.theme-ocean { color: red; }';
+  window.XMLHttpRequest = class {
+    open() {}
+    send() {
+      this.readyState = 4;
+      this.status = 200;
+      this.responseText = served;
+      this.onreadystatechange();
+    }
+  };
+  connected({
+    ...WELCOME,
+    available_themes: [
+      { id: 'minimal', name: 'Minimal', base: 'none', builtin: true },
+      { id: 'ocean', name: 'Ocean', base: 'none', builtin: false },
+    ],
+  });
+  const doc = window.document;
+  doc.getElementById('theme-ocean-btn').click();
+  assert.equal(doc.getElementById('theme-css').textContent, served);
+  doc.getElementById('theme-minimal-btn').click();
+  served = 'body.theme-ocean { color: blue; }';
+  doc.getElementById('theme-ocean-btn').click();
+  assert.equal(doc.getElementById('theme-css').textContent, served);
+});
