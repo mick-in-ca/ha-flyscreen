@@ -276,3 +276,58 @@ delete_character:
       required: true
       selector:
         text:
+
+list_occasions:
+  name: List occasions
+  description: List built-in and installed occasions (admin only).
+
+get_occasion:
+  name: Get occasion
+  description: Return one occasion's schedule and CSS (admin only).
+  fields:
+    id:
+      name: Occasion ID
+      required: true
+      selector:
+        text:
+
+save_occasion:
+  name: Save occasion
+  description: Validate and save a occasion under /config/flyscreen/occasions/ and push it to all panels (admin only). Saving a built-in ID overrides it.
+  fields:
+    id:
+      name: Occasion ID
+      description: Safe lowercase slug. 'auto' and 'off' are reserved.
+      required: true
+      selector:
+        text:
+    name:
+      name: Display name
+      required: true
+      selector:
+        text:
+    description:
+      name: Description
+      selector:
+        text:
+    css:
+      name: CSS
+      description: Local-only Chrome 44 CSS targeting body.season-<id>.
+      selector:
+        text:
+          multiline: true
+    data:
+      name: Settings
+      description: Object or JSON string with priority, schedule and art_slots.
+      selector:
+        object:
+
+delete_occasion:
+  name: Delete occasion
+  description: Delete an installed occasion; an overridden built-in comes back (admin only).
+  fields:
+    id:
+      name: Occasion ID
+      required: true
+      selector:
+        text:

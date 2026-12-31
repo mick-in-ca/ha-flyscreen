@@ -1,0 +1,45 @@
+/* Christmas: transform and opacity animation only, no external assets or layout reflow. */
+body.season-xmas::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 16px;
+  z-index: 25;
+  pointer-events: none;
+  background-repeat: repeat-x;
+  background-size: auto 100%;
+}
+body.season-xmas::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 16'%3E%3Cpath d='M0 3q15 5 30 0t30 0' fill='none' stroke='%231a1a1a' stroke-width='1.5'/%3E%3Crect x='5.9' y='2.6' width='3.2' height='2.6' fill='%232b2b2b'/%3E%3Cellipse cx='7.5' cy='10' rx='3' ry='4.4' fill='%23d4473b' stroke='%231a1a1a' stroke-width='1'/%3E%3Crect x='20.9' y='2.6' width='3.2' height='2.6' fill='%232b2b2b'/%3E%3Cellipse cx='22.5' cy='10' rx='3' ry='4.4' fill='%23ffc72c' stroke='%231a1a1a' stroke-width='1'/%3E%3Crect x='35.9' y='2.6' width='3.2' height='2.6' fill='%232b2b2b'/%3E%3Cellipse cx='37.5' cy='10' rx='3' ry='4.4' fill='%2322c55e' stroke='%231a1a1a' stroke-width='1'/%3E%3Crect x='50.9' y='2.6' width='3.2' height='2.6' fill='%232b2b2b'/%3E%3Cellipse cx='52.5' cy='10' rx='3' ry='4.4' fill='%23fff6d0' stroke='%231a1a1a' stroke-width='1'/%3E%3C/svg%3E");
+}
+body.season-xmas.effects-on::after {
+  content: '';
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: -220px;
+  bottom: 0;
+  z-index: 20;
+  pointer-events: none;
+  opacity: 0.5;
+  will-change: transform;
+  transform: translateZ(0);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 220 220'%3E%3Cg fill='%23ffffff' stroke='%239fb5c8' stroke-width='.7'%3E%3Ccircle cx='18' cy='26' r='2.4'/%3E%3Ccircle cx='120' cy='72' r='2'/%3E%3Ccircle cx='70' cy='144' r='2.6'/%3E%3Ccircle cx='184' cy='38' r='2'/%3E%3Ccircle cx='196' cy='180' r='2.4'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 220px 220px;
+  animation: flyscreen-snow 14s linear infinite;
+}
+body.season-xmas.effects-on::before {
+  animation: flyscreen-twinkle 1.6s steps(1) infinite;
+}
+@keyframes flyscreen-twinkle {
+  0% { opacity: 1; }
+  50% { opacity: 0.72; }
+}
+@keyframes flyscreen-snow {
+  from { transform: translateY(0); }
+  to { transform: translateY(220px); }
+}
+/* Headings in widgets and dashboard sections pick up the occasion colour. */
+body.season-xmas .fs-heading,
+body.season-xmas .section-heading { box-shadow: 0 3px 0 #d4473b; }

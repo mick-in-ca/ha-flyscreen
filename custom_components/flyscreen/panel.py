@@ -90,13 +90,13 @@ from .const import (
     MAX_WIDGET_ENTITIES,
     MAX_WIDGET_STATE_BYTES,
     MAX_WIDGET_STATES_TOTAL_BYTES,
-    SEASONS,
+    SEASON_MODES,
     SPARKLINE_TYPES,
     TIMING_KINDS,
 )
 from .layout import async_load_layout, async_save_layout, default_layout, resolve_tile_names
 from .overlay import WIDGET_NAME_RE, apply_overlay, async_load_overlay, export_recipe
-from .packs import CHARACTER, apply_characters, async_load_catalog
+from .packs import CHARACTER, OCCASION, active_occasion, apply_characters, async_load_catalog, occasion_entities
 from .themes import async_load_theme_catalog, builtin_themes_catalog, is_valid_theme_id
 from .trends import async_fetch_trends
 
@@ -279,20 +279,6 @@ def _safe_int(value: Any, default: int) -> int:
         return int(value)
     except TypeError, ValueError:
         return default
-
-
-def resolve_season(setting: str, today: date | None = None) -> str:
-    """Resolve `auto` season setting from Home Assistant's local date."""
-    if setting != "auto":
-        return setting if setting in SEASONS else "off"
-    current = today or dt_util.now().date()
-    if current.month == 12:
-        return "xmas"
-    if current.month == 10 and current.day >= 15:
-        return "halloween"
-    if current.month == 4 and current.day <= 21:
-        return "easter"
-    return "off"
 
 
 def resolve_color_mode(hass: HomeAssistant, setting: str) -> str:
@@ -688,6 +674,7 @@ class Panel:
         self._widget_scripts_rev: int = 0
         self._widget_css: str = ""
         self._characters: dict[str, dict[str, Any]] = {}
+        self._occasions: dict[str, dict[str, Any]] = {}
         self._widget_entities: list[str] = []
         self._widget_entities_set: frozenset[str] = frozenset()
         self._apply_widgets_state(widgets, widget_views, widget_css)
@@ -765,6 +752,7 @@ class Panel:
             "settings": self.settings,
             "theme": self._theme_payload(),
             "theme_css": self._active_theme_css(),
+            "season_css": self._season_css(),
             "available_themes": self.available_themes_summary(),
         }
 
@@ -844,7 +832,7 @@ class Panel:
         if color_mode not in COLOR_MODES:
             color_mode = DEFAULT_COLOR_MODE
         season = opts.get(CONF_SEASON, DEFAULT_SEASON)
-        if season not in SEASONS:
+        if not self.has_season(season):
             season = DEFAULT_SEASON
         effects = opts.get(CONF_EFFECTS, DEFAULT_EFFECTS)
         if effects not in EFFECT_MODES:
@@ -854,7 +842,7 @@ class Panel:
             CONF_COLOR_MODE: color_mode,
             "effective_color_mode": resolve_color_mode(self.hass, color_mode),
             CONF_SEASON: season,
-            "effective_season": resolve_season(season),
+            "effective_season": self._effective_season(season),
             CONF_EFFECTS: effects,
             CONF_BRIGHTNESS: _safe_int(opts.get(CONF_BRIGHTNESS), DEFAULT_BRIGHTNESS),
             CONF_IDLE_TIMEOUT: _safe_int(opts.get(CONF_IDLE_TIMEOUT), DEFAULT_IDLE_TIMEOUT),
@@ -934,8 +922,19 @@ class Panel:
             self._unsub_season()
             self._unsub_season = None
         self._last_season = self.settings["effective_season"]
-        if self.settings[CONF_SEASON] == "auto":
-            self._unsub_season = async_track_time_change(self.hass, self._async_season_tick, hour=0, minute=0, second=5)
+        if self.settings[CONF_SEASON] != "auto":
+            return
+        unsubs = [async_track_time_change(self.hass, self._async_season_tick, hour=0, minute=0, second=5)]
+        entities = occasion_entities(self._occasions)
+        if entities:
+            unsubs.append(async_track_state_change_event(self.hass, entities, self._async_season_tick))
+
+        @callback
+        def _unsubscribe() -> None:
+            for unsub in unsubs:
+                unsub()
+
+        self._unsub_season = _unsubscribe
 
     def _sparkline_specs(self) -> dict[str, str]:
         return {
@@ -1228,6 +1227,7 @@ class Panel:
             "settings": effective_settings,
             "page_version": self.page_version,
             "states": self._states(),
+            "season_css": self._season_css(),
         }
         if theme_css:
             payload["theme_css"] = theme_css
@@ -1303,17 +1303,49 @@ class Panel:
         self._broadcast(self._settings_message())
         self._async_notify()
 
+    def has_season(self, season: Any) -> bool:
+        """Return True for "auto", "off" or the ID of an installed occasion."""
+        return isinstance(season, str) and (season in SEASON_MODES or season in self._occasions)
+
+    @property
+    def season_options(self) -> list[str]:
+        """Return every value the season setting accepts."""
+        return [*SEASON_MODES, *sorted(self._occasions)]
+
+    def available_occasions(self) -> list[dict[str, str]]:
+        """Return the ID and name of every installed occasion."""
+        return [{"id": key, "name": pack["name"]} for key, pack in sorted(self._occasions.items())]
+
+    def _effective_season(self, setting: str) -> str:
+        """Return the occasion to show: the setting itself, or for "auto" the one scheduled now."""
+        if setting != "auto":
+            return setting
+
+        def state_of(entity_id: str) -> str | None:
+            state = self.hass.states.get(entity_id)
+            return state.state if state is not None else None
+
+        return active_occasion(self._occasions, dt_util.now().date(), state_of)
+
+    def _season_css(self) -> str:
+        pack = self._occasions.get(self.settings["effective_season"])
+        return pack["css"] if pack else ""
+
     async def async_load_packs(self) -> bool:
-        """Read installed characters from disk. Returns False, keeping the old ones, if that fails."""
+        """Read characters and occasions from disk. Returns False, keeping the old ones, if that fails."""
         try:
-            self._characters = await async_load_catalog(self.hass, CHARACTER)
+            characters = await async_load_catalog(self.hass, CHARACTER)
+            occasions = await async_load_catalog(self.hass, OCCASION)
         except Exception as err:
-            _LOGGER.warning("Could not load Flyscreen characters for %s: %s", self.entry.title, err)
+            _LOGGER.warning("Could not load Flyscreen characters and occasions for %s: %s", self.entry.title, err)
             return False
+        self._characters, self._occasions = characters, occasions
+        if self._started:
+            self._subscribe_season()
         return True
 
     async def async_reload_packs(self) -> bool:
-        """Reload installed characters and push the result to connected pages."""
+        """Reload installed characters and occasions and push the result to connected pages."""
         if not await self.async_load_packs():
             return False
         self._broadcast(self.welcome_payload())

@@ -1,0 +1,14 @@
+{
+  "id": "halloween",
+  "version": 1,
+  "name": "Halloween",
+  "priority": 10,
+  "description": "Pumpkins. From 15 October.",
+  "schedule": [
+    {
+      "type": "date",
+      "start": "10-15",
+      "end": "10-31"
+    }
+  ]
+}

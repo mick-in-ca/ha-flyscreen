@@ -10,13 +10,22 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
-from .const import BUILTIN_CHARACTERS, DOMAIN, MAX_ART_SLOTS, MAX_THEME_CSS_BYTES, MAX_THEME_META_BYTES
+from .const import (
+    BUILTIN_CHARACTERS,
+    BUILTIN_OCCASIONS,
+    DOMAIN,
+    MAX_ART_SLOTS,
+    MAX_THEME_CSS_BYTES,
+    MAX_THEME_META_BYTES,
+    SEASON_MODES,
+)
 from .overlay import (
     _atomic_write_text,
     _resolve_safe_write_path,
@@ -280,6 +289,99 @@ def unscoped_selectors(css: str, scope: str) -> list[str]:
     return bad
 
 
+_MONTH_DAY_RE = re.compile(r"^\d\d-\d\d$")
+
+
+def _month_day(value: Any) -> str:
+    """Validate a real MM-DD date. Raises vol.Invalid."""
+    if not isinstance(value, str) or not _MONTH_DAY_RE.fullmatch(value):
+        raise vol.Invalid("expected MM-DD")
+    try:
+        date(2000, int(value[:2]), int(value[3:]))  # A leap year, so 02-29 is accepted.
+    except ValueError as err:
+        raise vol.Invalid(f"no such date {value}") from err
+    return value
+
+
+_EASTER_OFFSET = vol.All(strict_int, vol.Range(min=-90, max=90))
+_RULES = {
+    "date": vol.Schema({vol.Required("type"): "date", vol.Required("start"): _month_day, "end": _month_day}),
+    "easter": vol.Schema(
+        {vol.Required("type"): "easter", vol.Required("start"): _EASTER_OFFSET, "end": _EASTER_OFFSET}
+    ),
+    "entity": vol.Schema(
+        {
+            vol.Required("type"): "entity",
+            vol.Required("entity_id"): vol.All(str, vol.Match(r"^[a-z0-9_]+\.[a-z0-9_]+$")),
+            "state": clean_text(64),
+        }
+    ),
+}
+
+
+def _schedule(value: Any) -> list[dict[str, Any]]:
+    """Validate a list of date, easter and entity rules. Raises vol.Invalid."""
+    if not isinstance(value, list) or len(value) > 16:
+        raise vol.Invalid("schedule must be a list of at most 16 rules")
+    result = []
+    for rule in value:
+        schema = _RULES.get(rule.get("type")) if isinstance(rule, dict) else None
+        if schema is None:
+            raise vol.Invalid("each schedule rule needs type date, easter or entity")
+        result.append(schema(rule))
+    return result
+
+
+def easter_sunday(year: int) -> date:
+    """Return the date of Western Easter Sunday (the anonymous Gregorian computus)."""
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    offset = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 19 * offset) // 433
+    month = (h + offset - 7 * m + 90) // 25
+    day = (h + offset - 7 * m + 33 * month + 19) % 32
+    return date(year, month, day)
+
+
+def _rule_matches(rule: dict[str, Any], today: date, state_of: Callable[[str], str | None]) -> bool:
+    """Return whether one validated schedule rule is active today."""
+    if rule["type"] == "entity":
+        return state_of(rule["entity_id"]) == rule.get("state", "on")
+    if rule["type"] == "date":
+        start, end = rule["start"], rule.get("end", rule["start"])
+        now = today.strftime("%m-%d")
+        # A range whose end is before its start runs over New Year.
+        return start <= now <= end if start <= end else now >= start or now <= end
+    offset = (today - easter_sunday(today.year)).days
+    return rule["start"] <= offset <= rule.get("end", rule["start"])
+
+
+def active_occasion(catalog: dict[str, dict[str, Any]], today: date, state_of: Callable[[str], str | None]) -> str:
+    """Return the ID of the highest-priority occasion with a matching rule, or "off"."""
+    matching = [
+        (-pack.get("priority", 0), pack_id)
+        for pack_id, pack in catalog.items()
+        if any(_rule_matches(rule, today, state_of) for rule in pack.get("schedule", ()))
+    ]
+    return min(matching)[1] if matching else "off"
+
+
+def occasion_entities(catalog: dict[str, dict[str, Any]]) -> list[str]:
+    """Return every entity an occasion's schedule watches."""
+    return sorted(
+        {
+            rule["entity_id"]
+            for pack in catalog.values()
+            for rule in pack.get("schedule", ())
+            if rule["type"] == "entity"
+        }
+    )
+
+
 @dataclass(frozen=True)
 class PackKind:
     """One sort of pack: where it lives and which fields it carries beyond the common ones."""
@@ -290,6 +392,7 @@ class PackKind:
     builtins: tuple[str, ...]
     overridable: bool = False
     scoped: bool = False  # CSS may only reach elements under .<name>-<id>
+    reserved: tuple[str, ...] = ()
 
     @property
     def schema(self) -> vol.Schema:
@@ -320,10 +423,23 @@ CHARACTER = PackKind(
     scoped=True,
 )
 
-KINDS: dict[str, PackKind] = {kind.name: kind for kind in (CHARACTER,)}
+OCCASION = PackKind(
+    name="occasion",
+    plural="occasions",
+    fields={
+        vol.Optional("priority", default=0): vol.All(strict_int, vol.Range(min=0, max=100)),
+        vol.Optional("schedule", default=list): _schedule,
+    },
+    builtins=BUILTIN_OCCASIONS,
+    overridable=True,
+    reserved=SEASON_MODES,
+)
+
+KINDS: dict[str, PackKind] = {kind.name: kind for kind in (CHARACTER, OCCASION)}
 
 
 def _pack_css(css: str, kind: PackKind, pack_id: str) -> str:
+    """Return css if it is valid for this kind and, when scoped, stays in its pack. Raises vol.Invalid."""
     validated = checked_css(css, kind.name.title())
     if kind.scoped:
         bad = unscoped_selectors(validated, f"{kind.name}-{pack_id}")
@@ -403,7 +519,7 @@ def load_catalog(base_dir: Path, kind: PackKind) -> dict[str, dict[str, Any]]:
         pack_id = meta_path.stem
         if meta_path.is_symlink() or not is_valid_pack_id(pack_id):
             continue
-        if pack_id in kind.builtins and not kind.overridable:
+        if pack_id in kind.reserved or (pack_id in kind.builtins and not kind.overridable):
             continue
         loaded = _load_one(pack_dir, resolved, kind, pack_id)
         if loaded is not None:
@@ -465,6 +581,8 @@ def save_pack(
 ) -> dict[str, Any]:
     """Validate and save one user pack. data holds the kind's own fields. Raises vol.Invalid."""
     valid_pack_id(pack_id)
+    if pack_id in kind.reserved:
+        raise vol.Invalid(f"{pack_id!r} is reserved")
     if pack_id in kind.builtins and not kind.overridable:
         raise vol.Invalid(f"Built-in {kind.plural} cannot be overwritten; choose another ID")
     validated_css = _pack_css(css, kind, pack_id)

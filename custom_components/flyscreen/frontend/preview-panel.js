@@ -459,6 +459,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           layout: this._resolvedLayout(panel.layout),
           theme: { ...panel.theme, id: themeId },
           theme_css: panel.theme_css || '',
+          season_css: panel.season_css || '',
           available_themes: Array.isArray(panel.available_themes) ? panel.available_themes : [],
           settings: { ...panel.settings, theme: themeId },
           page_version: panel.page_version,
@@ -586,7 +587,17 @@ class FlyscreenPreviewPanel extends HTMLElement {
 
     this._renderThemeButtons(panel);
     if (panel && modeSel) modeSel.value = panel.settings.color_mode || 'auto';
-    if (panel && seasonSel) seasonSel.value = panel.settings.season || 'auto';
+    if (panel && seasonSel) {
+      // The first two options (auto, off) are fixed; the rest are the installed occasions.
+      while (seasonSel.options.length > 2) seasonSel.remove(2);
+      (panel.available_occasions || []).forEach((item) => {
+        const opt = document.createElement('option');
+        opt.value = item.id;
+        opt.textContent = item.name;
+        seasonSel.appendChild(opt);
+      });
+      seasonSel.value = panel.settings.season || 'auto';
+    }
     if (panel && effectsSel) effectsSel.value = panel.settings.effects || 'on';
 
     this._renderSidebarControls(panel);
@@ -2043,6 +2054,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
         <button id="mode-themes" type="button">Themes</button>
         <button id="mode-widgets" type="button">Widgets</button>
         <button id="mode-character" type="button">Characters</button>
+        <button id="mode-occasion" type="button">Occasions</button>
         <button id="mode-inspect" type="button">Inspect</button>
         <button id="match-tablet" type="button" hidden>Match tablet</button>
         <button id="reload-btn" type="button">Reload</button>
@@ -2074,9 +2086,6 @@ class FlyscreenPreviewPanel extends HTMLElement {
               <select id="season-select" aria-label="Season">
                 <option value="auto">Season: Auto</option>
                 <option value="off">Season: Off</option>
-                <option value="xmas">Christmas</option>
-                <option value="easter">Easter</option>
-                <option value="halloween">Halloween</option>
               </select>
               <select id="effects-select" aria-label="Seasonal effects">
                 <option value="on">Effects: On</option>
@@ -2166,6 +2175,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
             <span class="label">Art Slots JSON (optional prompt declarations for Art packs)</span>
             <textarea id="theme-art-slots-input" class="code-input is-short" spellcheck="false" aria-label="Theme art slots JSON" placeholder='[{"id": "corner-badge", "label": "Corner badge", "prompt": "Flat vector badge...", "size": "256x256"}]'></textarea>
           </div>
+        </section>
+        <section id="occasion-pane" class="editor-pane" hidden>
+          <flyscreen-pack-editor id="occasion-editor"></flyscreen-pack-editor>
         </section>
         <section id="character-pane" class="editor-pane" hidden>
           <flyscreen-pack-editor id="character-editor"></flyscreen-pack-editor>
@@ -2445,6 +2457,19 @@ class FlyscreenPreviewPanel extends HTMLElement {
 
 /* Kinds of user-editable pack. cssScope is the body or container class their CSS targets. */
 const PACK_KINDS = {
+  occasion: {
+    plural: 'occasions',
+    title: 'Occasions',
+    cssScope: 'season-',
+    overridable: true, // saving a built-in's ID replaces it until deleted
+    example: {
+      priority: 50,
+      schedule: [
+        { type: 'date', start: '03-14' },
+        { type: 'entity', entity_id: 'input_boolean.party_mode', state: 'on' },
+      ],
+    },
+  },
   character: {
     plural: 'characters',
     title: 'Characters',
@@ -2466,6 +2491,7 @@ class FlyscreenPackEditor extends HTMLElement {
     this._packs = [];
     this._selected = '';
     this._builtin = false;
+    this._locked = false;
     this._copiedFrom = '';
     this._seq = 0;
   }
@@ -2512,7 +2538,7 @@ class FlyscreenPackEditor extends HTMLElement {
       </div>
       <div class="card">
         <div class="row">
-          <input id="id" type="text" maxlength="64" placeholder="ID (lowercase, e.g. space-explorer)" aria-label="ID">
+          <input id="id" type="text" maxlength="64" placeholder="ID (lowercase, e.g. my-${this._kind})" aria-label="ID">
           <input id="name" type="text" maxlength="40" placeholder="Display name" aria-label="Name">
         </div>
         <div class="row">
@@ -2520,13 +2546,14 @@ class FlyscreenPackEditor extends HTMLElement {
         </div>
         <span class="label">Settings (JSON)</span>
         <textarea id="data" spellcheck="false" aria-label="Settings JSON"></textarea>
-        <span class="label">CSS (Chrome 44, local only, target body .${info.cssScope}&lt;id&gt;)</span>
+        <span class="label">CSS (Chrome 44, local only, target body.season-&lt;id&gt; or body .character-&lt;id&gt;)</span>
         <textarea id="css" spellcheck="false" aria-label="CSS"></textarea>
       </div>`;
     this._el('new').addEventListener('click', () => {
       this._seq += 1;
       this._selected = '';
       this._builtin = false;
+      this._locked = false;
       this._copiedFrom = '';
       this._fill({ id: '', name: '', ...info.example });
       this._say('');
@@ -2535,6 +2562,7 @@ class FlyscreenPackEditor extends HTMLElement {
       this._copiedFrom = this._selected;
       this._selected = '';
       this._builtin = false;
+      this._locked = false;
       this._el('id').value = '';
       this._el('name').value = `${this._el('name').value} copy`.slice(0, 40);
       this._say('Choose a new ID, then save.');
@@ -2563,11 +2591,11 @@ class FlyscreenPackEditor extends HTMLElement {
 
   _sync() {
     ['id', 'name', 'description', 'data', 'css'].forEach((id) => {
-      this._el(id).readOnly = this._builtin;
+      this._el(id).readOnly = this._locked;
     });
     this._el('copy').hidden = !this._selected;
     this._el('delete').disabled = !this._selected || this._builtin;
-    this._el('save').disabled = this._builtin;
+    this._el('save').disabled = this._locked;
     this._el('list').replaceChildren(
       ...this._packs.map((pack) => {
         const chip = document.createElement('button');
@@ -2602,9 +2630,13 @@ class FlyscreenPackEditor extends HTMLElement {
       if (seq !== this._seq) return;
       this._selected = pack.id;
       this._builtin = !!pack.builtin;
+      this._locked = this._builtin && !PACK_KINDS[this._kind].overridable;
       this._copiedFrom = '';
       this._fill(pack);
-      this._say(this._builtin ? 'Built-in (read-only). Duplicate it to make your own.' : '');
+      let note = '';
+      if (this._locked) note = 'Built-in (read-only). Duplicate it to make your own.';
+      else if (this._builtin) note = 'Built-in. Saving overrides it; delete your override to restore it.';
+      this._say(note);
     } catch (err) {
       this._say(err.message || 'Could not load it.', true);
     }
@@ -2645,6 +2677,7 @@ class FlyscreenPackEditor extends HTMLElement {
     try {
       await this._call('delete_pack', { pack_id: packId });
       this._selected = '';
+      this._builtin = false;
       this._fill({ id: '', name: '' });
       await this._loadList();
       this._say('Deleted.');

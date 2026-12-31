@@ -1,0 +1,14 @@
+{
+  "id": "easter",
+  "version": 1,
+  "name": "Easter",
+  "priority": 10,
+  "description": "Bunting. The first three weeks of April.",
+  "schedule": [
+    {
+      "type": "date",
+      "start": "04-01",
+      "end": "04-21"
+    }
+  ]
+}
