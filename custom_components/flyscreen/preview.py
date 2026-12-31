@@ -31,7 +31,17 @@ from .const import (
 )
 from .http import ALLOWED_ACTIONS, strict_int, strict_number
 from .importer import async_list_dashboards
+from .overlay import (
+    async_delete_widget,
+    async_list_installed_widgets,
+    async_read_overlay_source,
+    async_read_widget_source,
+    async_save_overlay,
+    async_save_widget,
+    parse_recipe_import_sync,
+)
 from .panel import SIDEBAR_ICON_RE, extract_widget_call_entities, sidebar_url_path
+from .services import async_reload_all_panel_overlays
 
 DATA_PREVIEW: HassKey[bool] = HassKey("flyscreen_preview_setup")
 _BIND_ERROR_MESSAGES: dict[str, str] = {
@@ -653,6 +663,218 @@ async def ws_sidebar_widget_call(
     connection.send_result(msg["id"], {"ok": ok})
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/get_overlay",
+        vol.Required("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_get_overlay(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return one panel's raw overlay YAML and custom CSS text for in-HA editing."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    source = await async_read_overlay_source(hass, entry)
+    connection.send_result(msg["id"], source)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/save_overlay",
+        vol.Required("entry_id"): str,
+        vol.Required("overlay_yaml"): str,
+        vol.Optional("custom_css"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_save_overlay(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Validate and save one panel's overlay YAML/CSS, reload live, and return updated summary."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    try:
+        saved = await async_save_overlay(
+            hass,
+            entry,
+            msg["overlay_yaml"],
+            custom_css=msg.get("custom_css"),
+        )
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_overlay", str(err))
+        return
+    except OSError as err:
+        connection.send_error(msg["id"], "save_failed", str(err))
+        return
+    panel = entry.runtime_data
+    await panel.async_reload_overlay()
+    source = await async_read_overlay_source(hass, entry)
+    connection.send_result(
+        msg["id"],
+        {
+            "panel": _panel_summary(entry.entry_id, entry.title, panel),
+            "source": source,
+            "saved": saved,
+            "inspect": panel.inspect_data(),
+        },
+    )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/import_recipe",
+        vol.Required("recipe_yaml"): str,
+        vol.Optional("custom_css", default=""): str,
+    }
+)
+@websocket_api.callback
+def ws_import_recipe(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Validate a pasted shareable recipe YAML into editable overlay text without writing disk."""
+    try:
+        imported = parse_recipe_import_sync(msg["recipe_yaml"], custom_css=msg["custom_css"])
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_recipe", str(err))
+        return
+    connection.send_result(
+        msg["id"],
+        {
+            "overlay_yaml": imported["overlay_yaml"],
+            "custom_css": imported["custom_css"],
+        },
+    )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "flyscreen/list_widgets"})
+@websocket_api.async_response
+async def ws_list_widgets(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """List installed drop-in widgets under /config/flyscreen/widgets/."""
+    widgets = await async_list_installed_widgets(hass)
+    connection.send_result(msg["id"], {"widgets": widgets})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/get_widget",
+        vol.Required("name"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_get_widget(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return one installed drop-in widget's JS, CSS and manifest text."""
+    try:
+        source = await async_read_widget_source(hass, msg["name"])
+    except ValueError as err:
+        code = str(err)
+        message = "Invalid widget name" if code == "invalid_widget_name" else "Widget not found"
+        connection.send_error(msg["id"], code, message)
+        return
+    connection.send_result(msg["id"], source)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/save_widget",
+        vol.Required("name"): str,
+        vol.Required("js"): str,
+        vol.Optional("css"): str,
+        vol.Optional("manifest"): vol.Any(str, dict),
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_save_widget(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Validate and save one drop-in widget, then reload overlays across loaded panels."""
+    try:
+        saved = await async_save_widget(
+            hass,
+            msg["name"],
+            msg["js"],
+            css=msg.get("css"),
+            manifest=msg.get("manifest"),
+        )
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_widget", str(err))
+        return
+    except OSError as err:
+        connection.send_error(msg["id"], "save_failed", str(err))
+        return
+    reloaded = await async_reload_all_panel_overlays(hass)
+    widgets = await async_list_installed_widgets(hass)
+    result: dict[str, Any] = {"saved": saved, "widgets": widgets, "reloaded_panels": reloaded}
+    entry_id = msg.get("entry_id")
+    if isinstance(entry_id, str) and entry_id:
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry is not None and entry.domain == DOMAIN and entry.state is ConfigEntryState.LOADED:
+            result["panel"] = _panel_summary(entry.entry_id, entry.title, entry.runtime_data)
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/delete_widget",
+        vol.Required("name"): str,
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_delete_widget(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Delete one drop-in widget and reload overlays across loaded panels."""
+    try:
+        deleted = await async_delete_widget(hass, msg["name"])
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_widget", str(err))
+        return
+    except OSError as err:
+        connection.send_error(msg["id"], "delete_failed", str(err))
+        return
+    reloaded = await async_reload_all_panel_overlays(hass) if deleted else []
+    widgets = await async_list_installed_widgets(hass)
+    result: dict[str, Any] = {"name": msg["name"], "deleted": deleted, "widgets": widgets, "reloaded_panels": reloaded}
+    entry_id = msg.get("entry_id")
+    if isinstance(entry_id, str) and entry_id:
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry is not None and entry.domain == DOMAIN and entry.state is ConfigEntryState.LOADED:
+            result["panel"] = _panel_summary(entry.entry_id, entry.title, entry.runtime_data)
+    connection.send_result(msg["id"], result)
+
+
 async def async_setup_preview(hass: HomeAssistant) -> None:
     """Register admin WebSocket commands and, when frontend is loaded, the sidebar panel."""
     if DATA_PREVIEW in hass.data:
@@ -671,6 +893,13 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_sidebar_panel)
     websocket_api.async_register_command(hass, ws_sidebar_command)
     websocket_api.async_register_command(hass, ws_sidebar_widget_call)
+    websocket_api.async_register_command(hass, ws_get_overlay)
+    websocket_api.async_register_command(hass, ws_save_overlay)
+    websocket_api.async_register_command(hass, ws_import_recipe)
+    websocket_api.async_register_command(hass, ws_list_widgets)
+    websocket_api.async_register_command(hass, ws_get_widget)
+    websocket_api.async_register_command(hass, ws_save_widget)
+    websocket_api.async_register_command(hass, ws_delete_widget)
 
     if "frontend" in hass.config.components:
         from homeassistant.components import panel_custom

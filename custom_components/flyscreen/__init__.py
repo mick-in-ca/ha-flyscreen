@@ -25,6 +25,7 @@ from .panel import (
     resolve_theme_id,
 )
 from .preview import async_remove_sidebar_panel, async_setup_preview, async_sync_sidebar_panel
+from .services import async_setup_services
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,9 +43,10 @@ type FlyscreenConfigEntry = ConfigEntry[Panel]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Serve the page, its connection and the authenticated HA preview."""
+    """Serve the page, its connection, admin services and the authenticated HA preview."""
     await async_serve_page(hass)
     await async_setup_preview(hass)
+    await async_setup_services(hass)
     return True
 
 

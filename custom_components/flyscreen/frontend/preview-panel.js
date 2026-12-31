@@ -6,12 +6,28 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._panels = [];
     this._dashboards = [];
     this._selectedId = null;
-    this._mode = 'preview'; // 'preview' | 'dashboard' | 'inspect'
+    this._mode = 'preview'; // 'preview' | 'dashboard' | 'overlay' | 'widgets' | 'inspect'
     this._matchTablet = false;
     this._inspectData = null;
     this._inspectError = '';
     this._inspectLoading = false;
     this._inspectSeq = 0;
+    this._overlaySource = null;
+    this._overlayLoadedFor = '';
+    this._overlayDirty = false;
+    this._overlaySaving = false;
+    this._overlayStatus = '';
+    this._overlayStatusError = false;
+    this._overlaySeq = 0;
+    this._importRecipeOpen = false;
+    this._widgetsList = [];
+    this._widgetsLoaded = false;
+    this._widgetSelected = '';
+    this._widgetDirty = false;
+    this._widgetSaving = false;
+    this._widgetStatus = '';
+    this._widgetStatusError = false;
+    this._widgetSeq = 0;
     this._recipeData = null;
     this._recipeError = '';
     this._recipeLoading = false;
@@ -386,19 +402,25 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const panel = this._selectedPanel();
     const stage = this.shadowRoot.getElementById('stage');
     const inspect = this.shadowRoot.getElementById('inspect');
+    const overlayPane = this.shadowRoot.getElementById('overlay-pane');
+    const widgetsPane = this.shadowRoot.getElementById('widgets-pane');
     const empty = this.shadowRoot.getElementById('empty');
     const frame = this.shadowRoot.getElementById('frame');
     if (!panel) {
       if (stage) stage.hidden = true;
       if (inspect) inspect.hidden = true;
+      if (overlayPane) overlayPane.hidden = true;
+      if (widgetsPane) widgetsPane.hidden = true;
       if (empty) empty.hidden = false;
       return;
     }
     if (empty) empty.hidden = true;
-    const inInspect = this._mode === 'inspect';
-    if (stage) stage.hidden = inInspect;
-    if (inspect) inspect.hidden = !inInspect;
-    if (inInspect) return;
+    const inStage = this._mode === 'preview' || this._mode === 'dashboard';
+    if (stage) stage.hidden = !inStage;
+    if (inspect) inspect.hidden = this._mode !== 'inspect';
+    if (overlayPane) overlayPane.hidden = this._mode !== 'overlay';
+    if (widgetsPane) widgetsPane.hidden = this._mode !== 'widgets';
+    if (!inStage) return;
 
     this._fitFrame();
     const themeId = panel.settings?.theme || panel.layout?.theme || 'minimal';
@@ -474,6 +496,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const modePill = this.shadowRoot.getElementById('mode-pill');
     const previewBtn = this.shadowRoot.getElementById('mode-preview');
     const dashBtn = this.shadowRoot.getElementById('mode-dashboard');
+    const overlayBtn = this.shadowRoot.getElementById('mode-overlay');
+    const widgetsBtn = this.shadowRoot.getElementById('mode-widgets');
     const inspectBtn = this.shadowRoot.getElementById('mode-inspect');
     const matchBtn = this.shadowRoot.getElementById('match-tablet');
     const sidebar = this.shadowRoot.getElementById('sidebar');
@@ -508,12 +532,16 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (modePill) {
       if (this._mode === 'dashboard') modePill.textContent = 'Live taps';
       else if (this._mode === 'inspect') modePill.textContent = 'Read-only';
+      else if (this._mode === 'overlay') modePill.textContent = 'Overlay YAML';
+      else if (this._mode === 'widgets') modePill.textContent = 'Widgets';
       else modePill.textContent = 'Taps disabled';
       modePill.classList.toggle('is-live', this._mode === 'dashboard');
-      modePill.classList.toggle('is-inspect', this._mode === 'inspect');
+      modePill.classList.toggle('is-inspect', this._mode === 'inspect' || this._mode === 'overlay' || this._mode === 'widgets');
     }
     if (previewBtn) previewBtn.classList.toggle('is-active', this._mode === 'preview');
     if (dashBtn) dashBtn.classList.toggle('is-active', this._mode === 'dashboard');
+    if (overlayBtn) overlayBtn.classList.toggle('is-active', this._mode === 'overlay');
+    if (widgetsBtn) widgetsBtn.classList.toggle('is-active', this._mode === 'widgets');
     if (inspectBtn) inspectBtn.classList.toggle('is-active', this._mode === 'inspect');
     if (matchBtn) {
       matchBtn.hidden = this._mode !== 'dashboard';
@@ -533,7 +561,354 @@ class FlyscreenPreviewPanel extends HTMLElement {
 
     this._renderSidebarControls(panel);
     this._renderDashboardSelect();
+    this._renderOverlayEditor();
+    this._renderWidgetsEditor();
     this._renderInspect();
+  }
+
+  _setOverlayStatus(text, isError = false) {
+    this._overlayStatus = text;
+    this._overlayStatusError = isError;
+    const el = this.shadowRoot.getElementById('overlay-status');
+    if (!el) return;
+    el.textContent = text;
+    el.hidden = !text;
+    el.classList.toggle('is-error', isError);
+  }
+
+  async _loadOverlaySource(force = false) {
+    const panel = this._selectedPanel();
+    if (!panel) return;
+    if (!force && this._overlayLoadedFor === panel.entry_id && this._overlayDirty) return;
+    const seq = ++this._overlaySeq;
+    const entryId = panel.entry_id;
+    try {
+      const source = await this._hass.callWS({
+        type: 'flyscreen/get_overlay',
+        entry_id: entryId,
+      });
+      if (this._disconnected || seq !== this._overlaySeq || this._selectedId !== entryId) return;
+      this._overlaySource = source;
+      this._overlayLoadedFor = entryId;
+      this._overlayDirty = false;
+      const yamlEl = this.shadowRoot.getElementById('overlay-yaml-input');
+      const cssEl = this.shadowRoot.getElementById('overlay-css-input');
+      if (yamlEl) yamlEl.value = source.overlay_yaml || '';
+      if (cssEl) cssEl.value = source.custom_css || '';
+      this._renderOverlayEditor();
+    } catch (err) {
+      if (this._disconnected || seq !== this._overlaySeq) return;
+      this._setOverlayStatus(err.message || 'Could not load overlay source.', true);
+    }
+  }
+
+  _renderOverlayEditor() {
+    const pathEl = this.shadowRoot.getElementById('overlay-path-hint');
+    const saveBtn = this.shadowRoot.getElementById('overlay-save-btn');
+    const clearBtn = this.shadowRoot.getElementById('overlay-clear-btn');
+    const importBox = this.shadowRoot.getElementById('import-recipe-box');
+    const statusEl = this.shadowRoot.getElementById('overlay-status');
+    if (pathEl) {
+      const src = this._overlaySource;
+      if (src?.path) {
+        pathEl.textContent = src.is_shared_fallback
+          ? `Inheriting shared fallback: ${src.path} (saving writes this panel's own overlay file)`
+          : `Active file: ${src.path}`;
+      } else {
+        pathEl.textContent = 'No overlay file saved yet. Saving creates /config/flyscreen/<panel>.yaml automatically.';
+      }
+    }
+    if (saveBtn) saveBtn.disabled = this._overlaySaving || !this._selectedPanel();
+    if (clearBtn) clearBtn.disabled = this._overlaySaving || !this._selectedPanel();
+    if (importBox) importBox.hidden = !this._importRecipeOpen;
+    if (statusEl) {
+      statusEl.textContent = this._overlayStatus;
+      statusEl.hidden = !this._overlayStatus;
+      statusEl.classList.toggle('is-error', this._overlayStatusError);
+    }
+  }
+
+  _fillStarterOverlay() {
+    const yamlEl = this.shadowRoot.getElementById('overlay-yaml-input');
+    if (!yamlEl) return;
+    yamlEl.value = [
+      'version: 1',
+      '# theme: comic',
+      'defaults:',
+      '  confirm_style: double_tap',
+      'sections:',
+      '  "Blinds":',
+      '    layout: chips',
+      '  "Needs attention":',
+      '    style: alert',
+      '  "Energy":',
+      '    sparkline: hourly_line',
+      '# entities:',
+      '#   sensor.electricity_cost_this_month:',
+      '#     sparkline: daily_bars',
+      '',
+    ].join('\n');
+    this._overlayDirty = true;
+    this._setOverlayStatus('Starter template loaded. Edit headings/entities and click Save & Apply.');
+  }
+
+  async _importRecipeIntoEditor() {
+    const recipeEl = this.shadowRoot.getElementById('import-recipe-yaml');
+    const cssEl = this.shadowRoot.getElementById('import-recipe-css');
+    const yamlInput = this.shadowRoot.getElementById('overlay-yaml-input');
+    const cssInput = this.shadowRoot.getElementById('overlay-css-input');
+    if (!recipeEl || !yamlInput || !cssInput) return;
+    try {
+      const res = await this._hass.callWS({
+        type: 'flyscreen/import_recipe',
+        recipe_yaml: recipeEl.value,
+        custom_css: cssEl ? cssEl.value : '',
+      });
+      yamlInput.value = res.overlay_yaml || '';
+      cssInput.value = res.custom_css || '';
+      this._overlayDirty = true;
+      this._importRecipeOpen = false;
+      this._renderOverlayEditor();
+      this._setOverlayStatus('Recipe validated and loaded into editor. Replace placeholders, then click Save & Apply.');
+    } catch (err) {
+      this._setOverlayStatus(err.message || 'Could not import recipe.', true);
+    }
+  }
+
+  async _saveOverlay({ clear = false } = {}) {
+    const panel = this._selectedPanel();
+    const yamlEl = this.shadowRoot.getElementById('overlay-yaml-input');
+    const cssEl = this.shadowRoot.getElementById('overlay-css-input');
+    if (!panel || !yamlEl || !cssEl || this._overlaySaving) return;
+    this._overlaySaving = true;
+    this._renderOverlayEditor();
+    try {
+      const res = await this._hass.callWS({
+        type: 'flyscreen/save_overlay',
+        entry_id: panel.entry_id,
+        overlay_yaml: clear ? '' : yamlEl.value,
+        custom_css: clear ? '' : cssEl.value,
+      });
+      this._overlaySource = res.source;
+      this._overlayLoadedFor = panel.entry_id;
+      this._overlayDirty = false;
+      yamlEl.value = res.source?.overlay_yaml || '';
+      cssEl.value = res.source?.custom_css || '';
+      this._inspectData = res.inspect || null;
+      this._resetRecipeExport();
+      if (res.panel) this._replacePanel(res.panel);
+      if (clear) {
+        this._setOverlayStatus('Overlay cleared and panel reloaded.');
+      } else {
+        const matched = res.inspect?.matched_rules?.length || 0;
+        const unmatched = res.inspect?.unmatched_rules?.length || 0;
+        const warns = res.inspect?.diagnostics?.warnings?.length || 0;
+        const parts = [`Saved & pushed live (${matched} matched`];
+        if (unmatched) parts.push(`${unmatched} unmatched`);
+        if (warns) parts.push(`${warns} warnings`);
+        this._setOverlayStatus(`${parts.join(', ')}).`);
+      }
+    } catch (err) {
+      this._setOverlayStatus(err.message || 'Could not save overlay.', true);
+    } finally {
+      this._overlaySaving = false;
+      this._renderOverlayEditor();
+    }
+  }
+
+  _setWidgetStatus(text, isError = false) {
+    this._widgetStatus = text;
+    this._widgetStatusError = isError;
+    const el = this.shadowRoot.getElementById('widget-status');
+    if (!el) return;
+    el.textContent = text;
+    el.hidden = !text;
+    el.classList.toggle('is-error', isError);
+  }
+
+  async _loadWidgetsList() {
+    const seq = ++this._widgetSeq;
+    try {
+      const res = await this._hass.callWS({ type: 'flyscreen/list_widgets' });
+      if (this._disconnected || seq !== this._widgetSeq) return;
+      this._widgetsList = Array.isArray(res.widgets) ? res.widgets : [];
+      this._widgetsLoaded = true;
+      this._renderWidgetsEditor();
+    } catch (err) {
+      if (this._disconnected || seq !== this._widgetSeq) return;
+      this._setWidgetStatus(err.message || 'Could not list widgets.', true);
+    }
+  }
+
+  async _selectWidget(name) {
+    const seq = ++this._widgetSeq;
+    try {
+      const src = await this._hass.callWS({ type: 'flyscreen/get_widget', name });
+      if (this._disconnected || seq !== this._widgetSeq) return;
+      this._widgetSelected = src.name;
+      this._widgetDirty = false;
+      const nameEl = this.shadowRoot.getElementById('widget-name-input');
+      const jsEl = this.shadowRoot.getElementById('widget-js-input');
+      const cssEl = this.shadowRoot.getElementById('widget-css-input');
+      const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+      if (nameEl) nameEl.value = src.name || '';
+      if (jsEl) jsEl.value = src.js || '';
+      if (cssEl) cssEl.value = src.css || '';
+      if (manifestEl) manifestEl.value = src.manifest || '';
+      this._setWidgetStatus('');
+      this._renderWidgetsEditor();
+    } catch (err) {
+      if (this._disconnected || seq !== this._widgetSeq) return;
+      this._setWidgetStatus(err.message || 'Could not load widget.', true);
+    }
+  }
+
+  _newWidgetForm() {
+    this._widgetSelected = '';
+    this._widgetDirty = false;
+    const nameEl = this.shadowRoot.getElementById('widget-name-input');
+    const jsEl = this.shadowRoot.getElementById('widget-js-input');
+    const cssEl = this.shadowRoot.getElementById('widget-css-input');
+    const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+    if (nameEl) nameEl.value = '';
+    if (jsEl) {
+      jsEl.value = [
+        '(function () {',
+        "  'use strict';",
+        "  window.Flyscreen.registerWidget('my-widget', {",
+        '    mount: function (container, config, api) {',
+        "      var el = document.createElement('div');",
+        "      el.className = 'my-widget-box';",
+        "      el.textContent = (config && config.title) || 'Hello from widget';",
+        '      container.appendChild(el);',
+        '    },',
+        '    update: function (states, config, api) {}',
+        '  });',
+        '})();',
+        '',
+      ].join('\n');
+    }
+    if (cssEl) cssEl.value = '';
+    if (manifestEl) manifestEl.value = '';
+    this._setWidgetStatus('Enter a lowercase widget slug (e.g. my-widget) and click Save widget.');
+    this._renderWidgetsEditor();
+  }
+
+  _widgetSnippetText(name) {
+    const slug = (name || 'my-widget').trim() || 'my-widget';
+    return [
+      'widget_views:',
+      `  - path: ${slug}`,
+      `    title: ${slug}`,
+      `    widget: ${slug}`,
+      '    config: {}',
+      '    allow:',
+      '      entities: []',
+      '      services: []',
+    ].join('\n');
+  }
+
+  _renderWidgetsEditor() {
+    const listEl = this.shadowRoot.getElementById('widgets-list');
+    const saveBtn = this.shadowRoot.getElementById('widget-save-btn');
+    const delBtn = this.shadowRoot.getElementById('widget-delete-btn');
+    const nameEl = this.shadowRoot.getElementById('widget-name-input');
+    const snippetEl = this.shadowRoot.getElementById('widget-snippet');
+    const statusEl = this.shadowRoot.getElementById('widget-status');
+
+    if (listEl) {
+      listEl.replaceChildren();
+      if (!this._widgetsList.length) {
+        const empty = document.createElement('div');
+        empty.className = 'diag-empty';
+        empty.textContent = 'No widgets installed yet.';
+        listEl.appendChild(empty);
+      } else {
+        this._widgetsList.forEach((w) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = w.name === this._widgetSelected ? 'is-active' : '';
+          const badges = [`${Math.max(1, Math.round(w.js_bytes / 1024))} KB`];
+          if (w.has_css) badges.push('CSS');
+          if (w.has_manifest) badges.push('Manifest');
+          btn.textContent = `${w.name} (${badges.join(' · ')})`;
+          btn.addEventListener('click', () => this._selectWidget(w.name));
+          listEl.appendChild(btn);
+        });
+      }
+    }
+    if (saveBtn) saveBtn.disabled = this._widgetSaving;
+    if (delBtn) delBtn.disabled = this._widgetSaving || !this._widgetSelected;
+    if (snippetEl) snippetEl.textContent = this._widgetSnippetText(nameEl?.value || this._widgetSelected);
+    if (statusEl) {
+      statusEl.textContent = this._widgetStatus;
+      statusEl.hidden = !this._widgetStatus;
+      statusEl.classList.toggle('is-error', this._widgetStatusError);
+    }
+  }
+
+  async _saveWidget() {
+    const nameEl = this.shadowRoot.getElementById('widget-name-input');
+    const jsEl = this.shadowRoot.getElementById('widget-js-input');
+    const cssEl = this.shadowRoot.getElementById('widget-css-input');
+    const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+    if (!nameEl || !jsEl || !cssEl || !manifestEl || this._widgetSaving) return;
+    const name = nameEl.value.trim();
+    const panel = this._selectedPanel();
+    this._widgetSaving = true;
+    this._renderWidgetsEditor();
+    try {
+      const payload = {
+        type: 'flyscreen/save_widget',
+        name,
+        js: jsEl.value,
+        css: cssEl.value,
+        manifest: manifestEl.value,
+      };
+      if (panel) payload.entry_id = panel.entry_id;
+      const res = await this._hass.callWS(payload);
+      this._widgetsList = Array.isArray(res.widgets) ? res.widgets : [];
+      this._widgetSelected = res.saved?.name || name;
+      this._widgetDirty = false;
+      if (res.panel) this._replacePanel(res.panel);
+      this._setWidgetStatus(`Saved widget '${this._widgetSelected}' and reloaded panels.`);
+    } catch (err) {
+      this._setWidgetStatus(err.message || 'Could not save widget.', true);
+    } finally {
+      this._widgetSaving = false;
+      this._renderWidgetsEditor();
+    }
+  }
+
+  async _deleteWidget() {
+    const name = this._widgetSelected;
+    if (!name || this._widgetSaving) return;
+    const panel = this._selectedPanel();
+    this._widgetSaving = true;
+    this._renderWidgetsEditor();
+    try {
+      const payload = { type: 'flyscreen/delete_widget', name };
+      if (panel) payload.entry_id = panel.entry_id;
+      const res = await this._hass.callWS(payload);
+      this._widgetsList = Array.isArray(res.widgets) ? res.widgets : [];
+      this._widgetSelected = '';
+      this._widgetDirty = false;
+      const nameEl = this.shadowRoot.getElementById('widget-name-input');
+      const jsEl = this.shadowRoot.getElementById('widget-js-input');
+      const cssEl = this.shadowRoot.getElementById('widget-css-input');
+      const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+      if (nameEl) nameEl.value = '';
+      if (jsEl) jsEl.value = '';
+      if (cssEl) cssEl.value = '';
+      if (manifestEl) manifestEl.value = '';
+      if (res.panel) this._replacePanel(res.panel);
+      this._setWidgetStatus(`Deleted widget '${name}' and reloaded panels.`);
+    } catch (err) {
+      this._setWidgetStatus(err.message || 'Could not delete widget.', true);
+    } finally {
+      this._widgetSaving = false;
+      this._renderWidgetsEditor();
+    }
   }
 
   _renderSidebarControls(panel) {
@@ -1167,6 +1542,39 @@ class FlyscreenPreviewPanel extends HTMLElement {
           line-height: 1.5;
           white-space: pre;
         }
+        .editor-pane {
+          flex: 1 1 auto;
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+          padding: 18px;
+          overflow-y: auto;
+          min-width: 0;
+        }
+        .code-input {
+          width: 100%;
+          min-height: 220px;
+          padding: 10px 12px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color, #3a404c);
+          background: var(--primary-background-color, #111315);
+          color: inherit;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 12px;
+          line-height: 1.5;
+          resize: vertical;
+          box-sizing: border-box;
+        }
+        .code-input.is-short { min-height: 110px; }
+        .widget-chip-row {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        button.danger {
+          border-color: rgba(239, 68, 68, 0.5);
+          color: #fca5a5;
+        }
         #empty {
           flex: 1 1 auto;
           display: flex;
@@ -1191,6 +1599,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
         <select id="panel-select" aria-label="Panel" hidden></select>
         <button id="mode-preview" type="button" class="is-active">Preview</button>
         <button id="mode-dashboard" type="button">Interactive</button>
+        <button id="mode-overlay" type="button">Overlay</button>
+        <button id="mode-widgets" type="button">Widgets</button>
         <button id="mode-inspect" type="button">Inspect</button>
         <button id="match-tablet" type="button" hidden>Match tablet</button>
         <button id="reload-btn" type="button">Reload</button>
@@ -1253,6 +1663,67 @@ class FlyscreenPreviewPanel extends HTMLElement {
             <iframe id="frame" src="/flyscreen/?preview=1" title="Flyscreen preview"></iframe>
           </div>
         </div>
+        <section id="overlay-pane" class="editor-pane" hidden>
+          <div class="inspect-card">
+            <div class="inspect-header-row">
+              <div>
+                <span class="label">Overlay YAML &amp; Custom CSS</span>
+                <div id="overlay-path-hint" class="inspect-sub"></div>
+              </div>
+              <div class="inspect-actions">
+                <button id="overlay-starter-btn" type="button">Starter template</button>
+                <button id="overlay-import-toggle-btn" type="button">Import recipe</button>
+                <button id="overlay-clear-btn" type="button" class="danger">Clear</button>
+                <button id="overlay-save-btn" type="button" class="is-active">Save &amp; Apply</button>
+              </div>
+            </div>
+            <div id="overlay-status" class="notice" hidden></div>
+            <div id="import-recipe-box" class="inspect-card" hidden>
+              <span class="label">Paste shareable recipe YAML (optional CSS below)</span>
+              <textarea id="import-recipe-yaml" class="code-input is-short" spellcheck="false" placeholder="Paste exported recipe YAML here..."></textarea>
+              <textarea id="import-recipe-css" class="code-input is-short" spellcheck="false" placeholder="Optional sanitized custom CSS..."></textarea>
+              <div class="inspect-actions">
+                <button id="import-recipe-apply-btn" type="button" class="is-active">Load into editor</button>
+                <button id="import-recipe-cancel-btn" type="button">Cancel</button>
+              </div>
+            </div>
+            <span class="label">Overlay YAML</span>
+            <textarea id="overlay-yaml-input" class="code-input" spellcheck="false" aria-label="Overlay YAML" placeholder="version: 1"></textarea>
+            <span class="label">Custom CSS (optional, Chrome 44 local-only)</span>
+            <textarea id="overlay-css-input" class="code-input is-short" spellcheck="false" aria-label="Custom CSS" placeholder="/* Optional custom CSS; automatically linked when saved */"></textarea>
+          </div>
+        </section>
+        <section id="widgets-pane" class="editor-pane" hidden>
+          <div class="inspect-card">
+            <div class="inspect-header-row">
+              <span class="label">Installed Drop-in Widgets (/config/flyscreen/widgets/)</span>
+              <div class="inspect-actions">
+                <button id="widget-new-btn" type="button">+ New widget</button>
+                <button id="widget-delete-btn" type="button" class="danger" disabled>Delete</button>
+                <button id="widget-save-btn" type="button" class="is-active">Save widget</button>
+              </div>
+            </div>
+            <div id="widget-status" class="notice" hidden></div>
+            <div id="widgets-list" class="widget-chip-row"></div>
+          </div>
+          <div class="inspect-card">
+            <span class="label">Widget Slug</span>
+            <input id="widget-name-input" type="text" maxlength="64" placeholder="e.g. taskmate-kid" aria-label="Widget name">
+            <span class="label">JavaScript (Chrome 44 ES5)</span>
+            <textarea id="widget-js-input" class="code-input" spellcheck="false" aria-label="Widget JavaScript"></textarea>
+            <span class="label">CSS (optional, Chrome 44 local-only)</span>
+            <textarea id="widget-css-input" class="code-input is-short" spellcheck="false" aria-label="Widget CSS"></textarea>
+            <span class="label">Manifest JSON (optional, narrows allowlist only)</span>
+            <textarea id="widget-manifest-input" class="code-input is-short" spellcheck="false" aria-label="Widget manifest JSON" placeholder='{"services": []}'></textarea>
+          </div>
+          <div class="inspect-card">
+            <div class="inspect-header-row">
+              <span class="label">Overlay widget_views snippet</span>
+              <button id="widget-copy-snippet-btn" type="button">Copy snippet</button>
+            </div>
+            <pre id="widget-snippet" class="yaml-pre"></pre>
+          </div>
+        </section>
         <section id="inspect" hidden>
           <div id="inspect-status" class="notice" hidden></div>
           <div id="inspect-content" hidden>
@@ -1318,6 +1789,10 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._selectedId = e.target.value;
       this._inspectData = null;
       this._inspectError = '';
+      this._overlaySource = null;
+      this._overlayLoadedFor = '';
+      this._overlayDirty = false;
+      this._setOverlayStatus('');
       this._resetRecipeExport();
       this._sidebarDirty = false;
       this._setNotice('');
@@ -1325,6 +1800,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._pushPreview();
       if (this._mode === 'inspect') {
         this._loadInspect();
+      } else if (this._mode === 'overlay') {
+        this._loadOverlaySource(true);
       }
     });
     this.shadowRoot.getElementById('mode-preview').addEventListener('click', () => {
@@ -1337,11 +1814,63 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._updateUI();
       this._pushPreview();
     });
+    this.shadowRoot.getElementById('mode-overlay').addEventListener('click', () => {
+      this._mode = 'overlay';
+      this._updateUI();
+      this._pushPreview();
+      this._loadOverlaySource(false);
+    });
+    this.shadowRoot.getElementById('mode-widgets').addEventListener('click', () => {
+      this._mode = 'widgets';
+      this._updateUI();
+      this._pushPreview();
+      this._loadWidgetsList();
+    });
     this.shadowRoot.getElementById('mode-inspect').addEventListener('click', () => {
       this._mode = 'inspect';
       this._updateUI();
       this._pushPreview();
       this._loadInspect();
+    });
+    this.shadowRoot.getElementById('overlay-yaml-input').addEventListener('input', () => {
+      this._overlayDirty = true;
+    });
+    this.shadowRoot.getElementById('overlay-css-input').addEventListener('input', () => {
+      this._overlayDirty = true;
+    });
+    this.shadowRoot.getElementById('overlay-starter-btn').addEventListener('click', () => this._fillStarterOverlay());
+    this.shadowRoot.getElementById('overlay-import-toggle-btn').addEventListener('click', () => {
+      this._importRecipeOpen = !this._importRecipeOpen;
+      this._renderOverlayEditor();
+    });
+    this.shadowRoot.getElementById('import-recipe-apply-btn').addEventListener('click', () => {
+      this._importRecipeIntoEditor();
+    });
+    this.shadowRoot.getElementById('import-recipe-cancel-btn').addEventListener('click', () => {
+      this._importRecipeOpen = false;
+      this._renderOverlayEditor();
+    });
+    this.shadowRoot.getElementById('overlay-save-btn').addEventListener('click', () => this._saveOverlay());
+    this.shadowRoot.getElementById('overlay-clear-btn').addEventListener('click', () => this._saveOverlay({ clear: true }));
+    this.shadowRoot.getElementById('widget-new-btn').addEventListener('click', () => this._newWidgetForm());
+    this.shadowRoot.getElementById('widget-save-btn').addEventListener('click', () => this._saveWidget());
+    this.shadowRoot.getElementById('widget-delete-btn').addEventListener('click', () => this._deleteWidget());
+    this.shadowRoot.getElementById('widget-name-input').addEventListener('input', () => {
+      this._widgetDirty = true;
+      this._renderWidgetsEditor();
+    });
+    this.shadowRoot.getElementById('widget-js-input').addEventListener('input', () => {
+      this._widgetDirty = true;
+    });
+    this.shadowRoot.getElementById('widget-css-input').addEventListener('input', () => {
+      this._widgetDirty = true;
+    });
+    this.shadowRoot.getElementById('widget-manifest-input').addEventListener('input', () => {
+      this._widgetDirty = true;
+    });
+    this.shadowRoot.getElementById('widget-copy-snippet-btn').addEventListener('click', () => {
+      const nameEl = this.shadowRoot.getElementById('widget-name-input');
+      this._copyRecipeText(this._widgetSnippetText(nameEl?.value || this._widgetSelected), 'widget YAML snippet');
     });
     this.shadowRoot.getElementById('match-tablet').addEventListener('click', () => {
       this._matchTablet = !this._matchTablet;

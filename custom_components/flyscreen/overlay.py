@@ -4,7 +4,9 @@ import copy
 import json
 import logging
 import math
+import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -1294,3 +1296,549 @@ def export_recipe(
         "custom_css": exported_css,
         "warnings": warnings,
     }
+
+
+def panel_overlay_target_path(config_dir: Path, unique_id: str | None) -> Path:
+    """Return the primary overlay YAML write path for a panel."""
+    return overlay_candidate_paths(config_dir, unique_id)[0]
+
+
+def panel_css_filename(unique_id: str | None) -> str:
+    """Return the default per-panel custom CSS filename inside <config>/flyscreen/."""
+    if unique_id and _UNIQUE_ID_RE.fullmatch(unique_id):
+        return f"{unique_id}.css"
+    return "custom.css"
+
+
+def _resolve_safe_write_path(target: Path, resolved_base: Path) -> Path:
+    """Ensure target is not a symlink and resolves strictly inside resolved_base."""
+    if target.is_symlink():
+        raise vol.Invalid(f"Refusing to write through symlink {target.name!r}")
+    parent = target.parent.resolve()
+    if parent != resolved_base and not parent.is_relative_to(resolved_base):
+        raise vol.Invalid(f"Target path {target.name!r} escapes {resolved_base}")
+    resolved_target = (parent / target.name).resolve() if target.exists() else parent / target.name
+    if resolved_target == resolved_base or not resolved_target.is_relative_to(resolved_base):
+        raise vol.Invalid(f"Target path {target.name!r} escapes {resolved_base}")
+    return target
+
+
+def _atomic_write_text(target: Path, text: str, resolved_base: Path) -> None:
+    """Atomically write UTF-8 text to target strictly inside resolved_base."""
+    safe_target = _resolve_safe_write_path(target, resolved_base)
+    safe_target.parent.mkdir(parents=True, exist_ok=True)
+    # Re-verify parent after creation in case an intermediate component was a symlink.
+    resolved_parent = safe_target.parent.resolve()
+    if resolved_parent != resolved_base and not resolved_parent.is_relative_to(resolved_base):
+        raise vol.Invalid(f"Target directory escapes {resolved_base}")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{safe_target.name}.", suffix=".tmp", dir=str(resolved_parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_path, safe_target)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _safe_unlink(target: Path, resolved_base: Path) -> bool:
+    """Remove a regular non-symlink file strictly inside resolved_base."""
+    if not target.exists() and not target.is_symlink():
+        return False
+    if target.is_symlink():
+        raise vol.Invalid(f"Refusing to delete symlink {target.name!r}")
+    resolved = target.resolve()
+    if resolved == resolved_base or not resolved.is_relative_to(resolved_base):
+        raise vol.Invalid(f"Path {target.name!r} escapes {resolved_base}")
+    if not resolved.is_file():
+        return False
+    resolved.unlink()
+    return True
+
+
+def read_overlay_source_sync(paths: list[Path], base_dir: Path) -> dict[str, Any]:
+    """Read the raw overlay YAML and referenced custom CSS for editing in HA."""
+    resolved_base = base_dir.resolve()
+    for idx, path in enumerate(paths):
+        if not path.exists() and not path.is_symlink():
+            continue
+        try:
+            resolved_path = path.resolve()
+        except OSError:
+            continue
+        if resolved_path == resolved_base or not resolved_path.is_relative_to(resolved_base):
+            continue
+        if not resolved_path.is_file():
+            continue
+        try:
+            if resolved_path.stat().st_size > MAX_OVERLAY_YAML_BYTES:
+                continue
+            raw_bytes = resolved_path.read_bytes()
+            if len(raw_bytes) > MAX_OVERLAY_YAML_BYTES:
+                continue
+            overlay_yaml = raw_bytes.decode("utf-8")
+        except OSError, UnicodeDecodeError:
+            continue
+
+        custom_css = ""
+        css_file = ""
+        try:
+            parsed = yaml.safe_load(overlay_yaml)
+            if isinstance(parsed, dict) and isinstance(parsed.get("css"), str):
+                css_rel = parsed["css"].strip()
+                css_file = css_rel
+                loaded_css, _warnings = _load_custom_css_file(css_rel, base_dir)
+                custom_css = loaded_css
+        except yaml.YAMLError:
+            pass
+
+        return {
+            "path": str(path),
+            "overlay_yaml": overlay_yaml,
+            "custom_css": custom_css,
+            "css_file": css_file,
+            "is_shared_fallback": idx > 0,
+        }
+
+    return {
+        "path": None,
+        "overlay_yaml": "",
+        "custom_css": "",
+        "css_file": "",
+        "is_shared_fallback": False,
+    }
+
+
+def _validate_css_rel_path(css_rel: str, resolved_base: Path) -> Path:
+    """Validate a relative .css path strictly inside resolved_base for writing."""
+    if "\x00" in css_rel or "\\" in css_rel:
+        raise vol.Invalid(f"Invalid custom CSS path {css_rel!r}")
+    rel = Path(css_rel)
+    if rel.is_absolute() or ".." in rel.parts or rel.suffix.lower() != ".css":
+        raise vol.Invalid(f"Custom CSS path {css_rel!r} must be a relative .css filename inside flyscreen/")
+    if len(rel.parts) != 1:
+        raise vol.Invalid("Custom CSS file must be directly inside /config/flyscreen/")
+    target = resolved_base / rel.name
+    return _resolve_safe_write_path(target, resolved_base)
+
+
+def save_overlay_sync(
+    target_path: Path,
+    base_dir: Path,
+    overlay_yaml: str,
+    *,
+    custom_css: str | None = None,
+    default_css_file: str = "custom.css",
+) -> dict[str, Any]:
+    """Validate and atomically save a panel's overlay YAML and optional custom CSS."""
+    if not isinstance(overlay_yaml, str):
+        raise vol.Invalid("overlay_yaml must be a string")
+    if "\x00" in overlay_yaml:
+        raise vol.Invalid("overlay_yaml must not contain NUL bytes")
+    if len(overlay_yaml.encode("utf-8")) > MAX_OVERLAY_YAML_BYTES:
+        raise vol.Invalid(f"overlay_yaml exceeds maximum size of {MAX_OVERLAY_YAML_BYTES} bytes")
+
+    if custom_css is not None and not isinstance(custom_css, str):
+        raise vol.Invalid("custom_css must be a string")
+
+    base_dir.mkdir(parents=True, exist_ok=True)
+    resolved_base = base_dir.resolve()
+
+    if not overlay_yaml.strip():
+        if custom_css is not None and custom_css.strip():
+            raise vol.Invalid("Provide overlay_yaml (at least 'version: 1') alongside custom_css")
+        deleted = _safe_unlink(target_path, resolved_base)
+        if custom_css is not None:
+            default_css_path = resolved_base / default_css_file
+            _safe_unlink(default_css_path, resolved_base)
+        return {"deleted": deleted, "path": None, "css_file": ""}
+
+    try:
+        parsed = yaml.safe_load(overlay_yaml)
+    except yaml.YAMLError as err:
+        raise vol.Invalid(f"Invalid YAML syntax: {err}") from err
+    overlay = OVERLAY_SCHEMA(parsed)
+
+    final_yaml = overlay_yaml
+    written_css_file = overlay.get("css", "")
+
+    if custom_css is not None:
+        if custom_css.strip():
+            validated_css, css_warnings = validate_custom_css(custom_css)
+            if validated_css is None:
+                raise vol.Invalid("; ".join(css_warnings))
+            css_rel = overlay.get("css") or default_css_file
+            css_target = _validate_css_rel_path(css_rel, resolved_base)
+            _resolve_safe_write_path(target_path, resolved_base)
+            if "css" not in overlay:
+                suffix = "" if final_yaml.endswith("\n") else "\n"
+                candidate_yaml = f"{final_yaml}{suffix}css: {css_rel}\n"
+                if len(candidate_yaml.encode("utf-8")) > MAX_OVERLAY_YAML_BYTES:
+                    raise vol.Invalid(f"overlay_yaml exceeds maximum size of {MAX_OVERLAY_YAML_BYTES} bytes")
+                try:
+                    OVERLAY_SCHEMA(yaml.safe_load(candidate_yaml))
+                except yaml.YAMLError, vol.Invalid:
+                    updated_overlay = dict(overlay)
+                    updated_overlay["css"] = css_rel
+                    candidate_yaml = yaml.safe_dump(updated_overlay, sort_keys=False, allow_unicode=True)
+                    OVERLAY_SCHEMA(yaml.safe_load(candidate_yaml))
+                final_yaml = candidate_yaml
+            _atomic_write_text(css_target, validated_css, resolved_base)
+            written_css_file = css_rel
+        else:
+            # Explicit empty custom_css: clear any css reference from this panel's YAML,
+            # and unlink only this panel's own default CSS file (never a shared filename).
+            if "css" in overlay:
+                existing_css = overlay.get("css")
+                updated_overlay = dict(overlay)
+                updated_overlay.pop("css", None)
+                final_yaml = yaml.safe_dump(updated_overlay, sort_keys=False, allow_unicode=True)
+                OVERLAY_SCHEMA(yaml.safe_load(final_yaml))
+                written_css_file = ""
+                if existing_css == default_css_file:
+                    _safe_unlink(resolved_base / default_css_file, resolved_base)
+
+    if not final_yaml.endswith("\n"):
+        final_yaml += "\n"
+    _atomic_write_text(target_path, final_yaml, resolved_base)
+    return {
+        "deleted": False,
+        "path": str(target_path),
+        "css_file": written_css_file,
+        "overlay_yaml": final_yaml,
+    }
+
+
+def parse_recipe_import_sync(recipe_yaml: str, *, custom_css: str = "") -> dict[str, Any]:
+    """Validate an exported shareable recipe (or raw overlay YAML) into editable overlay text."""
+    if not isinstance(recipe_yaml, str) or not recipe_yaml.strip():
+        raise vol.Invalid("recipe_yaml must be a non-empty YAML string")
+    if "\x00" in recipe_yaml:
+        raise vol.Invalid("recipe_yaml must not contain NUL bytes")
+    if len(recipe_yaml.encode("utf-8")) > MAX_OVERLAY_YAML_BYTES:
+        raise vol.Invalid(f"recipe_yaml exceeds maximum size of {MAX_OVERLAY_YAML_BYTES} bytes")
+    try:
+        parsed = yaml.safe_load(recipe_yaml)
+    except yaml.YAMLError as err:
+        raise vol.Invalid(f"Invalid YAML syntax: {err}") from err
+    if not isinstance(parsed, dict):
+        raise vol.Invalid("Recipe YAML must be a mapping")
+
+    raw_overlay = parsed["overlay"] if isinstance(parsed.get("overlay"), dict) else parsed
+    validated_overlay = OVERLAY_SCHEMA(raw_overlay)
+
+    validated_css = ""
+    if custom_css and custom_css.strip():
+        checked, css_warnings = validate_custom_css(custom_css)
+        if checked is None:
+            raise vol.Invalid("; ".join(css_warnings))
+        validated_css = checked
+    elif "css" in validated_overlay:
+        # Imported recipe YAML without companion CSS text: drop dangling css filename reference.
+        validated_overlay = dict(validated_overlay)
+        validated_overlay.pop("css", None)
+
+    return {
+        "overlay": validated_overlay,
+        "overlay_yaml": yaml.safe_dump(validated_overlay, sort_keys=False, allow_unicode=True),
+        "custom_css": validated_css,
+    }
+
+
+def _resolve_widgets_dir_for_write(base_dir: Path) -> Path:
+    """Create and validate <base_dir>/widgets/ strictly inside base_dir."""
+    base_dir.mkdir(parents=True, exist_ok=True)
+    resolved_base = base_dir.resolve()
+    widgets_dir = base_dir / WIDGETS_DIR
+    if widgets_dir.is_symlink():
+        raise vol.Invalid("Flyscreen widgets directory must not be a symlink")
+    widgets_dir.mkdir(parents=True, exist_ok=True)
+    resolved_widgets = widgets_dir.resolve()
+    if resolved_widgets == resolved_base or not resolved_widgets.is_relative_to(resolved_base):
+        raise vol.Invalid(f"Flyscreen widgets directory escapes {base_dir}")
+    return resolved_widgets
+
+
+def list_installed_widgets_sync(base_dir: Path) -> list[dict[str, Any]]:
+    """List installed drop-in widgets under <base_dir>/widgets/."""
+    widgets_dir = base_dir / WIDGETS_DIR
+    if not widgets_dir.exists() or widgets_dir.is_symlink():
+        return []
+    try:
+        resolved_base = base_dir.resolve()
+        resolved_widgets = widgets_dir.resolve()
+    except OSError:
+        return []
+    if resolved_widgets == resolved_base or not resolved_widgets.is_relative_to(resolved_base):
+        return []
+    if not resolved_widgets.is_dir():
+        return []
+
+    found: list[dict[str, Any]] = []
+    for js_path in sorted(resolved_widgets.glob("*.js")):
+        if js_path.is_symlink() or not js_path.is_file():
+            continue
+        name = js_path.stem
+        if not WIDGET_NAME_RE.fullmatch(name):
+            continue
+        try:
+            js_size = js_path.stat().st_size
+        except OSError:
+            continue
+        if js_size > MAX_WIDGET_JS_BYTES:
+            continue
+
+        css_path = resolved_widgets / f"{name}.css"
+        has_css = False
+        css_size = 0
+        if css_path.exists() and not css_path.is_symlink() and css_path.is_file():
+            try:
+                css_size = css_path.stat().st_size
+                has_css = css_size <= MAX_WIDGET_CSS_BYTES
+            except OSError:
+                pass
+
+        manifest_path = resolved_widgets / f"{name}.json"
+        has_manifest = False
+        manifest_data: dict[str, Any] | None = None
+        if manifest_path.exists() and not manifest_path.is_symlink() and manifest_path.is_file():
+            manifest_text, _w, existed = _read_widget_file(
+                widgets_dir,
+                resolved_widgets,
+                f"{name}.json",
+                max_bytes=MAX_WIDGET_MANIFEST_BYTES,
+                required=False,
+            )
+            if existed and manifest_text is not None:
+                try:
+                    parsed = json.loads(manifest_text)
+                    if isinstance(parsed, dict):
+                        manifest_data = WIDGET_MANIFEST_SCHEMA(parsed)
+                        has_manifest = True
+                except ValueError, vol.Invalid:
+                    pass
+
+        found.append(
+            {
+                "name": name,
+                "js_bytes": js_size,
+                "has_css": has_css,
+                "css_bytes": css_size if has_css else 0,
+                "has_manifest": has_manifest,
+                "manifest": manifest_data,
+            }
+        )
+    return found
+
+
+def read_widget_source_sync(base_dir: Path, name: str) -> dict[str, Any]:
+    """Read one installed widget's JS, optional CSS, and optional manifest JSON text."""
+    if not isinstance(name, str) or not WIDGET_NAME_RE.fullmatch(name):
+        raise ValueError("invalid_widget_name")
+    widgets_dir = base_dir / WIDGETS_DIR
+    if not widgets_dir.exists() or widgets_dir.is_symlink():
+        raise ValueError("widget_not_found")
+    resolved_base = base_dir.resolve()
+    resolved_widgets = widgets_dir.resolve()
+    if resolved_widgets == resolved_base or not resolved_widgets.is_relative_to(resolved_base):
+        raise ValueError("widget_not_found")
+
+    js_text, _js_warnings, js_existed = _read_widget_file(
+        widgets_dir,
+        resolved_widgets,
+        f"{name}.js",
+        max_bytes=MAX_WIDGET_JS_BYTES,
+        required=True,
+    )
+    if not js_existed or js_text is None:
+        raise ValueError("widget_not_found")
+
+    css_text, _css_w, _css_existed = _read_widget_file(
+        widgets_dir,
+        resolved_widgets,
+        f"{name}.css",
+        max_bytes=MAX_WIDGET_CSS_BYTES,
+        required=False,
+    )
+    manifest_text, _m_w, _m_existed = _read_widget_file(
+        widgets_dir,
+        resolved_widgets,
+        f"{name}.json",
+        max_bytes=MAX_WIDGET_MANIFEST_BYTES,
+        required=False,
+    )
+    return {
+        "name": name,
+        "js": js_text,
+        "css": css_text or "",
+        "manifest": manifest_text or "",
+    }
+
+
+def save_widget_sync(
+    base_dir: Path,
+    name: str,
+    js: str,
+    *,
+    css: str | None = None,
+    manifest: str | dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate and atomically save an admin-installed drop-in widget under <base_dir>/widgets/."""
+    if not isinstance(name, str) or not WIDGET_NAME_RE.fullmatch(name):
+        raise vol.Invalid("Widget name must match ^[a-z0-9][a-z0-9_-]{0,63}$")
+    if not isinstance(js, str) or not js.strip():
+        raise vol.Invalid("Widget JavaScript must be a non-empty string")
+    if "\x00" in js:
+        raise vol.Invalid("Widget JavaScript must not contain NUL bytes")
+    js_bytes = len(js.encode("utf-8"))
+    if js_bytes > MAX_WIDGET_JS_BYTES:
+        raise vol.Invalid(f"Widget JavaScript exceeds maximum size of {MAX_WIDGET_JS_BYTES} bytes")
+
+    validated_css: str | None = None
+    if css is not None:
+        if not isinstance(css, str):
+            raise vol.Invalid("Widget CSS must be a string")
+        if css.strip():
+            checked_css, css_warnings = validate_custom_css(css)
+            if checked_css is None:
+                raise vol.Invalid("; ".join(css_warnings))
+            validated_css = checked_css
+        else:
+            validated_css = ""
+
+    validated_manifest_text: str | None = None
+    if manifest is not None:
+        if isinstance(manifest, dict):
+            checked_manifest = WIDGET_MANIFEST_SCHEMA(manifest)
+            encoded_manifest = json.dumps(checked_manifest, indent=2) + "\n"
+            if len(encoded_manifest.encode("utf-8")) > MAX_WIDGET_MANIFEST_BYTES:
+                raise vol.Invalid(f"Widget manifest exceeds maximum size of {MAX_WIDGET_MANIFEST_BYTES} bytes")
+            validated_manifest_text = encoded_manifest
+        elif isinstance(manifest, str):
+            if "\x00" in manifest:
+                raise vol.Invalid("Widget manifest must not contain NUL bytes")
+            if not manifest.strip():
+                validated_manifest_text = ""
+            else:
+                if len(manifest.encode("utf-8")) > MAX_WIDGET_MANIFEST_BYTES:
+                    raise vol.Invalid(f"Widget manifest exceeds maximum size of {MAX_WIDGET_MANIFEST_BYTES} bytes")
+                try:
+                    parsed_manifest = json.loads(manifest)
+                except ValueError as err:
+                    raise vol.Invalid(f"Invalid widget manifest JSON: {err}") from err
+                if not isinstance(parsed_manifest, dict):
+                    raise vol.Invalid("Widget manifest root must be a JSON object")
+                checked_manifest = WIDGET_MANIFEST_SCHEMA(parsed_manifest)
+                validated_manifest_text = json.dumps(checked_manifest, indent=2) + "\n"
+        else:
+            raise vol.Invalid("Widget manifest must be a JSON string or object")
+
+    resolved_widgets = _resolve_widgets_dir_for_write(base_dir)
+    js_target = _resolve_safe_write_path(resolved_widgets / f"{name}.js", resolved_widgets)
+    css_target = resolved_widgets / f"{name}.css"
+    manifest_target = resolved_widgets / f"{name}.json"
+    if validated_css is not None:
+        _resolve_safe_write_path(css_target, resolved_widgets)
+    if validated_manifest_text is not None:
+        _resolve_safe_write_path(manifest_target, resolved_widgets)
+
+    _atomic_write_text(js_target, js if js.endswith("\n") else f"{js}\n", resolved_widgets)
+
+    if validated_css is not None:
+        if validated_css:
+            _atomic_write_text(
+                css_target,
+                validated_css if validated_css.endswith("\n") else f"{validated_css}\n",
+                resolved_widgets,
+            )
+        else:
+            _safe_unlink(css_target, resolved_widgets)
+
+    if validated_manifest_text is not None:
+        if validated_manifest_text:
+            _atomic_write_text(manifest_target, validated_manifest_text, resolved_widgets)
+        else:
+            _safe_unlink(manifest_target, resolved_widgets)
+
+    return {
+        "name": name,
+        "js_bytes": js_bytes,
+        "has_css": bool((resolved_widgets / f"{name}.css").is_file()),
+        "has_manifest": bool((resolved_widgets / f"{name}.json").is_file()),
+    }
+
+
+def delete_widget_sync(base_dir: Path, name: str) -> bool:
+    """Delete one drop-in widget's files strictly inside <base_dir>/widgets/."""
+    if not isinstance(name, str) or not WIDGET_NAME_RE.fullmatch(name):
+        raise vol.Invalid("Widget name must match ^[a-z0-9][a-z0-9_-]{0,63}$")
+    widgets_dir = base_dir / WIDGETS_DIR
+    if not widgets_dir.exists() or widgets_dir.is_symlink():
+        return False
+    resolved_base = base_dir.resolve()
+    resolved_widgets = widgets_dir.resolve()
+    if resolved_widgets == resolved_base or not resolved_widgets.is_relative_to(resolved_base):
+        raise vol.Invalid(f"Flyscreen widgets directory escapes {base_dir}")
+    deleted_any = False
+    for suffix in (".js", ".css", ".json"):
+        if _safe_unlink(resolved_widgets / f"{name}{suffix}", resolved_widgets):
+            deleted_any = True
+    return deleted_any
+
+
+async def async_read_overlay_source(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
+    """Read raw overlay YAML and custom CSS for one panel."""
+    base_dir = Path(hass.config.path(LAYOUT_DIR))
+    paths = overlay_candidate_paths(base_dir.parent, entry.unique_id)
+    return await hass.async_add_executor_job(read_overlay_source_sync, paths, base_dir)
+
+
+async def async_save_overlay(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    overlay_yaml: str,
+    *,
+    custom_css: str | None = None,
+) -> dict[str, Any]:
+    """Validate and save one panel's overlay YAML and optional custom CSS."""
+    base_dir = Path(hass.config.path(LAYOUT_DIR))
+    target = panel_overlay_target_path(base_dir.parent, entry.unique_id)
+    default_css = panel_css_filename(entry.unique_id)
+    return await hass.async_add_executor_job(
+        lambda: save_overlay_sync(target, base_dir, overlay_yaml, custom_css=custom_css, default_css_file=default_css)
+    )
+
+
+async def async_list_installed_widgets(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """List installed drop-in widgets under <config>/flyscreen/widgets/."""
+    base_dir = Path(hass.config.path(LAYOUT_DIR))
+    return await hass.async_add_executor_job(list_installed_widgets_sync, base_dir)
+
+
+async def async_read_widget_source(hass: HomeAssistant, name: str) -> dict[str, Any]:
+    """Read source files for one installed drop-in widget."""
+    base_dir = Path(hass.config.path(LAYOUT_DIR))
+    return await hass.async_add_executor_job(read_widget_source_sync, base_dir, name)
+
+
+async def async_save_widget(
+    hass: HomeAssistant,
+    name: str,
+    js: str,
+    *,
+    css: str | None = None,
+    manifest: str | dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate and save one drop-in widget."""
+    base_dir = Path(hass.config.path(LAYOUT_DIR))
+    return await hass.async_add_executor_job(lambda: save_widget_sync(base_dir, name, js, css=css, manifest=manifest))
+
+
+async def async_delete_widget(hass: HomeAssistant, name: str) -> bool:
+    """Delete one drop-in widget's files."""
+    base_dir = Path(hass.config.path(LAYOUT_DIR))
+    return await hass.async_add_executor_job(delete_widget_sync, base_dir, name)

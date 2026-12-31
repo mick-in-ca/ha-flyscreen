@@ -1,0 +1,153 @@
+list_panels:
+  name: List panels
+  description: Return all loaded Flyscreen panels with their entry IDs, bound dashboards, viewports, sidebar config, and active widgets (admin only).
+
+bind_dashboard:
+  name: Bind dashboard
+  description: Bind a Flyscreen panel live to a Home Assistant Lovelace dashboard, or pass an empty string to unbind (admin only).
+  fields:
+    entry_id:
+      name: Entry ID
+      description: Config entry ID of the panel (optional if only one panel exists).
+      selector:
+        text:
+    panel:
+      name: Panel
+      description: Panel title, unique ID, or entry ID (optional if only one panel exists).
+      selector:
+        text:
+    dashboard:
+      name: Dashboard
+      description: Lovelace url_path, "__default__" for Overview, or "" to unbind.
+      required: true
+      selector:
+        text:
+
+get_overlay:
+  name: Get overlay
+  description: Return a panel's current overlay YAML and custom CSS text (admin only).
+  fields:
+    entry_id:
+      name: Entry ID
+      description: Config entry ID of the panel (optional if only one panel exists).
+      selector:
+        text:
+    panel:
+      name: Panel
+      description: Panel title, unique ID, or entry ID (optional if only one panel exists).
+      selector:
+        text:
+
+set_overlay:
+  name: Set overlay
+  description: Validate and save a panel's overlay YAML (and optional local-only custom CSS), then reload and push live (admin only). Pass empty strings to clear.
+  fields:
+    entry_id:
+      name: Entry ID
+      description: Config entry ID of the panel (optional if only one panel exists).
+      selector:
+        text:
+    panel:
+      name: Panel
+      description: Panel title, unique ID, or entry ID (optional if only one panel exists).
+      selector:
+        text:
+    overlay_yaml:
+      name: Overlay YAML
+      description: Valid Flyscreen overlay YAML (version 1), or empty string to remove the panel's overlay file.
+      required: true
+      selector:
+        text:
+          multiline: true
+    custom_css:
+      name: Custom CSS
+      description: Optional local-only Chrome 44 CSS (no @import or external url()). Automatically linked in the overlay when omitted from YAML.
+      selector:
+        text:
+          multiline: true
+
+list_widgets:
+  name: List widgets
+  description: List installed drop-in widgets under /config/flyscreen/widgets/ (admin only).
+
+get_widget:
+  name: Get widget
+  description: Return the JavaScript, CSS, and manifest JSON source of an installed drop-in widget (admin only).
+  fields:
+    name:
+      name: Widget name
+      description: Safe widget slug (lowercase letters, digits, hyphens, underscores).
+      required: true
+      selector:
+        text:
+
+save_widget:
+  name: Save widget
+  description: Validate and save an ES5 drop-in widget (JS, optional local-only CSS, optional narrow-only manifest JSON) under /config/flyscreen/widgets/ and reload panels (admin only).
+  fields:
+    name:
+      name: Widget name
+      description: Safe widget slug (lowercase letters, digits, hyphens, underscores).
+      required: true
+      selector:
+        text:
+    js:
+      name: JavaScript (ES5)
+      description: Chrome 44 ES5 widget script calling window.Flyscreen.registerWidget(...).
+      required: true
+      selector:
+        text:
+          multiline: true
+    css:
+      name: CSS
+      description: Optional Chrome 44 local-only CSS (empty string removes existing CSS file).
+      selector:
+        text:
+          multiline: true
+    manifest:
+      name: Manifest JSON
+      description: Optional JSON object or string declaring allowed entities/services (can only narrow panel grants; empty string removes existing manifest).
+      selector:
+        text:
+          multiline: true
+
+delete_widget:
+  name: Delete widget
+  description: Delete a drop-in widget's files from /config/flyscreen/widgets/ and reload panels (admin only).
+  fields:
+    name:
+      name: Widget name
+      description: Safe widget slug to delete.
+      required: true
+      selector:
+        text:
+
+inspect:
+  name: Inspect panel
+  description: Return a panel's compiled layout YAML, allowlists, matched/unmatched overlay rules, skipped cards, warnings, and active widgets (admin only).
+  fields:
+    entry_id:
+      name: Entry ID
+      description: Config entry ID of the panel (optional if only one panel exists).
+      selector:
+        text:
+    panel:
+      name: Panel
+      description: Panel title, unique ID, or entry ID (optional if only one panel exists).
+      selector:
+        text:
+
+export_recipe:
+  name: Export recipe
+  description: Return a privacy-scrubbed shareable recipe YAML and sanitized custom CSS for a panel (admin only).
+  fields:
+    entry_id:
+      name: Entry ID
+      description: Config entry ID of the panel (optional if only one panel exists).
+      selector:
+        text:
+    panel:
+      name: Panel
+      description: Panel title, unique ID, or entry ID (optional if only one panel exists).
+      selector:
+        text:
