@@ -8,11 +8,12 @@ const acorn = require('acorn');
 const { JSDOM } = require('jsdom');
 
 const root = path.join(__dirname, '../../custom_components/flyscreen/frontend');
+const iconsSource = fs.readFileSync(path.join(root, 'icons.js'), 'utf8');
 const source = fs.readFileSync(path.join(root, 'panel.js'), 'utf8');
 const cssSource = fs.readFileSync(path.join(root, 'panel.css'), 'utf8');
 const measureSource = fs.readFileSync(path.join(__dirname, '../../tools/measure-dashboard.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
-  .replace(/<script.*<\/script>/, '').replace(/<link.*>/, '');
+  .replace(/<script[^>]*><\/script>/g, '').replace(/<link.*>/, '');
 const LIGHT = 'light.sofa';
 const WELCOME = {
   type: 'welcome',
@@ -51,6 +52,7 @@ function boot(url = 'http://192.0.2.10:8123/flyscreen/') {
     unpaired: () => { unpaired += 1; },
     device: () => JSON.stringify({ info: { webview: '106' }, readings: {} }),
   };
+  window.eval(iconsSource);
   window.eval(source);
 }
 
@@ -66,6 +68,7 @@ beforeEach(() => boot());
 afterEach(() => window.close());
 
 test('scripts are ES5, which every Android 6 WebView can run', () => {
+  acorn.parse(iconsSource, { ecmaVersion: 5 });
   acorn.parse(source, { ecmaVersion: 5 });
   acorn.parse(measureSource, { ecmaVersion: 5 });
 });
@@ -1913,4 +1916,73 @@ test('scene and script stay tappable when unknown and only disable on unavailabl
   const cmd = socket.last('set');
   assert.equal(cmd.entity, 'scene.movie_night');
   assert.equal(cmd.action, 'turn_on');
+});
+
+test('bundled Lucide icons render on tiles and chips from card icon, state icon, device_class, and domain', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'comic',
+      tiles: [
+        { entity: 'light.sofa', type: 'light', name: 'Sofa', icon: 'mdi:outdoor-lamp' },
+        { entity: 'sensor.temp', type: 'sensor', name: 'Temp' },
+        { entity: 'cover.garage', type: 'cover', name: 'Garage' },
+        { entity: 'switch.coffee', type: 'switch', name: 'Coffee', icon: 'lucide:coffee' },
+      ],
+      views: [
+        {
+          path: 'home',
+          title: 'Home',
+          sections: [
+            {
+              title: '',
+              groups: [
+                {
+                  heading: 'Covers',
+                  layout: 'chips',
+                  items: [{ entity: 'cover.garage', type: 'cover', name: 'Garage' }],
+                },
+                {
+                  heading: 'Main',
+                  items: [
+                    { entity: 'light.sofa', type: 'light', name: 'Sofa', icon: 'mdi:outdoor-lamp' },
+                    { entity: 'sensor.temp', type: 'sensor', name: 'Temp' },
+                    { entity: 'switch.coffee', type: 'switch', name: 'Coffee', icon: 'lucide:coffee' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    theme: { id: 'comic', name: 'Comic', version: 1 },
+    states: {
+      'light.sofa': { state: 'on' },
+      'sensor.temp': { state: '21.5', unit: '°C', device_class: 'temperature' },
+      'cover.garage': { state: 'closed', device_class: 'garage' },
+      'switch.coffee': { state: 'off' },
+    },
+  });
+
+  const doc = window.document;
+  assert.ok(doc.querySelector('[data-entity="light.sofa"] .tile-icon svg.tile-lucide'), 'tile renders Lucide SVG');
+  assert.ok(doc.querySelector('[data-entity="cover.garage"] .chip-icon svg.chip-lucide'), 'chip renders Lucide SVG');
+  assert.equal(window.FlyscreenIcons.resolve({ type: 'light', icon: 'mdi:outdoor-lamp' }, {}), 'lamp');
+  assert.equal(window.FlyscreenIcons.resolve({ type: 'switch', icon: 'lucide:coffee' }, {}), 'coffee');
+  assert.equal(window.FlyscreenIcons.resolve({ type: 'sensor' }, { device_class: 'temperature' }), 'thermometer');
+  assert.equal(window.FlyscreenIcons.resolve({ type: 'cover' }, { device_class: 'garage' }), 'warehouse');
+  assert.equal(window.FlyscreenIcons.resolve({ type: 'input_boolean' }, { icon: 'mdi:airplane' }), 'plane');
+  // Prototype keys never crash or match Object.prototype methods.
+  assert.equal(window.FlyscreenIcons.resolve({ type: 'light', icon: 'lucide:constructor' }, {}), 'lightbulb');
+  assert.equal(window.FlyscreenIcons.resolve({ type: 'light', icon: 'mdi:toString' }, {}), 'lightbulb');
+  assert.ok(window.FlyscreenIcons.createSvg('constructor', 'lucide-icon').querySelector('path'));
+
+  // Dynamic state icon update swaps the SVG cleanly in place.
+  const tempTile = doc.querySelector('[data-entity="sensor.temp"]');
+  const initialSvg = tempTile.querySelector('.tile-icon svg');
+  socket.receive({ type: 'state', entity: 'sensor.temp', state: { state: '22.0', unit: '°C', icon: 'mdi:solar-power' } });
+  const updatedSvg = tempTile.querySelector('.tile-icon svg');
+  assert.notEqual(updatedSvg, initialSvg);
 });

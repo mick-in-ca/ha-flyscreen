@@ -216,14 +216,14 @@ def test_compile_multiview_sections_metadata_and_actions():
         }
     ]
 
-    # Flat tiles stay strictly compatible with TILE_SCHEMA (no icon/tap_action/screen_conditions)
+    # Flat tiles stay strictly compatible with TILE_SCHEMA (carrying compiled icon, no screen_conditions)
     assert result["tiles"] == [
-        {"entity": "light.kitchen", "type": "light", "name": "Kitchen", "span": 1},
+        {"entity": "light.kitchen", "type": "light", "name": "Kitchen", "icon": "mdi:ceiling-light", "span": 1},
         {"entity": "climate.living", "type": "climate", "span": 1},
         {"entity": "switch.coffee", "type": "switch", "span": 2, "confirm": True},
         {"entity": "cover.garage", "type": "cover", "span": 2, "confirm": True},
         {"entity": "climate.bedroom", "type": "climate", "span": 2},
-        {"entity": "sensor.hall_temp", "type": "sensor", "name": "Hall"},
+        {"entity": "sensor.hall_temp", "type": "sensor", "name": "Hall", "icon": "mdi:thermometer"},
         {"entity": "scene.night", "type": "scene"},
     ]
 

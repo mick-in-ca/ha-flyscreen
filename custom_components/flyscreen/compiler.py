@@ -705,6 +705,8 @@ def _compile_view_groups(
                 flat_tile: dict[str, Any] = {"entity": entity_id, "type": domain}
                 if name is not None:
                     flat_tile["name"] = name
+                if icon is not None:
+                    flat_tile["icon"] = icon
                 if span is not None:
                     flat_tile["span"] = span
                 if confirm:

@@ -303,8 +303,13 @@ def describe(state: State | None, tile: dict[str, Any] | None = None) -> dict[st
     domain = state.domain
     attrs = state.attributes
     if domain in ("scene", "script"):
-        return {"state": STATE_UNAVAILABLE if state.state == STATE_UNAVAILABLE else "ready"}
+        drawn_btn: dict[str, Any] = {"state": STATE_UNAVAILABLE if state.state == STATE_UNAVAILABLE else "ready"}
+        if isinstance(raw_icon := attrs.get("icon"), str) and raw_icon.strip():
+            drawn_btn["icon"] = raw_icon.strip()
+        return drawn_btn
     drawn: dict[str, Any] = {"state": state.state}
+    if isinstance(raw_icon := attrs.get("icon"), str) and raw_icon.strip():
+        drawn["icon"] = raw_icon.strip()
     if domain == "light":
         brightness = attrs.get(ATTR_BRIGHTNESS)
         if type(brightness) in (int, float) and math.isfinite(brightness):
@@ -319,6 +324,9 @@ def describe(state: State | None, tile: dict[str, Any] | None = None) -> dict[st
     elif domain == "cover":
         if (position := attrs.get(ATTR_CURRENT_POSITION)) is not None:
             drawn["position"] = position
+        dc = attrs.get(ATTR_DEVICE_CLASS)
+        if isinstance(dc, str) and dc.strip():
+            drawn["device_class"] = str(dc)
     elif domain == "climate":
         for src, dst in (
             (ATTR_CURRENT_TEMPERATURE, "current_temperature"),
@@ -334,6 +342,9 @@ def describe(state: State | None, tile: dict[str, Any] | None = None) -> dict[st
         unit = tile.get("unit") if tile and "unit" in tile else attrs.get(ATTR_UNIT_OF_MEASUREMENT)
         if unit:
             drawn["unit"] = str(unit)
+        dc = attrs.get(ATTR_DEVICE_CLASS)
+        if isinstance(dc, str) and dc.strip():
+            drawn["device_class"] = str(dc)
     elif domain == "binary_sensor":
         dc = attrs.get(ATTR_DEVICE_CLASS)
         if isinstance(dc, str) and dc.strip():

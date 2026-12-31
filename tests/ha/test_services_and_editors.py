@@ -306,14 +306,26 @@ def test_widget_chrome44_compat_and_rollback_on_io_error(tmp_path, monkeypatch):
     """Chrome 44 compat checker ignores strings/comments, flags ES6+/grid, and IO errors roll back."""
     base_dir = tmp_path / "flyscreen"
 
-    # Clean ES5 widget with strings/comments containing ES6 tokens yields zero warnings.
+    # Clean ES5 widget with strings/comments/regex literals containing quotes & ES6 tokens yields zero warnings.
     clean_js = (
         "// const notCode = () => `hi`;\n"
         "var label = 'let x = a?.b ?? 1';\n"
+        "function esc(s) { return String(s).replace(/\"/g, '&quot;'); }\n"
+        "var half = 10 / 2;\n"
         "window.Flyscreen.registerWidget('clean', { mount: function () {} });\n"
     )
     clean_css = "/* display: grid; gap: 8px; */\n.box { display: block; }\n"
     assert check_widget_chrome44_compat(clean_js, clean_css) == []
+
+    # Division after operands, strings, or ++ must not swallow trailing ES6 syntax as a regex literal.
+    for snippet, expected_tok in (
+        ("var half = a / 2; const y = x / 3;\nwindow.Flyscreen.registerWidget('d', {});\n", "const"),
+        ("var n = \"a\" / 2; var f = () => 1;\nwindow.Flyscreen.registerWidget('d', {});\n", "=>"),
+        ("var z = x++ / 2; let q = 1;\nwindow.Flyscreen.registerWidget('d', {});\n", "let"),
+    ):
+        div_warnings = check_widget_chrome44_compat(snippet, "")
+        assert len(div_warnings) == 1
+        assert expected_tok in div_warnings[0]
 
     # ES6+ JS and unsupported Chrome 44 CSS produce clear advisory warnings.
     es6_js = "const f = (x) => `hi ${x?.name ?? 'world'}`;\nwindow.Flyscreen.registerWidget('w', {});\n"

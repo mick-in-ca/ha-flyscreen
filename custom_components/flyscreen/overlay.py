@@ -158,6 +158,7 @@ ENTITY_RULE_SCHEMA = vol.Schema(
         vol.Optional("confirm"): _strict_bool,
         vol.Optional("span"): vol.All(_strict_int, vol.Range(min=1, max=2)),
         vol.Optional("name"): _clean_text(80),
+        vol.Optional("icon"): _clean_text(64),
     },
     extra=vol.PREVENT_EXTRA,
 )
@@ -791,6 +792,8 @@ def _apply_item_overrides(target: dict[str, Any], rule: dict[str, Any]) -> None:
         target["span"] = rule["span"]
     if "name" in rule:
         target["name"] = rule["name"]
+    if "icon" in rule:
+        target["icon"] = rule["icon"]
 
 
 def apply_overlay(compiled: dict[str, Any], overlay: dict[str, Any] | None) -> dict[str, Any]:
@@ -1668,10 +1671,15 @@ def list_installed_widgets_sync(base_dir: Path) -> list[dict[str, Any]]:
     return found
 
 
+_REGEX_PREFIX_CHARS = frozenset("(=,:[!&|?{};+*-~^%<>")
+_REGEX_PREFIX_KEYWORDS = frozenset({"return", "case", "throw", "in", "of", "typeof", "void", "delete", "else", "do"})
+
+
 def _strip_js_comments_and_strings(js: str) -> tuple[str, bool]:
-    """Strip JS comments and single/double-quoted strings, returning (code_only, has_template_literal)."""
+    """Strip JS comments, regex literals, and strings, returning (code_only, has_template_literal)."""
     out: list[str] = []
     has_template = False
+    expect_regex = True
     i = 0
     n = len(js)
     while i < n:
@@ -1688,6 +1696,27 @@ def _strip_js_comments_and_strings(js: str) -> tuple[str, bool]:
                 i += 1
             i = i + 2 if i + 1 < n else n
             out.append(" ")
+        elif ch == "/" and expect_regex:
+            # Consume JS regex literal (respecting escapes and [...] character classes).
+            i += 1
+            in_class = False
+            while i < n and js[i] != "\n":
+                c = js[i]
+                if c == "\\":
+                    i += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "/" and not in_class:
+                    i += 1
+                    while i < n and js[i].isalpha():
+                        i += 1
+                    break
+                i += 1
+            out.append(" ")
+            expect_regex = False
         elif ch in ("'", '"'):
             quote = ch
             i += 1
@@ -1700,6 +1729,7 @@ def _strip_js_comments_and_strings(js: str) -> tuple[str, bool]:
                     break
                 i += 1
             out.append(" ")
+            expect_regex = False
         elif ch == "`":
             has_template = True
             i += 1
@@ -1712,8 +1742,33 @@ def _strip_js_comments_and_strings(js: str) -> tuple[str, bool]:
                     break
                 i += 1
             out.append(" ")
+            expect_regex = False
+        elif ch in ("+", "-") and nxt == ch:
+            # Postfix ++ / -- leaves an operand (so a following '/' is division).
+            out.append(ch)
+            out.append(nxt)
+            i += 2
+        elif ch.isalpha() or ch in ("_", "$"):
+            start = i
+            i += 1
+            while i < n and (js[i].isalnum() or js[i] in ("_", "$")):
+                i += 1
+            word = js[start:i]
+            out.append(word)
+            expect_regex = word in _REGEX_PREFIX_KEYWORDS
+        elif ch.isdigit():
+            start = i
+            i += 1
+            while i < n and (js[i].isalnum() or js[i] in (".", "_")):
+                i += 1
+            out.append(js[start:i])
+            expect_regex = False
         else:
             out.append(ch)
+            if ch in _REGEX_PREFIX_CHARS:
+                expect_regex = True
+            elif ch in (")", "]"):
+                expect_regex = False
             i += 1
     return "".join(out), has_template
 

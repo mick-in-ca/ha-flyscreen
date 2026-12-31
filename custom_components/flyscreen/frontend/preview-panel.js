@@ -269,6 +269,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
       const drawn = {
         state: (tile.type === 'scene' || tile.type === 'script') && !unavailable ? 'ready' : st.state,
       };
+      if (typeof st.attributes?.icon === 'string' && st.attributes.icon.trim()) {
+        drawn.icon = st.attributes.icon.trim();
+      }
       if (tile.type === 'light') {
         if (typeof st.attributes?.brightness === 'number' && Number.isFinite(st.attributes.brightness)) {
           drawn.brightness = Math.max(1, Math.round((st.attributes.brightness / 255) * 100));
@@ -279,8 +282,13 @@ class FlyscreenPreviewPanel extends HTMLElement {
         ) {
           drawn.dimmable = true;
         }
-      } else if (tile.type === 'cover' && typeof st.attributes?.current_position === 'number') {
-        drawn.position = st.attributes.current_position;
+      } else if (tile.type === 'cover') {
+        if (typeof st.attributes?.current_position === 'number') {
+          drawn.position = st.attributes.current_position;
+        }
+        if (typeof st.attributes?.device_class === 'string' && st.attributes.device_class.trim()) {
+          drawn.device_class = st.attributes.device_class;
+        }
       } else if (tile.type === 'climate') {
         if (typeof st.attributes?.current_temperature === 'number') {
           drawn.current_temperature = st.attributes.current_temperature;
@@ -294,6 +302,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
       } else if (tile.type === 'sensor') {
         const unit = tile.unit || st.attributes?.unit_of_measurement;
         if (unit) drawn.unit = String(unit);
+        if (typeof st.attributes?.device_class === 'string' && st.attributes.device_class.trim()) {
+          drawn.device_class = st.attributes.device_class;
+        }
       } else if (tile.type === 'binary_sensor') {
         if (typeof st.attributes?.device_class === 'string' && st.attributes.device_class.trim()) {
           drawn.device_class = st.attributes.device_class;
