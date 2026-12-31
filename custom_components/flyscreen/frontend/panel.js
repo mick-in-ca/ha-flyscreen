@@ -723,6 +723,21 @@
    * @param {Object} tile
    * @param {Object} state
    */
+  function syncTileIcon(tile, state) {
+    if (!tile || !tile.iconWrap || !window.FlyscreenIcons) return;
+    var nextName = window.FlyscreenIcons.resolve(tile.spec, state);
+    if (nextName === tile.iconName) return;
+    tile.iconName = nextName;
+    while (tile.iconWrap.firstChild) tile.iconWrap.removeChild(tile.iconWrap.firstChild);
+    tile.iconWrap.appendChild(
+      window.FlyscreenIcons.createSvg(nextName, tile.isChip ? 'lucide-icon chip-lucide' : 'lucide-icon tile-lucide')
+    );
+  }
+
+  /**
+   * @param {Object} tile
+   * @param {Object} state
+   */
   function drawTile(tile, state) {
     var kind = tile.spec.type;
     var customTap = hasCompiledTapAction(tile.spec);
@@ -731,6 +746,7 @@
     var on = false;
 
     tile.raw = state;
+    syncTileIcon(tile, state);
     if (kind === 'light') {
       on = raw === 'on';
       tile.on = on;
@@ -1293,6 +1309,7 @@
       kind === 'cover'
     );
     var node = document.createElement(interactive ? 'button' : 'div');
+    var chipIcon = document.createElement('span');
     var name = document.createElement('span');
     var state = document.createElement('span');
     var confirmBadge = null;
@@ -1300,10 +1317,13 @@
     if (interactive) node.type = 'button';
     node.className = 'chip chip-' + kind + (isAlertStyle(spec, group) ? ' is-alert' : '');
     node.setAttribute('data-entity', spec.entity);
+    chipIcon.className = 'chip-icon';
+    chipIcon.setAttribute('aria-hidden', 'true');
     name.className = 'name chip-name';
     name.textContent = spec.name || spec.entity;
     state.className = 'state chip-state';
 
+    node.appendChild(chipIcon);
     node.appendChild(name);
     node.appendChild(state);
     if (interactive && needsConfirm(spec)) {
@@ -1317,6 +1337,8 @@
     var tile = {
       spec: spec,
       node: node,
+      iconWrap: chipIcon,
+      iconName: '',
       state: state,
       sub: null,
       controls: [],
@@ -1329,6 +1351,7 @@
       touched: 0,
       confirmed: { state: 'unavailable' }
     };
+    syncTileIcon(tile, tile.raw);
     if (!tiles[spec.entity]) tiles[spec.entity] = [];
     tiles[spec.entity].push(tile);
 
@@ -1359,6 +1382,9 @@
       kind === 'timer'
     );
     var node = document.createElement(interactive ? 'button' : 'div');
+    var mainRow = document.createElement('div');
+    var iconWrap = document.createElement('span');
+    var content = document.createElement('div');
     var header = document.createElement('div');
     var typeLabel = document.createElement('span');
     var name = document.createElement('span');
@@ -1377,10 +1403,15 @@
       (hasSpark ? ' has-spark' : '') +
       (isAlertStyle(spec, group) ? ' is-alert' : '');
     node.setAttribute('data-entity', spec.entity);
+    mainRow.className = 'tile-main';
+    iconWrap.className = 'tile-icon';
+    iconWrap.setAttribute('aria-hidden', 'true');
+    content.className = 'tile-content';
     typeLabel.className = 'tile-type';
     typeLabel.textContent = kind.replace(/_/g, ' ');
     name.className = 'name';
     name.textContent = spec.name || spec.entity;
+    body.className = 'tile-meta';
     state.className = 'state';
     sub.className = 'sub';
 
@@ -1395,8 +1426,11 @@
     }
     body.appendChild(state);
     if (kind === 'climate' || kind === 'timer') body.appendChild(sub);
-    node.appendChild(header);
-    node.appendChild(body);
+    content.appendChild(header);
+    content.appendChild(body);
+    mainRow.appendChild(iconWrap);
+    mainRow.appendChild(content);
+    node.appendChild(mainRow);
     if (hasSpark) {
       sparkWrap = document.createElement('div');
       sparkWrap.className = 'spark-wrap';
@@ -1406,6 +1440,8 @@
     var tile = {
       spec: spec,
       node: node,
+      iconWrap: iconWrap,
+      iconName: '',
       state: state,
       sub: sub,
       controls: controls,
@@ -1417,6 +1453,7 @@
       touched: 0,
       confirmed: { state: 'unavailable' }
     };
+    syncTileIcon(tile, tile.raw);
     if (!tiles[spec.entity]) tiles[spec.entity] = [];
     tiles[spec.entity].push(tile);
 
@@ -1433,7 +1470,7 @@
       });
       tile.dimBtn = dimBtn;
       controls.push(dimBtn);
-      node.appendChild(dimBtn);
+      mainRow.appendChild(dimBtn);
     }
 
     if (interactive) {
@@ -1490,7 +1527,7 @@
       node.appendChild(climateRow);
     } else if (kind === 'input_number' && !customTap) {
       var numRow = document.createElement('div');
-      numRow.className = 'controls';
+      numRow.className = 'controls controls-inline';
       var stepNumber = function (delta) {
         var start = tile.touched || performance.now();
         tile.touched = 0;
@@ -1523,7 +1560,7 @@
       controls.push(decBtn, incBtn);
       numRow.appendChild(decBtn);
       numRow.appendChild(incBtn);
-      node.appendChild(numRow);
+      mainRow.appendChild(numRow);
     } else if (kind === 'cover' && !customTap) {
       var coverRow = document.createElement('div');
       coverRow.className = 'controls';

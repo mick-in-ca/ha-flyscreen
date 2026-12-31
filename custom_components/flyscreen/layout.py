@@ -64,6 +64,7 @@ TILE_SCHEMA = vol.All(
             vol.Required("entity"): cv.entity_id,
             vol.Required("type"): vol.In(TILE_TYPES),
             vol.Optional("name"): vol.All(str, vol.Length(min=1, max=80)),
+            vol.Optional("icon"): vol.All(str, vol.Length(min=1, max=64)),
             vol.Optional("unit"): vol.All(str, vol.Length(max=16)),
             vol.Optional("step"): vol.All(_strict_number, vol.Range(min=0.1, max=10.0)),
             vol.Optional("span"): vol.All(_strict_int, vol.Range(min=1, max=2)),

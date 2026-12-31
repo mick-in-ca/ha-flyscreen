@@ -691,3 +691,15 @@ def test_describe_scene_and_script_unknown_stays_ready(hass):
     assert describe(hass.states.get("scene.broken")) == {"state": "unavailable"}
     assert describe(hass.states.get("script.offline")) == {"state": "unavailable"}
     assert describe(None) == {"state": "unavailable"}
+
+    # Optional entity icon and sensor/cover device_class flow through describe() for Lucide icon mapping.
+    hass.states.async_set("input_boolean.holiday", "on", {"icon": "mdi:airplane"})
+    hass.states.async_set("sensor.temp_in", "22.5", {"unit_of_measurement": "°C", "device_class": "temperature"})
+    hass.states.async_set("cover.main_garage", "closed", {"device_class": "garage"})
+    assert describe(hass.states.get("input_boolean.holiday")) == {"state": "on", "icon": "mdi:airplane"}
+    assert describe(hass.states.get("sensor.temp_in")) == {
+        "state": "22.5",
+        "unit": "°C",
+        "device_class": "temperature",
+    }
+    assert describe(hass.states.get("cover.main_garage")) == {"state": "closed", "device_class": "garage"}

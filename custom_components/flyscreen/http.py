@@ -217,7 +217,11 @@ async def async_serve_page(hass: HomeAssistant) -> None:
         frontend = Path(__file__).parent / "frontend"
         page = await hass.async_add_executor_job((frontend / "index.html").read_text)
         asset_hash = await hass.async_add_executor_job(
-            lambda: sha256((frontend / "panel.css").read_bytes() + (frontend / "panel.js").read_bytes()).hexdigest()[:8]
+            lambda: sha256(
+                (frontend / "panel.css").read_bytes()
+                + (frontend / "icons.js").read_bytes()
+                + (frontend / "panel.js").read_bytes()
+            ).hexdigest()[:8]
         )
         await hass.http.async_register_static_paths(
             [StaticPathConfig(f"/flyscreen/static/{version}", str(frontend), True)]
