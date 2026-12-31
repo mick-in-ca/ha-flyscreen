@@ -161,7 +161,7 @@ def extract_builtin_theme_css(theme_id: str) -> str:
     blocks: list[str] = []
     for match in _CSS_RULE_RE.finditer(panel_css):
         selector = match.group(1)
-        # Skip @media / @keyframes wrappers (none wrap built-in theme rules).
+        # The regex cannot see nesting: a theme rule inside @media would lose its wrapper (a test forbids one).
         if "@" in selector:
             continue
         if token in selector:

@@ -1,6 +1,7 @@
 """Tests for pluggable user themes (storage, validation, services, WS, select, and live push)."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from custom_components.flyscreen.services import (
     SERVICE_SET_OVERLAY,
 )
 from custom_components.flyscreen.themes import (
+    FRONTEND_DIR,
     ThemeSourceError,
     delete_theme_sync,
     extract_builtin_theme_css,
@@ -57,6 +59,14 @@ def test_builtin_themes_list_and_extract_css(tmp_path):
     assert minimal["builtin"] is True
     assert "body.theme-minimal" in minimal["css"]
     assert extract_builtin_theme_css("unknown") == ""
+
+
+def test_builtin_theme_rules_are_not_nested_in_at_rules():
+    """extract_builtin_theme_css drops at-rule wrappers, so panel.css must not nest theme rules."""
+    css = (FRONTEND_DIR / "panel.css").read_text(encoding="utf-8")
+    nested = re.findall(r"@[^{};]*\{(?:[^{}]*\{[^{}]*\})*\s*\}", css)
+    assert nested
+    assert not [block for block in nested if "body.theme-" in block]
 
 
 def test_custom_theme_crud_version_bump_and_art_slots(tmp_path):

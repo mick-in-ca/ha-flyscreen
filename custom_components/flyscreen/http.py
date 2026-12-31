@@ -206,7 +206,11 @@ class WidgetScriptView(HomeAssistantView):
 
 
 class ThemeCssView(HomeAssistantView):
-    """Serve validated CSS strictly for user-installed custom themes in a loaded panel catalog."""
+    """Serve validated CSS strictly for user-installed custom themes in a loaded panel catalog.
+
+    Unauthenticated on purpose: the kiosk page has no Home Assistant login. Anyone who can reach
+    Home Assistant and guess a slug can read that theme, so theme CSS must not hold secrets.
+    """
 
     url = "/flyscreen/themes/{name}.css"
     name = "flyscreen:theme_css"
