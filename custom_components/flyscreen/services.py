@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.util.hass_dict import HassKey
 
-from .const import DOMAIN
+from .const import DOMAIN, THEME_BASES
 from .overlay import (
     WidgetSourceError,
     async_delete_widget,
@@ -23,6 +23,13 @@ from .overlay import (
     async_read_widget_source,
     async_save_overlay,
     async_save_widget,
+)
+from .themes import (
+    ThemeSourceError,
+    async_delete_theme,
+    async_list_themes,
+    async_read_theme_source,
+    async_save_theme,
 )
 
 DATA_SERVICES: HassKey[bool] = HassKey("flyscreen_services_setup")
@@ -35,6 +42,10 @@ SERVICE_LIST_WIDGETS = "list_widgets"
 SERVICE_GET_WIDGET = "get_widget"
 SERVICE_SAVE_WIDGET = "save_widget"
 SERVICE_DELETE_WIDGET = "delete_widget"
+SERVICE_LIST_THEMES = "list_themes"
+SERVICE_GET_THEME = "get_theme"
+SERVICE_SAVE_THEME = "save_theme"
+SERVICE_DELETE_THEME = "delete_theme"
 SERVICE_INSPECT = "inspect"
 SERVICE_EXPORT_RECIPE = "export_recipe"
 
@@ -65,6 +76,17 @@ SCHEMA_SAVE_WIDGET = vol.Schema(
         vol.Required("js"): str,
         vol.Optional("css"): str,
         vol.Optional("manifest"): vol.Any(str, dict),
+    }
+)
+SCHEMA_THEME_ID = vol.Schema({vol.Required("id"): str})
+SCHEMA_SAVE_THEME = vol.Schema(
+    {
+        vol.Required("id"): str,
+        vol.Required("name"): str,
+        vol.Optional("base", default="minimal"): vol.In(THEME_BASES),
+        vol.Optional("css", default=""): str,
+        vol.Optional("description"): str,
+        vol.Optional("art_slots"): vol.Any(str, list),
     }
 )
 
@@ -121,6 +143,18 @@ async def async_reload_all_panel_overlays(hass: HomeAssistant) -> tuple[list[str
     failed: list[str] = []
     for entry in _loaded_entries(hass):
         if await entry.runtime_data.async_reload_overlay():
+            reloaded.append(entry.entry_id)
+        else:
+            failed.append(entry.entry_id)
+    return reloaded, failed
+
+
+async def async_reload_all_panel_themes(hass: HomeAssistant) -> tuple[list[str], list[str]]:
+    """Reload custom themes on every loaded panel and push updates live."""
+    reloaded: list[str] = []
+    failed: list[str] = []
+    for entry in _loaded_entries(hass):
+        if await entry.runtime_data.async_reload_themes():
             reloaded.append(entry.entry_id)
         else:
             failed.append(entry.entry_id)
@@ -254,6 +288,53 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             "failed_panels": failed,
         }
 
+    async def handle_list_themes(call: ServiceCall) -> ServiceResponse:
+        await _async_require_admin(hass, call)
+        themes = await async_list_themes(hass)
+        return {"themes": themes}
+
+    async def handle_get_theme(call: ServiceCall) -> ServiceResponse:
+        await _async_require_admin(hass, call)
+        try:
+            return await async_read_theme_source(hass, call.data["id"])
+        except ThemeSourceError as err:
+            raise ServiceValidationError(str(err)) from err
+
+    async def handle_save_theme(call: ServiceCall) -> ServiceResponse:
+        await _async_require_admin(hass, call)
+        try:
+            saved = await async_save_theme(
+                hass,
+                call.data["id"],
+                name=call.data["name"],
+                css=call.data.get("css", ""),
+                base=call.data.get("base", "minimal"),
+                description=call.data.get("description"),
+                art_slots=call.data.get("art_slots"),
+            )
+        except vol.Invalid as err:
+            raise ServiceValidationError(str(err)) from err
+        except OSError as err:
+            raise HomeAssistantError(f"Could not save theme: {err}") from err
+        reloaded, failed = await async_reload_all_panel_themes(hass)
+        return {**saved, "reloaded_panels": reloaded, "failed_panels": failed}
+
+    async def handle_delete_theme(call: ServiceCall) -> ServiceResponse:
+        await _async_require_admin(hass, call)
+        try:
+            deleted = await async_delete_theme(hass, call.data["id"])
+        except vol.Invalid as err:
+            raise ServiceValidationError(str(err)) from err
+        except OSError as err:
+            raise HomeAssistantError(f"Could not delete theme: {err}") from err
+        reloaded, failed = await async_reload_all_panel_themes(hass) if deleted else ([], [])
+        return {
+            "id": call.data["id"],
+            "deleted": deleted,
+            "reloaded_panels": reloaded,
+            "failed_panels": failed,
+        }
+
     async def handle_inspect(call: ServiceCall) -> ServiceResponse:
         await _async_require_admin(hass, call)
         entry = _resolve_panel_entry(hass, call.data)
@@ -314,6 +395,34 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_DELETE_WIDGET,
         handle_delete_widget,
         schema=SCHEMA_WIDGET_NAME,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_LIST_THEMES,
+        handle_list_themes,
+        schema=SCHEMA_EMPTY,
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_THEME,
+        handle_get_theme,
+        schema=SCHEMA_THEME_ID,
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SAVE_THEME,
+        handle_save_theme,
+        schema=SCHEMA_SAVE_THEME,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DELETE_THEME,
+        handle_delete_theme,
+        schema=SCHEMA_THEME_ID,
         supports_response=SupportsResponse.OPTIONAL,
     )
     hass.services.async_register(

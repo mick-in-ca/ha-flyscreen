@@ -8,7 +8,7 @@ import logging
 import math
 import re
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from typing import Any
@@ -55,6 +55,7 @@ from .compiler import (
     resolve_dashboard_url_path,
 )
 from .const import (
+    BUILTIN_THEMES,
     COLOR_MODES,
     CONF_BRIGHTNESS,
     CONF_COLOR_MODE,
@@ -91,11 +92,11 @@ from .const import (
     MAX_WIDGET_STATES_TOTAL_BYTES,
     SEASONS,
     SPARKLINE_TYPES,
-    THEMES,
     TIMING_KINDS,
 )
-from .layout import async_load_layout, async_load_theme, async_save_layout, default_layout, resolve_tile_names
+from .layout import async_load_layout, async_save_layout, default_layout, resolve_tile_names
 from .overlay import WIDGET_NAME_RE, apply_overlay, async_load_overlay, export_recipe
+from .themes import async_load_theme_catalog, builtin_themes_catalog, is_valid_theme_id
 from .trends import async_fetch_trends
 
 _LOGGER = logging.getLogger(__name__)
@@ -116,6 +117,7 @@ _MAX_WIDGET_ATTR_DEPTH = 6
 _MAX_WIDGET_ATTR_KEYS = 100
 _MAX_WIDGET_ATTR_ITEMS = 200
 _WIDGET_LOAD_SEQ = itertools.count(1)
+_THEME_LOAD_SEQ = itertools.count(1)
 
 
 def sidebar_url_path(entry_id: str) -> str:
@@ -161,15 +163,26 @@ def _merge_warnings(diagnostics: dict[str, Any], extra_warnings: list[str]) -> d
     return merged
 
 
-def explicit_entry_theme(entry: ConfigEntry) -> str | None:
+def _theme_allowed(theme_id: Any, valid_themes: Collection[str] | None = None) -> bool:
+    """Return True if theme_id is a valid slug and present in valid_themes when provided."""
+    if not is_valid_theme_id(theme_id):
+        return False
+    return valid_themes is None or theme_id in valid_themes
+
+
+def explicit_entry_theme(entry: ConfigEntry, valid_themes: Collection[str] | None = None) -> str | None:
     """Return CONF_THEME from entry.options only when explicitly set to a valid theme."""
     raw = entry.options.get(CONF_THEME)
-    return raw if isinstance(raw, str) and raw in THEMES else None
+    return raw if isinstance(raw, str) and _theme_allowed(raw, valid_themes) else None
 
 
-def effective_overlay_for_entry(entry: ConfigEntry, overlay: dict[str, Any] | None) -> dict[str, Any] | None:
+def effective_overlay_for_entry(
+    entry: ConfigEntry,
+    overlay: dict[str, Any] | None,
+    valid_themes: Collection[str] | None = None,
+) -> dict[str, Any] | None:
     """Return overlay with theme omitted when CONF_THEME is explicitly set in entry.options."""
-    if not overlay or explicit_entry_theme(entry) is None or "theme" not in overlay:
+    if not overlay or explicit_entry_theme(entry, valid_themes) is None or "theme" not in overlay:
         return overlay
     return {k: v for k, v in overlay.items() if k != "theme"}
 
@@ -180,22 +193,23 @@ def resolve_theme_id(
     compiled: dict[str, Any] | None,
     *,
     fallback: str = DEFAULT_THEME,
+    valid_themes: Collection[str] | None = None,
 ) -> str:
     """Resolve active theme: explicit CONF_THEME -> compiled layout -> overlay -> fallback."""
-    explicit = explicit_entry_theme(entry)
+    explicit = explicit_entry_theme(entry, valid_themes)
     if explicit is not None:
         return explicit
     if isinstance(compiled, dict):
         compiled_layout = compiled.get("layout")
         if isinstance(compiled_layout, dict):
             layout_theme = compiled_layout.get("theme")
-            if isinstance(layout_theme, str) and layout_theme in THEMES:
+            if isinstance(layout_theme, str) and _theme_allowed(layout_theme, valid_themes):
                 return layout_theme
     if isinstance(eff_overlay, dict):
         overlay_theme = eff_overlay.get("theme")
-        if isinstance(overlay_theme, str) and overlay_theme in THEMES:
+        if isinstance(overlay_theme, str) and _theme_allowed(overlay_theme, valid_themes):
             return overlay_theme
-    return fallback if fallback in THEMES else DEFAULT_THEME
+    return fallback if _theme_allowed(fallback, valid_themes) else DEFAULT_THEME
 
 
 def apply_overlay_to_standalone_layout(
@@ -203,6 +217,7 @@ def apply_overlay_to_standalone_layout(
     overlay: dict[str, Any] | None,
     *,
     explicit_theme: str | None = None,
+    valid_themes: Collection[str] | None = None,
 ) -> tuple[dict[str, Any], list[str], list[str], list[str]]:
     """Apply an overlay to an unbound disk/area layout, preserving empty layouts safely."""
     tiles = layout.get("tiles", [])
@@ -221,10 +236,12 @@ def apply_overlay_to_standalone_layout(
     else:
         next_layout = dict(layout)
         overlay_theme = overlay.get("theme") if isinstance(overlay, dict) else None
-        if explicit_theme is None and isinstance(overlay_theme, str) and overlay_theme in THEMES:
+        if explicit_theme is None and isinstance(overlay_theme, str) and _theme_allowed(overlay_theme, valid_themes):
             next_layout["theme"] = overlay_theme
     if explicit_theme is not None:
         next_layout["theme"] = explicit_theme
+    elif not _theme_allowed(next_layout.get("theme"), valid_themes):
+        next_layout["theme"] = DEFAULT_THEME
     return (
         next_layout,
         list(applied.get("matched_rules", ())),
@@ -233,14 +250,21 @@ def apply_overlay_to_standalone_layout(
     )
 
 
-def compiled_layout_or_empty(compiled: dict[str, Any], theme_id: str) -> dict[str, Any]:
+def compiled_layout_or_empty(
+    compiled: dict[str, Any],
+    theme_id: str,
+    *,
+    valid_themes: Collection[str] | None = None,
+) -> dict[str, Any]:
     """Return the validated compiled layout or an empty bound layout when all cards are hidden."""
     raw_layout = compiled.get("layout")
     if isinstance(raw_layout, dict):
-        return raw_layout
+        if _theme_allowed(raw_layout.get("theme"), valid_themes):
+            return raw_layout
+        return {**raw_layout, "theme": theme_id if _theme_allowed(theme_id, valid_themes) else DEFAULT_THEME}
     return {
         "version": 1,
-        "theme": theme_id if theme_id in THEMES else DEFAULT_THEME,
+        "theme": theme_id if _theme_allowed(theme_id, valid_themes) else DEFAULT_THEME,
         "tiles": [],
         "views": compiled.get("views", []),
     }
@@ -575,6 +599,7 @@ class Panel:
         widgets: list[dict[str, Any]] | None = None,
         widget_views: list[dict[str, Any]] | None = None,
         widget_css: str = "",
+        theme_catalog: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         """Prepare the panel described by a config entry and layout."""
         self.hass = hass
@@ -598,7 +623,27 @@ class Panel:
         )
         self._raw_dashboard_config: dict[str, Any] | None = raw_dashboard_config
         self.layout = layout if layout is not None else default_layout(entry)
-        self.theme = theme if theme is not None else {"id": self.layout["theme"], "name": "Minimal dark", "version": 1}
+        self._theme_catalog: dict[str, dict[str, Any]] = (
+            copy.deepcopy(theme_catalog) if theme_catalog is not None else builtin_themes_catalog()
+        )
+        self._theme_catalog_rev: int = next(_THEME_LOAD_SEQ)
+        if theme is not None:
+            self.theme = dict(theme)
+            tid = self.theme.get("id")
+            if isinstance(tid, str) and tid and tid not in self._theme_catalog:
+                self._theme_catalog[tid] = {
+                    "id": tid,
+                    "name": str(self.theme.get("name", tid)),
+                    "version": int(self.theme.get("version", 1)),
+                    "base": str(self.theme.get("base", "none")),
+                    "builtin": bool(self.theme.get("builtin", tid in BUILTIN_THEMES)),
+                    "css": str(self.theme.get("css", "")),
+                    "art_slots": copy.deepcopy(self.theme.get("art_slots", [])),
+                }
+        else:
+            default_id = self.layout.get("theme", DEFAULT_THEME)
+            fallback_entry = self._theme_catalog.get(default_id) or self._theme_catalog[DEFAULT_THEME]
+            self.theme = dict(fallback_entry)
         self.page_version = page_version
         self._tiles_by_entity = {tile["entity"]: tile for tile in self.layout["tiles"]}
         self.entities = list(self._tiles_by_entity.keys())
@@ -659,6 +704,67 @@ class Panel:
     def widget_entities(self) -> list[str]:
         """Return allowlisted entities subscribed for drop-in widgets on this panel."""
         return list(self._widget_entities)
+
+    @property
+    def available_theme_ids(self) -> list[str]:
+        """Return all built-in and installed custom theme IDs."""
+        return list(self._theme_catalog.keys())
+
+    def has_theme(self, theme_id: str) -> bool:
+        """Return True if theme_id exists in the loaded theme catalog."""
+        return isinstance(theme_id, str) and theme_id in self._theme_catalog
+
+    def available_themes_summary(self) -> list[dict[str, Any]]:
+        """Return compact metadata for every built-in and custom theme."""
+        return [
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "version": int(item.get("version", 1)),
+                "base": str(item.get("base", "none")),
+                "builtin": bool(item.get("builtin", item["id"] in BUILTIN_THEMES)),
+            }
+            for item in self._theme_catalog.values()
+        ]
+
+    def custom_theme_css_info(self, theme_id: str) -> tuple[int, str] | None:
+        """Return (catalog_revision, css) for an installed custom theme, or None."""
+        item = self._theme_catalog.get(theme_id)
+        if item is None or item.get("builtin"):
+            return None
+        return (self._theme_catalog_rev, str(item.get("css", "")))
+
+    def _active_theme_entry(self) -> dict[str, Any]:
+        theme_id = self.settings[CONF_THEME]
+        entry = self._theme_catalog.get(theme_id)
+        if entry is not None:
+            return entry
+        return self._theme_catalog[DEFAULT_THEME]
+
+    def _theme_payload(self) -> dict[str, Any]:
+        entry = self._active_theme_entry()
+        return {
+            "id": entry["id"],
+            "name": entry["name"],
+            "version": int(entry.get("version", 1)),
+            "base": str(entry.get("base", "none")),
+            "builtin": bool(entry.get("builtin", entry["id"] in BUILTIN_THEMES)),
+        }
+
+    def _active_theme_css(self) -> str:
+        entry = self._active_theme_entry()
+        if entry.get("builtin"):
+            return ""
+        return str(entry.get("css", ""))
+
+    def _settings_message(self) -> dict[str, Any]:
+        return {
+            "type": "settings",
+            "settings": self.settings,
+            "theme": self._theme_payload(),
+            "theme_css": self._active_theme_css(),
+            "available_themes": self.available_themes_summary(),
+        }
 
     def widget_script(self, name: str) -> str | None:
         """Return validated JS source for an actively enabled widget on this panel, or None."""
@@ -730,8 +836,8 @@ class Panel:
         """Return effective per-panel settings merged from entry options and defaults."""
         opts = self.entry.options
         theme_id = opts.get(CONF_THEME, self.theme["id"])
-        if theme_id not in THEMES:
-            theme_id = self.theme["id"]
+        if not isinstance(theme_id, str) or theme_id not in self._theme_catalog:
+            theme_id = self.theme["id"] if self.theme["id"] in self._theme_catalog else DEFAULT_THEME
         color_mode = opts.get(CONF_COLOR_MODE, DEFAULT_COLOR_MODE)
         if color_mode not in COLOR_MODES:
             color_mode = DEFAULT_COLOR_MODE
@@ -904,7 +1010,7 @@ class Panel:
         current = self.settings["effective_season"]
         if current != self._last_season:
             self._last_season = current
-            self._broadcast({"type": "settings", "settings": self.settings})
+            self._broadcast(self._settings_message())
             self._async_notify()
 
     @callback
@@ -912,7 +1018,7 @@ class Panel:
         new_state = event.data["new_state"]
         old_state = event.data["old_state"]
         if old_state is None or new_state is None or old_state.state != new_state.state:
-            self._broadcast({"type": "settings", "settings": self.settings})
+            self._broadcast(self._settings_message())
             self._async_notify()
 
     @callback
@@ -1008,9 +1114,9 @@ class Panel:
         # and push an updated `welcome` only when tiles or views change.
         if not self.dashboard or self._raw_dashboard_config is None:
             return
-        explicit_theme = explicit_entry_theme(self.entry)
+        explicit_theme = explicit_entry_theme(self.entry, self._theme_catalog)
         base_theme = explicit_theme or DEFAULT_THEME
-        eff_overlay = effective_overlay_for_entry(self.entry, self._overlay)
+        eff_overlay = effective_overlay_for_entry(self.entry, self._overlay, self._theme_catalog)
         try:
             compiled = compile_lovelace_dashboard(
                 self._raw_dashboard_config, state_getter=self.hass.states.get, theme=base_theme
@@ -1024,8 +1130,10 @@ class Panel:
                 err,
             )
             return
-        resolved_theme = resolve_theme_id(self.entry, eff_overlay, compiled, fallback=base_theme)
-        new_layout = compiled_layout_or_empty(compiled, resolved_theme)
+        resolved_theme = resolve_theme_id(
+            self.entry, eff_overlay, compiled, fallback=base_theme, valid_themes=self._theme_catalog
+        )
+        new_layout = compiled_layout_or_empty(compiled, resolved_theme, valid_themes=self._theme_catalog)
         new_views = list(compiled.get("views", ()))
         new_condition_entities = list(compiled.get("condition_entities", ()))
         self._diagnostics = _merge_warnings(compiled.get("diagnostics", {}), self._overlay_warnings)
@@ -1098,7 +1206,8 @@ class Panel:
     def welcome_payload(self) -> dict[str, Any]:
         """Build the full state/layout/settings payload sent on connect or reload."""
         effective_settings = self.settings
-        theme_payload = {**self.theme, "id": effective_settings[CONF_THEME]}
+        theme_payload = self._theme_payload()
+        theme_css = self._active_theme_css()
         layout_payload = resolve_tile_names(self.hass, self.layout)
         base_views = (
             layout_payload["views"]
@@ -1112,10 +1221,13 @@ class Panel:
             "type": "welcome",
             "layout": layout_payload,
             "theme": theme_payload,
+            "available_themes": self.available_themes_summary(),
             "settings": effective_settings,
             "page_version": self.page_version,
             "states": self._states(),
         }
+        if theme_css:
+            payload["theme_css"] = theme_css
         if self._trends:
             payload["trends"] = dict(self._trends)
         if self._custom_css:
@@ -1169,19 +1281,54 @@ class Panel:
     @callback
     def async_update_settings(self, **changes: Any) -> None:
         """Persist setting changes into entry options and push live to connected panels."""
+        if CONF_THEME in changes and not self.has_theme(changes[CONF_THEME]):
+            changes = {k: v for k, v in changes.items() if k != CONF_THEME}
         effective_changes = {k: v for k, v in changes.items() if self.entry.options.get(k) != v}
         if not effective_changes:
             return
         merged = {**self.entry.options, **effective_changes}
         self.hass.config_entries.async_update_entry(self.entry, options=merged)
+        if CONF_THEME in effective_changes:
+            self.theme = dict(self._theme_catalog[effective_changes[CONF_THEME]])
         if CONF_WAKE_SENSOR in effective_changes:
             self._subscribe_wake()
         if CONF_COLOR_MODE in effective_changes:
             self._subscribe_sun()
         if CONF_SEASON in effective_changes:
             self._subscribe_season()
-        self._broadcast({"type": "settings", "settings": self.settings})
+        self._broadcast(self._settings_message())
         self._async_notify()
+
+    async def async_reload_themes(self) -> bool:
+        """Reload installed custom themes from disk, handle deleted active themes, and push live."""
+        try:
+            catalog = await async_load_theme_catalog(self.hass)
+        except Exception as err:
+            _LOGGER.warning("Could not reload Flyscreen themes for %s: %s", self.entry.title, err)
+            return False
+        self._theme_catalog = catalog
+        self._theme_catalog_rev = next(_THEME_LOAD_SEQ)
+
+        opts = dict(self.entry.options)
+        raw_opt_theme = opts.get(CONF_THEME)
+        if isinstance(raw_opt_theme, str) and raw_opt_theme not in catalog:
+            opts.pop(CONF_THEME, None)
+            self.hass.config_entries.async_update_entry(self.entry, options=opts)
+
+        eff_overlay = effective_overlay_for_entry(self.entry, self._overlay, catalog)
+        resolved = resolve_theme_id(
+            self.entry,
+            eff_overlay,
+            {"layout": self.layout},
+            fallback=DEFAULT_THEME,
+            valid_themes=catalog,
+        )
+        self.theme = dict(catalog[resolved])
+        if self.layout.get("theme") not in catalog:
+            self.layout = {**self.layout, "theme": resolved}
+        self._broadcast(self._settings_message())
+        self._async_notify()
+        return True
 
     @callback
     def _async_apply_layout(self, layout: dict[str, Any], theme: dict[str, Any]) -> None:
@@ -1205,6 +1352,8 @@ class Panel:
     async def async_save_layout(self, raw_layout: dict[str, Any]) -> dict[str, Any]:
         """Validate, persist and push a new layout live to connected panels."""
         layout, theme = await async_save_layout(self.hass, self.entry, raw_layout)
+        self._theme_catalog = await async_load_theme_catalog(self.hass)
+        self._theme_catalog_rev = next(_THEME_LOAD_SEQ)
         if layout["theme"] != self.entry.options.get(CONF_THEME):
             self.hass.config_entries.async_update_entry(
                 self.entry, options={**self.entry.options, CONF_THEME: layout["theme"]}
@@ -1245,7 +1394,7 @@ class Panel:
         self._compiled_views = list(compiled.get("views", ()))
         self._diagnostics = _merge_warnings(compiled.get("diagnostics", {}), self._overlay_warnings)
         self._condition_entities = list(compiled.get("condition_entities", ()))
-        layout = compiled_layout_or_empty(compiled, theme_id)
+        layout = compiled_layout_or_empty(compiled, theme_id, valid_themes=self._theme_catalog)
         self._subscribe_condition_states()
         self._async_apply_layout(layout, theme)
 
@@ -1264,16 +1413,21 @@ class Panel:
         if self._dashboard_generation != expected_gen or self.dashboard != dashboard_id:
             return False
         overlay_result = await async_load_overlay(self.hass, self.entry)
+        catalog = await async_load_theme_catalog(self.hass)
         if self._dashboard_generation != expected_gen or self.dashboard != dashboard_id:
             return False
-        explicit_theme = explicit_entry_theme(self.entry)
+        self._theme_catalog = catalog
+        self._theme_catalog_rev = next(_THEME_LOAD_SEQ)
+        explicit_theme = explicit_entry_theme(self.entry, catalog)
         base_theme = explicit_theme or DEFAULT_THEME
-        eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
+        eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"], catalog)
         try:
             compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=base_theme)
             compiled = apply_overlay(compiled, eff_overlay)
-            resolved_theme = resolve_theme_id(self.entry, eff_overlay, compiled, fallback=base_theme)
-            theme = await async_load_theme(self.hass, resolved_theme)
+            resolved_theme = resolve_theme_id(
+                self.entry, eff_overlay, compiled, fallback=base_theme, valid_themes=catalog
+            )
+            theme = dict(catalog[resolved_theme])
         except Exception as err:
             _LOGGER.warning(
                 "Keeping existing layout for %s after dashboard %r compile failed: %s",
@@ -1298,7 +1452,12 @@ class Panel:
             raise ValueError("invalid_dashboard")
 
         expected_gen = self._dashboard_generation
-        explicit_theme = explicit_entry_theme(self.entry)
+        catalog = await async_load_theme_catalog(self.hass)
+        if self._dashboard_generation != expected_gen:
+            return False
+        self._theme_catalog = catalog
+        self._theme_catalog_rev = next(_THEME_LOAD_SEQ)
+        explicit_theme = explicit_entry_theme(self.entry, catalog)
 
         if dashboard_id == "":
             layout, _theme = await async_load_layout(self.hass, self.entry)
@@ -1307,11 +1466,12 @@ class Panel:
             overlay_result = await async_load_overlay(self.hass, self.entry)
             if self._dashboard_generation != expected_gen:
                 return False
-            eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
+            eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"], catalog)
             layout, matched_rules, unmatched_rules, extra_warnings = apply_overlay_to_standalone_layout(
-                layout, eff_overlay, explicit_theme=explicit_theme
+                layout, eff_overlay, explicit_theme=explicit_theme, valid_themes=catalog
             )
-            theme = await async_load_theme(self.hass, explicit_theme or layout["theme"])
+            resolved_theme = explicit_theme or layout["theme"]
+            theme = dict(catalog.get(resolved_theme, catalog[DEFAULT_THEME]))
             if self._dashboard_generation != expected_gen:
                 return False
             self.hass.config_entries.async_update_entry(self.entry, options={**self.entry.options, CONF_DASHBOARD: ""})
@@ -1339,12 +1499,14 @@ class Panel:
         if self._dashboard_generation != expected_gen:
             return False
         base_theme = explicit_theme or DEFAULT_THEME
-        eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
+        eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"], catalog)
         try:
             compiled = compile_lovelace_dashboard(raw_config, state_getter=self.hass.states.get, theme=base_theme)
             compiled = apply_overlay(compiled, eff_overlay)
-            resolved_theme = resolve_theme_id(self.entry, eff_overlay, compiled, fallback=base_theme)
-            theme = await async_load_theme(self.hass, resolved_theme)
+            resolved_theme = resolve_theme_id(
+                self.entry, eff_overlay, compiled, fallback=base_theme, valid_themes=catalog
+            )
+            theme = dict(catalog[resolved_theme])
         except Exception as err:
             _LOGGER.warning("Could not compile dashboard %r for %s: %s", dashboard_id, self.entry.title, err)
             raise ValueError("dashboard_compile_failed") from err
@@ -1474,14 +1636,18 @@ class Panel:
         layout, _theme = loaded
         try:
             overlay_result = await async_load_overlay(self.hass, self.entry)
+            catalog = await async_load_theme_catalog(self.hass)
             if self._dashboard_generation != expected_gen or self.dashboard:
                 return False
-            explicit_theme = explicit_entry_theme(self.entry)
-            eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
+            self._theme_catalog = catalog
+            self._theme_catalog_rev = next(_THEME_LOAD_SEQ)
+            explicit_theme = explicit_entry_theme(self.entry, catalog)
+            eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"], catalog)
             layout, matched_rules, unmatched_rules, extra_warnings = apply_overlay_to_standalone_layout(
-                layout, eff_overlay, explicit_theme=explicit_theme
+                layout, eff_overlay, explicit_theme=explicit_theme, valid_themes=catalog
             )
-            theme = await async_load_theme(self.hass, explicit_theme or layout["theme"])
+            resolved_theme = explicit_theme or layout["theme"]
+            theme = dict(catalog.get(resolved_theme, catalog[DEFAULT_THEME]))
         except Exception as err:
             _LOGGER.warning("Keeping existing layout for %s after overlay reload failed: %s", self.entry.title, err)
             return False
@@ -1513,14 +1679,18 @@ class Panel:
         layout, _theme = loaded
         try:
             overlay_result = await async_load_overlay(self.hass, self.entry)
+            catalog = await async_load_theme_catalog(self.hass)
             if self._dashboard_generation != expected_gen or self.dashboard:
                 return False
-            explicit_theme = explicit_entry_theme(self.entry)
-            eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"])
+            self._theme_catalog = catalog
+            self._theme_catalog_rev = next(_THEME_LOAD_SEQ)
+            explicit_theme = explicit_entry_theme(self.entry, catalog)
+            eff_overlay = effective_overlay_for_entry(self.entry, overlay_result["overlay"], catalog)
             layout, matched_rules, unmatched_rules, extra_warnings = apply_overlay_to_standalone_layout(
-                layout, eff_overlay, explicit_theme=explicit_theme
+                layout, eff_overlay, explicit_theme=explicit_theme, valid_themes=catalog
             )
-            theme = await async_load_theme(self.hass, explicit_theme or layout["theme"])
+            resolved_theme = explicit_theme or layout["theme"]
+            theme = dict(catalog.get(resolved_theme, catalog[DEFAULT_THEME]))
         except Exception as err:
             _LOGGER.warning("Keeping existing layout for %s after overlay reload failed: %s", self.entry.title, err)
             return False

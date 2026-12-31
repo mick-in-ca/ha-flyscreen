@@ -29,7 +29,6 @@ from .const import (
     MAX_WIDGET_SERVICES,
     MAX_WIDGET_VIEWS,
     SPARKLINE_TYPES,
-    THEMES,
     TILE_STYLES,
     WIDGETS_DIR,
 )
@@ -284,7 +283,7 @@ def _unique_widget_views(value: Any) -> list[dict[str, Any]]:
 OVERLAY_SCHEMA = vol.Schema(
     {
         vol.Required("version"): vol.All(_strict_int, vol.In((1,))),
-        vol.Optional("theme"): vol.In(THEMES),
+        vol.Optional("theme"): _valid_widget_name,
         vol.Optional("css"): _clean_text(256),
         vol.Optional("defaults"): DEFAULTS_RULE_SCHEMA,
         vol.Optional("views"): _unique_ci_mapping(VIEW_RULE_SCHEMA),
@@ -1773,6 +1772,17 @@ def _strip_js_comments_and_strings(js: str) -> tuple[str, bool]:
     return "".join(out), has_template
 
 
+def check_css_chrome44_compat(css: str, *, label: str = "CSS") -> list[str]:
+    """Return advisory Chrome 44 / Android 6 WebView compatibility warnings for CSS."""
+    if not css:
+        return []
+    css_no_comments = _CSS_COMMENT_RE.sub(" ", css)
+    css_hits = [feature for pattern, feature in _CSS_CHROME44_CHECKS if pattern.search(css_no_comments)]
+    if css_hits:
+        return [f"{label} uses features ({', '.join(css_hits)}) unsupported on Chrome 44 WebView"]
+    return []
+
+
 def check_widget_chrome44_compat(js: str, css: str = "") -> list[str]:
     """Return advisory Chrome 44 / Android 6 WebView compatibility warnings for widget JS and CSS."""
     warnings: list[str] = []
@@ -1796,11 +1806,7 @@ def check_widget_chrome44_compat(js: str, css: str = "") -> list[str]:
     if "registerWidget" not in code:
         warnings.append("Widget JS does not appear to call window.Flyscreen.registerWidget(...)")
 
-    if css:
-        css_no_comments = _CSS_COMMENT_RE.sub(" ", css)
-        css_hits = [label for pattern, label in _CSS_CHROME44_CHECKS if pattern.search(css_no_comments)]
-        if css_hits:
-            warnings.append(f"Widget CSS uses features ({', '.join(css_hits)}) unsupported on Chrome 44 WebView")
+    warnings.extend(check_css_chrome44_compat(css, label="Widget CSS"))
     return warnings
 
 

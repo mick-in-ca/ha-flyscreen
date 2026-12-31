@@ -6,7 +6,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._panels = [];
     this._dashboards = [];
     this._selectedId = null;
-    this._mode = 'preview'; // 'preview' | 'dashboard' | 'overlay' | 'widgets' | 'inspect'
+    this._mode = 'preview'; // 'preview' | 'dashboard' | 'overlay' | 'themes' | 'widgets' | 'inspect'
     this._matchTablet = false;
     this._inspectData = null;
     this._inspectError = '';
@@ -28,6 +28,15 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._widgetStatus = '';
     this._widgetStatusError = false;
     this._widgetSeq = 0;
+    this._themesList = [];
+    this._themesLoaded = false;
+    this._themeSelected = '';
+    this._themeSelectedBuiltin = false;
+    this._themeDirty = false;
+    this._themeSaving = false;
+    this._themeStatus = '';
+    this._themeStatusError = false;
+    this._themeSeq = 0;
     this._recipeData = null;
     this._recipeError = '';
     this._recipeLoading = false;
@@ -416,6 +425,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const stage = this.shadowRoot.getElementById('stage');
     const inspect = this.shadowRoot.getElementById('inspect');
     const overlayPane = this.shadowRoot.getElementById('overlay-pane');
+    const themesPane = this.shadowRoot.getElementById('themes-pane');
     const widgetsPane = this.shadowRoot.getElementById('widgets-pane');
     const empty = this.shadowRoot.getElementById('empty');
     const frame = this.shadowRoot.getElementById('frame');
@@ -423,6 +433,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       if (stage) stage.hidden = true;
       if (inspect) inspect.hidden = true;
       if (overlayPane) overlayPane.hidden = true;
+      if (themesPane) themesPane.hidden = true;
       if (widgetsPane) widgetsPane.hidden = true;
       if (empty) empty.hidden = false;
       return;
@@ -432,6 +443,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (stage) stage.hidden = !inStage;
     if (inspect) inspect.hidden = this._mode !== 'inspect';
     if (overlayPane) overlayPane.hidden = this._mode !== 'overlay';
+    if (themesPane) themesPane.hidden = this._mode !== 'themes';
     if (widgetsPane) widgetsPane.hidden = this._mode !== 'widgets';
     if (!inStage) return;
 
@@ -444,6 +456,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
           interactive: this._mode === 'dashboard',
           layout: this._resolvedLayout(panel.layout),
           theme: { ...panel.theme, id: themeId },
+          theme_css: panel.theme_css || '',
+          available_themes: Array.isArray(panel.available_themes) ? panel.available_themes : [],
           settings: { ...panel.settings, theme: themeId },
           page_version: panel.page_version,
           states: this._mergedStates(),
@@ -510,13 +524,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const previewBtn = this.shadowRoot.getElementById('mode-preview');
     const dashBtn = this.shadowRoot.getElementById('mode-dashboard');
     const overlayBtn = this.shadowRoot.getElementById('mode-overlay');
+    const themesBtn = this.shadowRoot.getElementById('mode-themes');
     const widgetsBtn = this.shadowRoot.getElementById('mode-widgets');
     const inspectBtn = this.shadowRoot.getElementById('mode-inspect');
     const matchBtn = this.shadowRoot.getElementById('match-tablet');
     const sidebar = this.shadowRoot.getElementById('sidebar');
     const reloadBtn = this.shadowRoot.getElementById('reload-btn');
-    const comicBtn = this.shadowRoot.getElementById('theme-comic');
-    const minimalBtn = this.shadowRoot.getElementById('theme-minimal');
     const modeSel = this.shadowRoot.getElementById('color-mode-select');
     const seasonSel = this.shadowRoot.getElementById('season-select');
     const effectsSel = this.shadowRoot.getElementById('effects-select');
@@ -546,14 +559,19 @@ class FlyscreenPreviewPanel extends HTMLElement {
       if (this._mode === 'dashboard') modePill.textContent = 'Live taps';
       else if (this._mode === 'inspect') modePill.textContent = 'Read-only';
       else if (this._mode === 'overlay') modePill.textContent = 'Overlay YAML';
+      else if (this._mode === 'themes') modePill.textContent = 'Themes';
       else if (this._mode === 'widgets') modePill.textContent = 'Widgets';
       else modePill.textContent = 'Taps disabled';
       modePill.classList.toggle('is-live', this._mode === 'dashboard');
-      modePill.classList.toggle('is-inspect', this._mode === 'inspect' || this._mode === 'overlay' || this._mode === 'widgets');
+      modePill.classList.toggle(
+        'is-inspect',
+        this._mode === 'inspect' || this._mode === 'overlay' || this._mode === 'themes' || this._mode === 'widgets',
+      );
     }
     if (previewBtn) previewBtn.classList.toggle('is-active', this._mode === 'preview');
     if (dashBtn) dashBtn.classList.toggle('is-active', this._mode === 'dashboard');
     if (overlayBtn) overlayBtn.classList.toggle('is-active', this._mode === 'overlay');
+    if (themesBtn) themesBtn.classList.toggle('is-active', this._mode === 'themes');
     if (widgetsBtn) widgetsBtn.classList.toggle('is-active', this._mode === 'widgets');
     if (inspectBtn) inspectBtn.classList.toggle('is-active', this._mode === 'inspect');
     if (matchBtn) {
@@ -563,11 +581,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (reloadBtn) reloadBtn.disabled = !panel;
     if (sidebar) sidebar.hidden = !panel;
 
-    const activeTheme = panel?.settings?.theme || panel?.layout?.theme || 'minimal';
-    if (comicBtn && minimalBtn) {
-      comicBtn.classList.toggle('is-active', activeTheme === 'comic');
-      minimalBtn.classList.toggle('is-active', activeTheme === 'minimal');
-    }
+    this._renderThemeButtons(panel);
     if (panel && modeSel) modeSel.value = panel.settings.color_mode || 'auto';
     if (panel && seasonSel) seasonSel.value = panel.settings.season || 'auto';
     if (panel && effectsSel) effectsSel.value = panel.settings.effects || 'on';
@@ -575,6 +589,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._renderSidebarControls(panel);
     this._renderDashboardSelect();
     this._renderOverlayEditor();
+    this._renderThemesEditor();
     this._renderWidgetsEditor();
     this._renderInspect();
   }
@@ -1027,6 +1042,300 @@ class FlyscreenPreviewPanel extends HTMLElement {
     } finally {
       this._widgetSaving = false;
       this._renderWidgetsEditor();
+    }
+  }
+
+  _renderThemeButtons(panel) {
+    const container = this.shadowRoot.getElementById('theme-buttons');
+    if (!container) return;
+    const activeTheme = panel?.settings?.theme || panel?.layout?.theme || 'minimal';
+    const rawThemes = Array.isArray(panel?.available_themes) && panel.available_themes.length
+      ? panel.available_themes
+      : [
+        { id: 'comic', name: 'Comic', builtin: true },
+        { id: 'minimal', name: 'Minimal', builtin: true },
+      ];
+    container.replaceChildren();
+    rawThemes.forEach((item) => {
+      if (!item || typeof item.id !== 'string') return;
+      const btn = document.createElement('button');
+      btn.id = `theme-${item.id}`;
+      btn.type = 'button';
+      btn.textContent = item.id === 'minimal' && item.builtin ? 'Minimal' : (item.name || item.id);
+      btn.classList.toggle('is-active', item.id === activeTheme);
+      btn.disabled = !panel;
+      btn.addEventListener('click', () => this._setAppearance({ theme: item.id }));
+      container.appendChild(btn);
+    });
+  }
+
+  _setThemeStatus(text, isError = false) {
+    this._themeStatus = text;
+    this._themeStatusError = isError;
+    const el = this.shadowRoot.getElementById('theme-status');
+    if (!el) return;
+    el.textContent = text;
+    el.hidden = !text;
+    el.classList.toggle('is-error', isError);
+  }
+
+  _clearThemeForm() {
+    this._themeSelected = '';
+    this._themeSelectedBuiltin = false;
+    this._themeDirty = false;
+    const idEl = this.shadowRoot.getElementById('theme-id-input');
+    const nameEl = this.shadowRoot.getElementById('theme-name-input');
+    const baseEl = this.shadowRoot.getElementById('theme-base-select');
+    const descEl = this.shadowRoot.getElementById('theme-desc-input');
+    const cssEl = this.shadowRoot.getElementById('theme-css-input');
+    const artEl = this.shadowRoot.getElementById('theme-art-slots-input');
+    if (idEl) idEl.value = '';
+    if (nameEl) nameEl.value = '';
+    if (baseEl) baseEl.value = 'minimal';
+    if (descEl) descEl.value = '';
+    if (cssEl) cssEl.value = '';
+    if (artEl) artEl.value = '';
+  }
+
+  async _loadThemesList() {
+    const seq = ++this._themeSeq;
+    try {
+      const res = await this._hass.callWS({ type: 'flyscreen/list_themes' });
+      if (this._disconnected || seq !== this._themeSeq) return;
+      this._themesList = Array.isArray(res.themes) ? res.themes : [];
+      this._themesLoaded = true;
+      if (this._themeSelected && !this._themeDirty) {
+        const stillExists = this._themesList.some((t) => t.id === this._themeSelected);
+        if (stillExists) {
+          this._renderThemesEditor();
+          await this._selectTheme(this._themeSelected);
+          return;
+        }
+        this._clearThemeForm();
+      }
+      this._renderThemesEditor();
+    } catch (err) {
+      if (this._disconnected || seq !== this._themeSeq) return;
+      this._setThemeStatus(err.message || 'Could not list themes.', true);
+    }
+  }
+
+  async _selectTheme(themeId) {
+    const seq = ++this._themeSeq;
+    try {
+      const src = await this._hass.callWS({ type: 'flyscreen/get_theme', theme_id: themeId });
+      if (this._disconnected || seq !== this._themeSeq) return;
+      this._themeSelected = src.id;
+      this._themeSelectedBuiltin = !!src.builtin;
+      this._themeDirty = false;
+      const idEl = this.shadowRoot.getElementById('theme-id-input');
+      const nameEl = this.shadowRoot.getElementById('theme-name-input');
+      const baseEl = this.shadowRoot.getElementById('theme-base-select');
+      const descEl = this.shadowRoot.getElementById('theme-desc-input');
+      const cssEl = this.shadowRoot.getElementById('theme-css-input');
+      const artEl = this.shadowRoot.getElementById('theme-art-slots-input');
+      if (idEl) idEl.value = src.id || '';
+      if (nameEl) nameEl.value = src.name || '';
+      if (baseEl) baseEl.value = src.base || 'none';
+      if (descEl) descEl.value = src.description || '';
+      if (cssEl) cssEl.value = src.css || '';
+      if (artEl) {
+        artEl.value = Array.isArray(src.art_slots) && src.art_slots.length
+          ? JSON.stringify(src.art_slots, null, 2)
+          : '';
+      }
+      if (src.builtin) {
+        this._setThemeStatus(
+          `Viewing built-in '${src.id}' theme (read-only). Click "Duplicate to customize" to build your own variant.`,
+        );
+      } else {
+        this._setThemeStatus('');
+      }
+      this._renderThemesEditor();
+    } catch (err) {
+      if (this._disconnected || seq !== this._themeSeq) return;
+      if (err?.code === 'theme_not_found' && this._themeSelected === themeId) {
+        this._clearThemeForm();
+        this._renderThemesEditor();
+      }
+      this._setThemeStatus(err.message || 'Could not load theme.', true);
+    }
+  }
+
+  _newThemeForm({ duplicateFrom = '' } = {}) {
+    const baseTheme = duplicateFrom === 'comic' || duplicateFrom === 'minimal' ? duplicateFrom : 'minimal';
+    const suggestedId = duplicateFrom ? `my-${duplicateFrom}` : '';
+    const suggestedName = duplicateFrom
+      ? `My ${duplicateFrom.charAt(0).toUpperCase()}${duplicateFrom.slice(1)}`
+      : '';
+    this._themeSelected = '';
+    this._themeSelectedBuiltin = false;
+    this._themeDirty = true;
+    const idEl = this.shadowRoot.getElementById('theme-id-input');
+    const nameEl = this.shadowRoot.getElementById('theme-name-input');
+    const baseEl = this.shadowRoot.getElementById('theme-base-select');
+    const descEl = this.shadowRoot.getElementById('theme-desc-input');
+    const cssEl = this.shadowRoot.getElementById('theme-css-input');
+    const artEl = this.shadowRoot.getElementById('theme-art-slots-input');
+    if (idEl) idEl.value = suggestedId;
+    if (nameEl) nameEl.value = suggestedName;
+    if (baseEl) baseEl.value = baseTheme;
+    if (descEl) descEl.value = duplicateFrom ? `Customized from ${duplicateFrom}` : '';
+    const slugHint = suggestedId || 'my-theme';
+    if (cssEl) {
+      cssEl.value = [
+        `/* Inherits from '${baseTheme}' base theme. Override selectors using body.theme-${slugHint}. */`,
+        `body.theme-${slugHint} {`,
+        '  /* background: #141923; */',
+        '}',
+        `body.theme-${slugHint} .tile.is-on {`,
+        '  /* background: #38bdf8; border-color: #0284c7; */',
+        '}',
+        '',
+      ].join('\n');
+    }
+    if (artEl) artEl.value = '';
+    this._setThemeStatus(
+      duplicateFrom
+        ? `Duplicated from '${duplicateFrom}' (base: ${baseTheme}). Pick a theme ID, edit CSS, and click Save theme.`
+        : 'Enter a lowercase theme ID and display name, add Chrome 44 CSS, and click Save theme.',
+    );
+    this._renderThemesEditor();
+  }
+
+  _renderThemesEditor() {
+    const listEl = this.shadowRoot.getElementById('themes-list');
+    const dupBtn = this.shadowRoot.getElementById('theme-duplicate-btn');
+    const applyBtn = this.shadowRoot.getElementById('theme-apply-btn');
+    const saveBtn = this.shadowRoot.getElementById('theme-save-btn');
+    const delBtn = this.shadowRoot.getElementById('theme-delete-btn');
+    const idEl = this.shadowRoot.getElementById('theme-id-input');
+    const nameEl = this.shadowRoot.getElementById('theme-name-input');
+    const baseEl = this.shadowRoot.getElementById('theme-base-select');
+    const descEl = this.shadowRoot.getElementById('theme-desc-input');
+    const cssEl = this.shadowRoot.getElementById('theme-css-input');
+    const artEl = this.shadowRoot.getElementById('theme-art-slots-input');
+    const statusEl = this.shadowRoot.getElementById('theme-status');
+
+    if (listEl) {
+      listEl.replaceChildren();
+      if (!this._themesList.length) {
+        const empty = document.createElement('div');
+        empty.className = 'diag-empty';
+        empty.textContent = 'No themes loaded yet.';
+        listEl.appendChild(empty);
+      } else {
+        this._themesList.forEach((t) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = t.id === this._themeSelected ? 'is-active' : '';
+          const badges = [];
+          if (t.builtin) badges.push('Built-in');
+          else if (t.base && t.base !== 'none') badges.push(`base: ${t.base}`);
+          if (t.css_bytes > 0) badges.push(`${Math.max(1, Math.round(t.css_bytes / 1024))} KB`);
+          if (Array.isArray(t.art_slots) && t.art_slots.length) {
+            badges.push(`${t.art_slots.length} art`);
+          }
+          btn.textContent = badges.length ? `${t.name} (${badges.join(' · ')})` : t.name;
+          btn.addEventListener('click', () => this._selectTheme(t.id));
+          listEl.appendChild(btn);
+        });
+      }
+    }
+
+    const readOnly = this._themeSelectedBuiltin;
+    if (idEl) idEl.readOnly = readOnly;
+    if (nameEl) nameEl.readOnly = readOnly;
+    if (baseEl) baseEl.disabled = readOnly || this._themeSaving;
+    if (descEl) descEl.readOnly = readOnly;
+    if (cssEl) cssEl.readOnly = readOnly;
+    if (artEl) artEl.readOnly = readOnly;
+    if (dupBtn) dupBtn.hidden = !readOnly;
+    if (applyBtn) applyBtn.disabled = this._themeSaving || !this._themeSelected || !this._selectedPanel();
+    if (saveBtn) saveBtn.disabled = this._themeSaving || readOnly;
+    if (delBtn) delBtn.disabled = this._themeSaving || !this._themeSelected || readOnly;
+    if (statusEl) {
+      statusEl.textContent = this._themeStatus;
+      statusEl.hidden = !this._themeStatus;
+      statusEl.classList.toggle('is-error', this._themeStatusError);
+    }
+  }
+
+  async _saveTheme() {
+    if (this._themeSelectedBuiltin || this._themeSaving) return;
+    const idEl = this.shadowRoot.getElementById('theme-id-input');
+    const nameEl = this.shadowRoot.getElementById('theme-name-input');
+    const baseEl = this.shadowRoot.getElementById('theme-base-select');
+    const descEl = this.shadowRoot.getElementById('theme-desc-input');
+    const cssEl = this.shadowRoot.getElementById('theme-css-input');
+    const artEl = this.shadowRoot.getElementById('theme-art-slots-input');
+    if (!idEl || !nameEl || !baseEl || !cssEl) return;
+    const themeId = idEl.value.trim();
+    const panel = this._selectedPanel();
+    this._themeSaving = true;
+    this._renderThemesEditor();
+    try {
+      const payload = {
+        type: 'flyscreen/save_theme',
+        theme_id: themeId,
+        name: nameEl.value.trim(),
+        base: baseEl.value || 'minimal',
+        css: cssEl.value,
+      };
+      if (descEl && descEl.value.trim()) payload.description = descEl.value.trim();
+      if (artEl && artEl.value.trim()) payload.art_slots = artEl.value;
+      if (panel) payload.entry_id = panel.entry_id;
+      const res = await this._hass.callWS(payload);
+      this._themesList = Array.isArray(res.themes) ? res.themes : [];
+      this._themeSelected = res.saved?.id || themeId;
+      this._themeSelectedBuiltin = false;
+      this._themeDirty = false;
+      if (res.panel) this._replacePanel(res.panel);
+      const warns = Array.isArray(res.saved?.warnings) ? res.saved.warnings : [];
+      const failed = Array.isArray(res.failed_panels) ? res.failed_panels : [];
+      if (failed.length || warns.length) {
+        const notes = [];
+        if (failed.length) notes.push(`${failed.length} panel(s) failed to reload`);
+        if (warns.length) notes.push(warns.join(' '));
+        this._setThemeStatus(`Saved theme '${this._themeSelected}' with warnings: ${notes.join('; ')}`, true);
+      } else {
+        this._setThemeStatus(`Saved theme '${this._themeSelected}' and pushed live to panels.`);
+      }
+    } catch (err) {
+      this._setThemeStatus(err.message || 'Could not save theme.', true);
+    } finally {
+      this._themeSaving = false;
+      this._renderThemesEditor();
+    }
+  }
+
+  async _deleteTheme() {
+    const themeId = this._themeSelected;
+    if (!themeId || this._themeSelectedBuiltin || this._themeSaving) return;
+    const panel = this._selectedPanel();
+    this._themeSaving = true;
+    this._renderThemesEditor();
+    try {
+      const payload = { type: 'flyscreen/delete_theme', theme_id: themeId };
+      if (panel) payload.entry_id = panel.entry_id;
+      const res = await this._hass.callWS(payload);
+      this._themesList = Array.isArray(res.themes) ? res.themes : [];
+      this._clearThemeForm();
+      if (res.panel) this._replacePanel(res.panel);
+      const failed = Array.isArray(res.failed_panels) ? res.failed_panels : [];
+      if (failed.length) {
+        this._setThemeStatus(
+          `Deleted theme '${themeId}', but ${failed.length} panel(s) failed to reload.`,
+          true,
+        );
+      } else {
+        this._setThemeStatus(`Deleted theme '${themeId}' and reloaded panels.`);
+      }
+    } catch (err) {
+      this._setThemeStatus(err.message || 'Could not delete theme.', true);
+    } finally {
+      this._themeSaving = false;
+      this._renderThemesEditor();
     }
   }
 
@@ -1719,6 +2028,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
         <button id="mode-preview" type="button" class="is-active">Preview</button>
         <button id="mode-dashboard" type="button">Interactive</button>
         <button id="mode-overlay" type="button">Overlay</button>
+        <button id="mode-themes" type="button">Themes</button>
         <button id="mode-widgets" type="button">Widgets</button>
         <button id="mode-inspect" type="button">Inspect</button>
         <button id="match-tablet" type="button" hidden>Match tablet</button>
@@ -1736,7 +2046,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           </div>
           <div class="section">
             <span class="label">Appearance</span>
-            <div class="row">
+            <div id="theme-buttons" class="widget-chip-row">
               <button id="theme-comic" type="button">Comic</button>
               <button id="theme-minimal" type="button">Minimal</button>
             </div>
@@ -1810,6 +2120,38 @@ class FlyscreenPreviewPanel extends HTMLElement {
             <textarea id="overlay-yaml-input" class="code-input" spellcheck="false" aria-label="Overlay YAML" placeholder="version: 1"></textarea>
             <span class="label">Custom CSS (optional, Chrome 44 local-only)</span>
             <textarea id="overlay-css-input" class="code-input is-short" spellcheck="false" aria-label="Custom CSS" placeholder="/* Optional custom CSS; automatically linked when saved */"></textarea>
+          </div>
+        </section>
+        <section id="themes-pane" class="editor-pane" hidden>
+          <div class="inspect-card">
+            <div class="inspect-header-row">
+              <span class="label">Themes (built-in &amp; /config/flyscreen/themes/)</span>
+              <div class="inspect-actions">
+                <button id="theme-new-btn" type="button">+ New theme</button>
+                <button id="theme-duplicate-btn" type="button" hidden>Duplicate to customize</button>
+                <button id="theme-apply-btn" type="button" disabled>Apply to panel</button>
+                <button id="theme-delete-btn" type="button" class="danger" disabled>Delete</button>
+                <button id="theme-save-btn" type="button" class="is-active">Save theme</button>
+              </div>
+            </div>
+            <div id="theme-status" class="notice" hidden></div>
+            <div id="themes-list" class="widget-chip-row"></div>
+          </div>
+          <div class="inspect-card">
+            <div class="row">
+              <input id="theme-id-input" type="text" maxlength="64" placeholder="Theme ID (e.g. ocean-breeze)" aria-label="Theme ID">
+              <input id="theme-name-input" type="text" maxlength="40" placeholder="Display Name (e.g. Ocean Breeze)" aria-label="Theme name">
+              <select id="theme-base-select" aria-label="Base theme">
+                <option value="minimal">Base: Minimal</option>
+                <option value="comic">Base: Comic</option>
+                <option value="none">Base: None (from scratch)</option>
+              </select>
+            </div>
+            <input id="theme-desc-input" type="text" maxlength="256" placeholder="Short description (optional)" aria-label="Theme description">
+            <span class="label">Theme CSS (Chrome 44 local-only, target body.theme-&lt;id&gt;)</span>
+            <textarea id="theme-css-input" class="code-input" spellcheck="false" aria-label="Theme CSS"></textarea>
+            <span class="label">Art Slots JSON (optional prompt declarations for Art packs)</span>
+            <textarea id="theme-art-slots-input" class="code-input is-short" spellcheck="false" aria-label="Theme art slots JSON" placeholder='[{"id": "corner-badge", "label": "Corner badge", "prompt": "Flat vector badge...", "size": "256x256"}]'></textarea>
           </div>
         </section>
         <section id="widgets-pane" class="editor-pane" hidden>
@@ -1939,6 +2281,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._pushPreview();
       this._loadOverlaySource(false);
     });
+    this.shadowRoot.getElementById('mode-themes').addEventListener('click', () => {
+      this._mode = 'themes';
+      this._updateUI();
+      this._pushPreview();
+      this._loadThemesList();
+    });
     this.shadowRoot.getElementById('mode-widgets').addEventListener('click', () => {
       this._mode = 'widgets';
       this._updateUI();
@@ -1971,6 +2319,35 @@ class FlyscreenPreviewPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById('overlay-save-btn').addEventListener('click', () => this._saveOverlay());
     this.shadowRoot.getElementById('overlay-clear-btn').addEventListener('click', () => this._saveOverlay({ clear: true }));
+    this.shadowRoot.getElementById('theme-new-btn').addEventListener('click', () => this._newThemeForm());
+    this.shadowRoot.getElementById('theme-duplicate-btn').addEventListener('click', () => {
+      this._newThemeForm({ duplicateFrom: this._themeSelected });
+    });
+    this.shadowRoot.getElementById('theme-apply-btn').addEventListener('click', () => {
+      if (this._themeSelected) {
+        this._setAppearance({ theme: this._themeSelected });
+      }
+    });
+    this.shadowRoot.getElementById('theme-save-btn').addEventListener('click', () => this._saveTheme());
+    this.shadowRoot.getElementById('theme-delete-btn').addEventListener('click', () => this._deleteTheme());
+    this.shadowRoot.getElementById('theme-id-input').addEventListener('input', () => {
+      this._themeDirty = true;
+    });
+    this.shadowRoot.getElementById('theme-name-input').addEventListener('input', () => {
+      this._themeDirty = true;
+    });
+    this.shadowRoot.getElementById('theme-base-select').addEventListener('change', () => {
+      this._themeDirty = true;
+    });
+    this.shadowRoot.getElementById('theme-desc-input').addEventListener('input', () => {
+      this._themeDirty = true;
+    });
+    this.shadowRoot.getElementById('theme-css-input').addEventListener('input', () => {
+      this._themeDirty = true;
+    });
+    this.shadowRoot.getElementById('theme-art-slots-input').addEventListener('input', () => {
+      this._themeDirty = true;
+    });
     this.shadowRoot.getElementById('widget-new-btn').addEventListener('click', () => this._newWidgetForm());
     this.shadowRoot.getElementById('widget-save-btn').addEventListener('click', () => this._saveWidget());
     this.shadowRoot.getElementById('widget-delete-btn').addEventListener('click', () => this._deleteWidget());
@@ -1999,12 +2376,6 @@ class FlyscreenPreviewPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById('dashboard-select').addEventListener('change', (e) => {
       this._bindDashboard(e.target.value);
-    });
-    this.shadowRoot.getElementById('theme-comic').addEventListener('click', () => {
-      this._setAppearance({ theme: 'comic' });
-    });
-    this.shadowRoot.getElementById('theme-minimal').addEventListener('click', () => {
-      this._setAppearance({ theme: 'minimal' });
     });
     this.shadowRoot.getElementById('color-mode-select').addEventListener('change', (e) => {
       this._setAppearance({ color_mode: e.target.value });

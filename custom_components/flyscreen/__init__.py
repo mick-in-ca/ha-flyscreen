@@ -13,7 +13,7 @@ from homeassistant.loader import async_get_integration
 from .compiler import async_load_lovelace_dashboard, compile_lovelace_dashboard
 from .const import CONF_DASHBOARD, DEFAULT_THEME, DOMAIN
 from .http import async_serve_page
-from .layout import async_load_layout, async_load_theme
+from .layout import async_load_layout
 from .overlay import apply_overlay, async_load_overlay
 from .panel import (
     Panel,
@@ -26,6 +26,7 @@ from .panel import (
 )
 from .preview import async_remove_sidebar_panel, async_setup_preview, async_sync_sidebar_panel
 from .services import async_setup_services
+from .themes import async_load_theme_catalog
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,19 +52,20 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def _async_apply_standalone_overlay(
-    hass: HomeAssistant,
     entry: FlyscreenConfigEntry,
     layout: dict[str, Any],
     theme: dict[str, Any],
     eff_overlay: dict[str, Any] | None,
     explicit_theme: str | None,
+    theme_catalog: dict[str, dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any], list[str], list[str], list[str]]:
     """Apply overlay to an unbound layout during setup, falling back cleanly on error."""
     try:
         next_layout, matched, unmatched, extra_warnings = apply_overlay_to_standalone_layout(
-            layout, eff_overlay, explicit_theme=explicit_theme
+            layout, eff_overlay, explicit_theme=explicit_theme, valid_themes=theme_catalog
         )
-        next_theme = await async_load_theme(hass, explicit_theme or next_layout["theme"])
+        resolved_id = explicit_theme or next_layout["theme"]
+        next_theme = dict(theme_catalog.get(resolved_id, theme_catalog[DEFAULT_THEME]))
     except Exception as err:
         _LOGGER.warning("Could not apply overlay to standalone layout for %s: %s", entry.title, err)
         return layout, theme, [], [], [f"Could not apply overlay: {err}"]
@@ -78,6 +80,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
     compiled: dict[str, Any] | None = None
     raw_config: dict[str, Any] | None = None
 
+    theme_catalog = await async_load_theme_catalog(hass)
     overlay_result = await async_load_overlay(hass, entry)
     raw_overlay = overlay_result["overlay"]
     overlay_path = overlay_result["path"]
@@ -86,8 +89,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
     widgets = list(overlay_result.get("widgets", ()))
     widget_views = list(overlay_result.get("widget_views", ()))
     widget_css = str(overlay_result.get("widget_css", ""))
-    eff_overlay = effective_overlay_for_entry(entry, raw_overlay)
-    explicit_theme = explicit_entry_theme(entry)
+    eff_overlay = effective_overlay_for_entry(entry, raw_overlay, theme_catalog)
+    explicit_theme = explicit_entry_theme(entry, theme_catalog)
     matched_rules: list[str] = []
     unmatched_rules: list[str] = []
 
@@ -98,9 +101,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
             loaded_config = await async_load_lovelace_dashboard(hass, url_path, force=False)
             loaded_compiled = compile_lovelace_dashboard(loaded_config, state_getter=hass.states.get, theme=base_theme)
             loaded_compiled = apply_overlay(loaded_compiled, eff_overlay)
-            resolved_theme = resolve_theme_id(entry, eff_overlay, loaded_compiled, fallback=base_theme)
-            theme = await async_load_theme(hass, resolved_theme)
-            layout = compiled_layout_or_empty(loaded_compiled, resolved_theme)
+            resolved_theme = resolve_theme_id(
+                entry, eff_overlay, loaded_compiled, fallback=base_theme, valid_themes=theme_catalog
+            )
+            theme = dict(theme_catalog[resolved_theme])
+            layout = compiled_layout_or_empty(loaded_compiled, resolved_theme, valid_themes=theme_catalog)
         except Exception as err:
             _LOGGER.warning(
                 "Could not load or compile bound dashboard %r for %s (%s); falling back to disk/area layout",
@@ -110,7 +115,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
             )
             layout, theme = await async_load_layout(hass, entry)
             layout, theme, matched_rules, unmatched_rules, extra_warnings = await _async_apply_standalone_overlay(
-                hass, entry, layout, theme, eff_overlay, explicit_theme
+                entry, layout, theme, eff_overlay, explicit_theme, theme_catalog
             )
             overlay_warnings.extend(extra_warnings)
         else:
@@ -121,7 +126,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
     else:
         layout, theme = await async_load_layout(hass, entry)
         layout, theme, matched_rules, unmatched_rules, extra_warnings = await _async_apply_standalone_overlay(
-            hass, entry, layout, theme, eff_overlay, explicit_theme
+            entry, layout, theme, eff_overlay, explicit_theme, theme_catalog
         )
         overlay_warnings.extend(extra_warnings)
 
@@ -143,6 +148,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
         widgets=widgets,
         widget_views=widget_views,
         widget_css=widget_css,
+        theme_catalog=theme_catalog,
     )
     entry.runtime_data = panel
     entry.async_on_unload(panel.async_start())

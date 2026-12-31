@@ -27,7 +27,7 @@ from .const import (
     DOMAIN,
     EFFECT_MODES,
     SEASONS,
-    THEMES,
+    THEME_BASES,
 )
 from .http import ALLOWED_ACTIONS, strict_int, strict_number
 from .importer import async_list_dashboards
@@ -42,7 +42,15 @@ from .overlay import (
     parse_recipe_import_sync,
 )
 from .panel import SIDEBAR_ICON_RE, extract_widget_call_entities, sidebar_url_path
-from .services import async_reload_all_panel_overlays
+from .services import async_reload_all_panel_overlays, async_reload_all_panel_themes
+from .themes import (
+    ThemeSourceError,
+    async_delete_theme,
+    async_list_themes,
+    async_read_theme_source,
+    async_save_theme,
+    valid_theme_id,
+)
 
 DATA_PREVIEW: HassKey[bool] = HassKey("flyscreen_preview_setup")
 _BIND_ERROR_MESSAGES: dict[str, str] = {
@@ -120,6 +128,8 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "sidebar": panel.sidebar_config,
         "layout": welcome["layout"],
         "theme": welcome["theme"],
+        "theme_css": welcome.get("theme_css", ""),
+        "available_themes": welcome.get("available_themes", []),
         "settings": welcome["settings"],
         "page_version": welcome["page_version"],
         "states": welcome["states"],
@@ -213,7 +223,7 @@ async def ws_reload(
     {
         vol.Required("type"): "flyscreen/set_theme",
         vol.Required("entry_id"): str,
-        vol.Required("theme"): vol.In(THEMES),
+        vol.Required("theme"): valid_theme_id,
     }
 )
 @websocket_api.callback
@@ -228,6 +238,9 @@ def ws_set_theme(
         connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
         return
     panel = entry.runtime_data
+    if not panel.has_theme(msg["theme"]):
+        connection.send_error(msg["id"], "unknown_theme", f"Theme {msg['theme']!r} is not installed")
+        return
     panel.async_update_settings(**{CONF_THEME: msg["theme"]})
     connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
 
@@ -237,7 +250,7 @@ def ws_set_theme(
     {
         vol.Required("type"): "flyscreen/set_appearance",
         vol.Required("entry_id"): str,
-        vol.Optional(CONF_THEME): vol.In(THEMES),
+        vol.Optional(CONF_THEME): valid_theme_id,
         vol.Optional(CONF_COLOR_MODE): vol.In(COLOR_MODES),
         vol.Optional(CONF_SEASON): vol.In(SEASONS),
         vol.Optional(CONF_EFFECTS): vol.In(EFFECT_MODES),
@@ -254,8 +267,11 @@ def ws_set_appearance(
     if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
         connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
         return
-    changes = {key: msg[key] for key in (CONF_THEME, CONF_COLOR_MODE, CONF_SEASON, CONF_EFFECTS) if key in msg}
     panel = entry.runtime_data
+    if CONF_THEME in msg and not panel.has_theme(msg[CONF_THEME]):
+        connection.send_error(msg["id"], "unknown_theme", f"Theme {msg[CONF_THEME]!r} is not installed")
+        return
+    changes = {key: msg[key] for key in (CONF_THEME, CONF_COLOR_MODE, CONF_SEASON, CONF_EFFECTS) if key in msg}
     if changes:
         panel.async_update_settings(**changes)
     connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
@@ -530,6 +546,8 @@ def ws_sidebar_panel(
             "viewport": panel.viewport,
             "layout": layout,
             "theme": welcome["theme"],
+            "theme_css": welcome.get("theme_css", ""),
+            "available_themes": welcome.get("available_themes", []),
             "settings": welcome["settings"],
             "page_version": welcome["page_version"],
             "states": states,
@@ -890,6 +908,133 @@ async def ws_delete_widget(
     connection.send_result(msg["id"], result)
 
 
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "flyscreen/list_themes"})
+@websocket_api.async_response
+async def ws_list_themes(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """List built-in and user-installed custom themes."""
+    themes = await async_list_themes(hass)
+    connection.send_result(msg["id"], {"themes": themes})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/get_theme",
+        vol.Required("theme_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_get_theme(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return metadata and CSS for one built-in or custom theme."""
+    try:
+        source = await async_read_theme_source(hass, msg["theme_id"])
+    except ThemeSourceError as err:
+        connection.send_error(msg["id"], err.code, str(err))
+        return
+    connection.send_result(msg["id"], source)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/save_theme",
+        vol.Required("theme_id"): str,
+        vol.Required("name"): str,
+        vol.Optional("base", default="minimal"): vol.In(THEME_BASES),
+        vol.Optional("css", default=""): str,
+        vol.Optional("description"): str,
+        vol.Optional("art_slots"): vol.Any(str, list),
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_save_theme(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Validate and save one custom theme, then reload themes across all loaded panels."""
+    try:
+        saved = await async_save_theme(
+            hass,
+            msg["theme_id"],
+            name=msg["name"],
+            css=msg.get("css", ""),
+            base=msg.get("base", "minimal"),
+            description=msg.get("description"),
+            art_slots=msg.get("art_slots"),
+        )
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_theme", str(err))
+        return
+    except OSError as err:
+        connection.send_error(msg["id"], "save_failed", str(err))
+        return
+    reloaded, failed = await async_reload_all_panel_themes(hass)
+    themes = await async_list_themes(hass)
+    result: dict[str, Any] = {
+        "saved": saved,
+        "themes": themes,
+        "reloaded_panels": reloaded,
+        "failed_panels": failed,
+    }
+    entry_id = msg.get("entry_id")
+    if isinstance(entry_id, str) and entry_id:
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry is not None and entry.domain == DOMAIN and entry.state is ConfigEntryState.LOADED:
+            result["panel"] = _panel_summary(entry.entry_id, entry.title, entry.runtime_data)
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/delete_theme",
+        vol.Required("theme_id"): str,
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_delete_theme(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Delete one custom theme and reload themes across loaded panels."""
+    try:
+        deleted = await async_delete_theme(hass, msg["theme_id"])
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_theme", str(err))
+        return
+    except OSError as err:
+        connection.send_error(msg["id"], "delete_failed", str(err))
+        return
+    reloaded, failed = await async_reload_all_panel_themes(hass) if deleted else ([], [])
+    themes = await async_list_themes(hass)
+    result: dict[str, Any] = {
+        "id": msg["theme_id"],
+        "deleted": deleted,
+        "themes": themes,
+        "reloaded_panels": reloaded,
+        "failed_panels": failed,
+    }
+    entry_id = msg.get("entry_id")
+    if isinstance(entry_id, str) and entry_id:
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry is not None and entry.domain == DOMAIN and entry.state is ConfigEntryState.LOADED:
+            result["panel"] = _panel_summary(entry.entry_id, entry.title, entry.runtime_data)
+    connection.send_result(msg["id"], result)
+
+
 async def async_setup_preview(hass: HomeAssistant) -> None:
     """Register admin WebSocket commands and, when frontend is loaded, the sidebar panel."""
     if DATA_PREVIEW in hass.data:
@@ -915,6 +1060,10 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get_widget)
     websocket_api.async_register_command(hass, ws_save_widget)
     websocket_api.async_register_command(hass, ws_delete_widget)
+    websocket_api.async_register_command(hass, ws_list_themes)
+    websocket_api.async_register_command(hass, ws_get_theme)
+    websocket_api.async_register_command(hass, ws_save_theme)
+    websocket_api.async_register_command(hass, ws_delete_theme)
 
     if "frontend" in hass.config.components:
         from homeassistant.components import panel_custom

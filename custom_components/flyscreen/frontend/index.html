@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Flyscreen</title>
 <link rel="stylesheet" href="/flyscreen/static/{{version}}/panel.css?v={{asset_hash}}">
+<style id="theme-css"></style>
 <style id="custom-css"></style>
 <style id="widget-css"></style>
 </head>
@@ -30,7 +31,7 @@
   </div>
   <div class="drawer-section">
     <span class="drawer-label">Theme</span>
-    <div class="drawer-row">
+    <div id="drawer-themes" class="drawer-row drawer-themes">
       <button id="theme-comic-btn" class="drawer-btn drawer-theme-btn" type="button">Comic</button>
       <button id="theme-minimal-btn" class="drawer-btn drawer-theme-btn" type="button">Minimal</button>
     </div>

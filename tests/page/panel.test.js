@@ -1986,3 +1986,94 @@ test('bundled Lucide icons render on tiles and chips from card icon, state icon,
   const updatedSvg = tempTile.querySelector('.tile-icon svg');
   assert.notEqual(updatedSvg, initialSvg);
 });
+
+test('custom pluggable theme injects #theme-css, applies base+custom classes, and renders dynamic drawer buttons', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'ocean-breeze',
+      tiles: [{ entity: 'light.sofa', type: 'light', name: 'Sofa' }],
+    },
+    theme: { id: 'ocean-breeze', name: 'Ocean Breeze', version: 1, base: 'comic', builtin: false },
+    theme_css: 'body.theme-ocean-breeze { background: #e0f2fe; }',
+    available_themes: [
+      { id: 'comic', name: 'Comic', base: 'none', builtin: true },
+      { id: 'minimal', name: 'Minimal', base: 'none', builtin: true },
+      { id: 'ocean-breeze', name: 'Ocean Breeze', base: 'comic', builtin: false },
+    ],
+    settings: { theme: 'ocean-breeze', color_mode: 'light', effective_color_mode: 'light', season: 'off', effective_season: 'off', effects: 'on' },
+    states: { 'light.sofa': { state: 'on' } },
+  });
+
+  const doc = window.document;
+  assert.ok(doc.body.classList.contains('theme-comic'), 'inherits base theme-comic class');
+  assert.ok(doc.body.classList.contains('theme-ocean-breeze'), 'applies custom theme-ocean-breeze class');
+  assert.equal(doc.getElementById('theme-css').textContent, 'body.theme-ocean-breeze { background: #e0f2fe; }');
+
+  // Drawer lists built-in + custom theme buttons dynamically.
+  const customBtn = doc.getElementById('theme-ocean-breeze-btn');
+  assert.ok(customBtn);
+  assert.equal(customBtn.textContent, 'Ocean Breeze');
+  assert.ok(customBtn.classList.contains('is-active'));
+
+  // Switching live via settings to a built-in theme clears #theme-css and drops custom class.
+  socket.receive({
+    type: 'settings',
+    settings: { theme: 'minimal', color_mode: 'dark', effective_color_mode: 'dark', season: 'off', effective_season: 'off', effects: 'on' },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1, base: 'none', builtin: true },
+    theme_css: '',
+    available_themes: [
+      { id: 'comic', name: 'Comic', base: 'none', builtin: true },
+      { id: 'minimal', name: 'Minimal', base: 'none', builtin: true },
+      { id: 'ocean-breeze', name: 'Ocean Breeze', base: 'comic', builtin: false },
+    ],
+  });
+  assert.ok(doc.body.classList.contains('theme-minimal'));
+  assert.ok(!doc.body.classList.contains('theme-ocean-breeze'));
+  assert.equal(doc.getElementById('theme-css').textContent, '');
+
+  // Switching back to a standalone custom theme (base: none) injects new CSS with only its own class.
+  socket.receive({
+    type: 'settings',
+    settings: { theme: 'blank-slate', color_mode: 'dark', effective_color_mode: 'dark', season: 'off', effective_season: 'off', effects: 'on' },
+    theme: { id: 'blank-slate', name: 'Blank Slate', version: 1, base: 'none', builtin: false },
+    theme_css: 'body.theme-blank-slate { background: #000; }',
+    available_themes: [
+      { id: 'comic', name: 'Comic', base: 'none', builtin: true },
+      { id: 'minimal', name: 'Minimal', base: 'none', builtin: true },
+      { id: 'blank-slate', name: 'Blank Slate', base: 'none', builtin: false },
+    ],
+  });
+  assert.ok(doc.body.classList.contains('theme-blank-slate'));
+  assert.ok(!doc.body.classList.contains('theme-minimal'));
+  assert.ok(!doc.body.classList.contains('theme-comic'));
+  assert.equal(doc.getElementById('theme-css').textContent, 'body.theme-blank-slate { background: #000; }');
+});
+
+test('switching back to an edited custom theme in the drawer refetches its CSS', () => {
+  let served = 'body.theme-ocean { color: red; }';
+  window.XMLHttpRequest = class {
+    open() {}
+    send() {
+      this.readyState = 4;
+      this.status = 200;
+      this.responseText = served;
+      this.onreadystatechange();
+    }
+  };
+  connected({
+    ...WELCOME,
+    available_themes: [
+      { id: 'minimal', name: 'Minimal', base: 'none', builtin: true },
+      { id: 'ocean', name: 'Ocean', base: 'none', builtin: false },
+    ],
+  });
+  const doc = window.document;
+  doc.getElementById('theme-ocean-btn').click();
+  assert.equal(doc.getElementById('theme-css').textContent, served);
+  doc.getElementById('theme-minimal-btn').click();
+  served = 'body.theme-ocean { color: blue; }';
+  doc.getElementById('theme-ocean-btn').click();
+  assert.equal(doc.getElementById('theme-css').textContent, served);
+});

@@ -17,10 +17,11 @@ from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
 from homeassistant.loader import async_get_integration
 from homeassistant.util.hass_dict import HassKey
 
-from .const import CONF_KEY_HASH, DATA_PAIRING, DOMAIN, PROTOCOL, THEMES, TIMING_KINDS
+from .const import CONF_KEY_HASH, DATA_PAIRING, DOMAIN, PROTOCOL, TIMING_KINDS
 from .overlay import WIDGET_NAME_RE
 from .pairing import hash_key
 from .panel import Connection, Panel
+from .themes import THEME_NAME_RE, valid_theme_id
 
 if TYPE_CHECKING:
     from . import FlyscreenConfigEntry
@@ -104,7 +105,7 @@ _TIMING = vol.Schema(
         vol.Required("type"): "timing",
         vol.Required("kind"): vol.In(TIMING_KINDS),
         vol.Required("ms"): vol.All(strict_number, vol.Range(min=0, max=600_000)),
-        vol.Optional("theme"): vol.In(THEMES),
+        vol.Optional("theme"): valid_theme_id,
         vol.Optional("layout_version"): vol.All(strict_int, vol.Range(min=1, max=10_000)),
     }
 )
@@ -204,6 +205,45 @@ class WidgetScriptView(HomeAssistantView):
         return web.Response(status=404, text="Not found")
 
 
+class ThemeCssView(HomeAssistantView):
+    """Serve validated CSS strictly for user-installed custom themes in a loaded panel catalog.
+
+    Unauthenticated on purpose: the kiosk page has no Home Assistant login. Anyone who can reach
+    Home Assistant and guess a slug can read that theme, so theme CSS must not hold secrets.
+    """
+
+    url = "/flyscreen/themes/{name}.css"
+    name = "flyscreen:theme_css"
+    requires_auth = False
+
+    async def get(self, request: web.Request, name: str) -> web.Response:
+        """Return validated custom theme CSS for local drawer switching, or 404."""
+        if not THEME_NAME_RE.fullmatch(name):
+            return web.Response(status=404, text="Not found")
+        hass = request.app[KEY_HASS]
+        best_rev = -1
+        best_css: str | None = None
+        for entry in hass.config_entries.async_entries(DOMAIN):
+            if entry.state is not ConfigEntryState.LOADED:
+                continue
+            panel = getattr(entry, "runtime_data", None)
+            if panel is None:
+                continue
+            info = panel.custom_theme_css_info(name)
+            if info is not None and info[0] > best_rev:
+                best_rev, best_css = info
+        if best_css is not None:
+            return web.Response(
+                text=best_css,
+                content_type="text/css",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+        return web.Response(status=404, text="Not found")
+
+
 async def async_serve_page(hass: HomeAssistant) -> None:
     """Start serving the page and its connection, once.
 
@@ -229,6 +269,7 @@ async def async_serve_page(hass: HomeAssistant) -> None:
         rendered = page.replace("{{version}}", version).replace("{{asset_hash}}", asset_hash)
         hass.http.register_view(PageView(rendered))
         hass.http.register_view(WidgetScriptView())
+        hass.http.register_view(ThemeCssView())
         hass.http.register_view(PanelSocketView())
         hass.data[DATA_PAIRING] = set()
 

@@ -119,7 +119,7 @@ def test_overlay_schema_accepts_full_valid_document():
         {"version": 1, "pairing_key": "abc123"},
         {"version": 1, "key_hash": "deadbeef"},
         {"version": 1, "unknown_key": 1},
-        {"version": 1, "theme": "retro"},
+        {"version": 1, "theme": "Bad Theme!"},
         {"version": 1, "css": "   "},
         {"version": 1, "defaults": {"confirm_style": "always"}},
         {"version": 1, "defaults": {"secret": "x"}},

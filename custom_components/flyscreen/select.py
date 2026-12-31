@@ -33,7 +33,7 @@ async def async_setup_entry(
     panel = entry.runtime_data
     async_add_entities(
         [
-            PanelSettingSelect(panel, CONF_THEME, THEMES),
+            PanelThemeSelect(panel),
             PanelSettingSelect(panel, CONF_COLOR_MODE, COLOR_MODES),
             PanelSettingSelect(panel, CONF_SEASON, SEASONS),
             PanelSettingSelect(panel, CONF_EFFECTS, EFFECT_MODES),
@@ -61,3 +61,20 @@ class PanelSettingSelect(PanelEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         """Update and broadcast the chosen option."""
         self.panel.async_update_settings(**{self._key: option})
+
+
+class PanelThemeSelect(PanelSettingSelect):
+    """Dynamic theme selector listing built-in and installed custom themes."""
+
+    def __init__(self, panel: Panel) -> None:
+        """Attach the dynamic theme selector to a panel."""
+        super().__init__(panel, CONF_THEME, THEMES)
+
+    @property
+    def options(self) -> list[str]:
+        """Return all built-in and user-installed theme IDs."""
+        ids = self.panel.available_theme_ids
+        current = self.current_option
+        if current and current not in ids:
+            ids.append(current)
+        return ids

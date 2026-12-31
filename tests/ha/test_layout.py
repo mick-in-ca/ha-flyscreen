@@ -15,7 +15,10 @@ async def test_falls_back_to_single_light_without_layout_file(hass, entry):
     assert layout["version"] == 1
     assert layout["theme"] == "minimal"
     assert layout["tiles"] == [{"entity": "light.sofa", "type": "light"}]
-    assert theme == {"id": "minimal", "name": "Minimal dark", "version": 1}
+    assert theme["id"] == "minimal"
+    assert theme["name"] == "Minimal dark"
+    assert theme["version"] == 1
+    assert theme["builtin"] is True
 
 
 async def test_loads_layout_file_and_theme(hass, entry, tmp_path):
@@ -40,7 +43,10 @@ async def test_loads_layout_file_and_theme(hass, entry, tmp_path):
     hass.states.async_set("light.sofa", "off", {"friendly_name": "Sofa lamp"})
     layout, theme = await async_load_layout(hass, entry)
     assert layout["version"] == 3
-    assert theme == {"id": "comic", "name": "Comic", "version": 1}
+    assert theme["id"] == "comic"
+    assert theme["name"] == "Comic"
+    assert theme["version"] == 1
+    assert theme["builtin"] is True
     resolved = resolve_tile_names(hass, layout)
     assert resolved["tiles"][0]["name"] == "Sofa lamp"
     assert resolved["tiles"][1]["name"] == "Desk fan"
@@ -86,7 +92,7 @@ async def test_legacy_flat_views_layout_falls_back_safely(hass, entry, tmp_path)
     "bad",
     [
         {"version": True, "tiles": [{"entity": "light.sofa", "type": "light"}]},
-        {"version": 1, "theme": "neon", "tiles": [{"entity": "light.sofa", "type": "light"}]},
+        {"version": 1, "theme": "../escape", "tiles": [{"entity": "light.sofa", "type": "light"}]},
         {"version": 1, "tiles": [{"entity": "switch.fan", "type": "light"}]},
         {"version": 1, "tiles": []},
     ],

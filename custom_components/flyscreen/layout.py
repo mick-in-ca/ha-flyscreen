@@ -3,6 +3,7 @@
 import copy
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,6 @@ from .const import (
     GROUP_LAYOUTS,
     MAX_TILES,
     SPARKLINE_TYPES,
-    THEMES,
     TILE_STYLES,
     TILE_TYPES,
 )
@@ -32,8 +32,16 @@ _LOGGER = logging.getLogger(__name__)
 LAYOUT_DIR = "flyscreen"
 DEFAULT_LAYOUT_FILE = "layout.json"
 THEMES_DIR = Path(__file__).parent / "frontend" / "themes"
+_THEME_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _DOMAIN_ORDER = {domain: idx for idx, domain in enumerate(("climate", "light", "cover", "switch", "scene", "sensor"))}
 _SENSOR_CLASSES = {"temperature", "humidity", "power", "energy", "battery", "illuminance", "carbon_dioxide", "pressure"}
+
+
+def _valid_theme_id(value: Any) -> str:
+    """Accept any safe lowercase theme slug."""
+    if not isinstance(value, str) or not _THEME_ID_RE.fullmatch(value):
+        raise vol.Invalid("expected a valid theme slug")
+    return value
 
 
 def _strict_int(value: Any) -> int:
@@ -125,7 +133,7 @@ VIEW_SCHEMA = vol.Schema(
 LAYOUT_SCHEMA = vol.Schema(
     {
         vol.Required("version"): vol.All(_strict_int, vol.Range(min=1, max=10_000)),
-        vol.Optional("theme", default=DEFAULT_THEME): vol.In(THEMES),
+        vol.Optional("theme", default=DEFAULT_THEME): _valid_theme_id,
         vol.Optional("columns"): vol.All(_strict_int, vol.Range(min=1, max=6)),
         vol.Required("tiles"): vol.All([TILE_SCHEMA], vol.Length(min=1, max=MAX_TILES)),
         vol.Optional("views"): [VIEW_SCHEMA],
@@ -134,10 +142,11 @@ LAYOUT_SCHEMA = vol.Schema(
 
 THEME_SCHEMA = vol.Schema(
     {
-        vol.Required("id"): vol.In(THEMES),
+        vol.Required("id"): _valid_theme_id,
         vol.Required("name"): vol.All(str, vol.Length(min=1, max=40)),
         vol.Required("version"): vol.All(_strict_int, vol.Range(min=1, max=10_000)),
-    }
+    },
+    extra=vol.ALLOW_EXTRA,
 )
 
 
@@ -217,7 +226,8 @@ def build_area_layout(
         return None
     candidates.sort(key=lambda item: item[:4])
     tiles = [item[4] for item in candidates[:max_tiles]]
-    return LAYOUT_SCHEMA({"version": 1, "theme": theme if theme in THEMES else DEFAULT_THEME, "tiles": tiles})
+    resolved_theme = theme if isinstance(theme, str) and _THEME_ID_RE.fullmatch(theme) else DEFAULT_THEME
+    return LAYOUT_SCHEMA({"version": 1, "theme": resolved_theme, "tiles": tiles})
 
 
 def _write_layout_sync(path: Path, layout: dict[str, Any]) -> None:
@@ -261,9 +271,10 @@ def _load_theme_sync(theme_id: str) -> dict[str, Any]:
 
 
 async def async_load_theme(hass: HomeAssistant, theme_id: str) -> dict[str, Any]:
-    """Load theme metadata for a theme ID, defaulting when unknown."""
-    resolved = theme_id if theme_id in THEMES else DEFAULT_THEME
-    return await hass.async_add_executor_job(_load_theme_sync, resolved)
+    """Load built-in or user-installed theme metadata (plus CSS), defaulting when unknown."""
+    from .themes import async_load_theme_from_config
+
+    return await async_load_theme_from_config(hass, theme_id)
 
 
 async def async_load_layout(
@@ -284,7 +295,7 @@ async def async_load_layout(
                 await hass.async_add_executor_job(_save_layout_sync, paths[0], generated)
             else:
                 layout = default_layout(entry)
-    theme = await hass.async_add_executor_job(_load_theme_sync, layout["theme"])
+    theme = await async_load_theme(hass, layout["theme"])
     return layout, theme
 
 
@@ -295,7 +306,7 @@ async def async_save_layout(
     layout = LAYOUT_SCHEMA(raw_layout)
     target = _candidate_paths(hass, entry)[0]
     await hass.async_add_executor_job(_write_layout_sync, target, layout)
-    theme = await hass.async_add_executor_job(_load_theme_sync, layout["theme"])
+    theme = await async_load_theme(hass, layout["theme"])
     return layout, theme
 
 

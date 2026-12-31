@@ -183,8 +183,14 @@ test('sidebar panel forwards widget_states/widget_css, subscribes to widget_enti
             tiles: [],
             views: [{ path: 'chores', title: 'Chores', widget: 'chores', config: {} }],
           },
-          theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
-          settings: { theme: 'minimal' },
+          theme: { id: 'ocean', name: 'Ocean', version: 1, base: 'minimal', builtin: false },
+          theme_css: 'body.theme-ocean { background: #0c1926; }',
+          available_themes: [
+            { id: 'comic', name: 'Comic', base: 'none', builtin: true },
+            { id: 'minimal', name: 'Minimal', base: 'none', builtin: true },
+            { id: 'ocean', name: 'Ocean', base: 'minimal', builtin: false },
+          ],
+          settings: { theme: 'ocean' },
           page_version: '0.3.0',
           states: {},
           trends: {},
@@ -218,6 +224,8 @@ test('sidebar panel forwards widget_states/widget_css, subscribes to widget_enti
 
   frame.dispatchEvent(new win.Event('load'));
   assert.equal(posted.length, 1);
+  assert.equal(posted[0].msg.theme_css, 'body.theme-ocean { background: #0c1926; }');
+  assert.equal(posted[0].msg.available_themes.length, 3);
   assert.deepEqual(posted[0].msg.widget_states, { 'sensor.chores': { state: '2', attributes: { points: 10 } } });
   assert.equal(posted[0].msg.widget_css, '.chore { padding: 8px; }');
 
