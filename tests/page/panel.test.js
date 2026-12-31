@@ -73,7 +73,7 @@ test('every shared widget class is styled plain and by both built-in themes', ()
   });
   ['fs-card', 'fs-heading', 'fs-btn', 'fs-badge', 'fs-bar', 'fs-bar-fill'].forEach((name) => {
     ['comic', 'minimal'].forEach((theme) => {
-      assert.ok(cssSource.includes('body.theme-' + theme + ' .' + name), theme + ' ' + name);
+      assert.match(cssSource, new RegExp('body\\.theme-' + theme + ' \\.' + name + '[\\s,{]'), theme + ' ' + name);
     });
   });
 });
