@@ -134,3 +134,22 @@ def test_recipe_keeps_builtin_character_ids_only():
     recipe = export_recipe({"layout": {"version": 1, "tiles": []}}, overlay)["yaml"]
     assert "ninja" in recipe
     assert "our-dog" not in recipe and "Sky" not in recipe
+
+
+def test_character_css_cannot_reach_outside_its_own_view(tmp_path):
+    """Selectors that could restyle other views or the panel are refused."""
+    for css in (
+        "body .fs-card { display: none; }",
+        "body .character-space, body .view-nav { color: red; }",
+        "body .character-spaceship { color: red; }",
+        "body .character-space ~ * { color: red; }",
+        "@media (max-width: 600px) { .tile { color: red; } }",
+    ):
+        with pytest.raises(vol.Invalid, match="must start with"):
+            save_pack(tmp_path, CHARACTER, "space", name="Space", css=css)
+    ok = (
+        '/* { */ body.theme-comic .character-space .fs-title::after { content: "}"; }\n'
+        "@keyframes drift { from { opacity: 0; } to { opacity: 1; } }\n"
+        "@media (max-width: 600px) { .character-space { color: red; } }"
+    )
+    assert save_pack(tmp_path, CHARACTER, "space", name="Space", css=ok)["version"] == 1

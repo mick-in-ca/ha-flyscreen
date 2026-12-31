@@ -248,6 +248,38 @@ def _words(value: Any) -> dict[str, str]:
     return {valid_pack_id(key): text(item) for key, item in value.items()}
 
 
+_CSS_TOKEN_RE = re.compile(r"""/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{};]|[^{};"'/]+|.""", re.DOTALL)
+
+
+def unscoped_selectors(css: str, scope: str) -> list[str]:
+    """Return every selector in css that could match outside the element with class scope.
+
+    A selector stays inside when it starts with .<scope>, optionally after body and its classes,
+    and uses no sibling combinator. @keyframes steps are ignored; other at-rules are looked into.
+    """
+    inside = re.compile(rf"^(?:body(?:\.[\w-]+)*\s+)?\.{re.escape(scope)}(?![\w-])[^~+]*$")
+    bad: list[str] = []
+    blocks: list[bool] = []  # one entry per open block: True inside @keyframes
+    prelude = ""
+    for token in _CSS_TOKEN_RE.findall(css):
+        if token.startswith("/*"):
+            continue
+        if token == "{":
+            selector = prelude.strip()
+            keyframes = selector.startswith("@") and "keyframes" in selector.split(None, 1)[0]
+            if not selector.startswith("@") and not (blocks and blocks[-1]):
+                bad.extend(part.strip() for part in selector.split(",") if not inside.match(part.strip()))
+            blocks.append(keyframes or bool(blocks and blocks[-1]))
+            prelude = ""
+        elif token in ("}", ";"):
+            if token == "}" and blocks:
+                blocks.pop()
+            prelude = ""
+        else:
+            prelude += token
+    return bad
+
+
 @dataclass(frozen=True)
 class PackKind:
     """One sort of pack: where it lives and which fields it carries beyond the common ones."""
@@ -257,6 +289,7 @@ class PackKind:
     fields: dict[Any, Any]
     builtins: tuple[str, ...]
     overridable: bool = False
+    scoped: bool = False  # CSS may only reach elements under .<name>-<id>
 
     @property
     def schema(self) -> vol.Schema:
@@ -284,9 +317,19 @@ CHARACTER = PackKind(
         vol.Optional("celebrations"): _bounded_list(32, 60),
     },
     builtins=BUILTIN_CHARACTERS,
+    scoped=True,
 )
 
 KINDS: dict[str, PackKind] = {kind.name: kind for kind in (CHARACTER,)}
+
+
+def _pack_css(css: str, kind: PackKind, pack_id: str) -> str:
+    validated = checked_css(css, kind.name.title())
+    if kind.scoped:
+        bad = unscoped_selectors(validated, f"{kind.name}-{pack_id}")
+        if bad:
+            raise vol.Invalid(f"Every selector must start with body .{kind.name}-{pack_id}; got {bad[0]!r}")
+    return validated
 
 
 def _load_one(pack_dir: Path, resolved_dir: Path, kind: PackKind, pack_id: str) -> dict[str, Any] | None:
@@ -302,7 +345,7 @@ def _load_one(pack_dir: Path, resolved_dir: Path, kind: PackKind, pack_id: str) 
         )
         if css_existed and css_text is None:
             raise vol.Invalid(f"unreadable or oversized {pack_id}.css")
-        css = checked_css(css_text or "", kind.name.title())
+        css = _pack_css(css_text or "", kind, pack_id)
     except (ValueError, vol.Invalid) as err:
         _LOGGER.warning("Ignoring invalid Flyscreen %s %s: %s", kind.name, pack_id, err)
         return None
@@ -424,7 +467,7 @@ def save_pack(
     valid_pack_id(pack_id)
     if pack_id in kind.builtins and not kind.overridable:
         raise vol.Invalid(f"Built-in {kind.plural} cannot be overwritten; choose another ID")
-    validated_css = checked_css(css, kind.name.title())
+    validated_css = _pack_css(css, kind, pack_id)
     meta_input = {**_parse_data(data), "id": pack_id, "name": name}
     if description and description.strip():
         meta_input["description"] = description
