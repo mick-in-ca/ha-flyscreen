@@ -303,7 +303,7 @@ def describe(state: State | None, tile: dict[str, Any] | None = None) -> dict[st
     domain = state.domain
     attrs = state.attributes
     if domain in ("scene", "script"):
-        return {"state": state.state if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) else "ready"}
+        return {"state": STATE_UNAVAILABLE if state.state == STATE_UNAVAILABLE else "ready"}
     drawn: dict[str, Any] = {"state": state.state}
     if domain == "light":
         brightness = attrs.get(ATTR_BRIGHTNESS)
@@ -1381,15 +1381,46 @@ class Panel:
             "diagnostics": _copy_diagnostics(self._diagnostics),
         }
 
+    def _sparkline_warnings(self) -> list[str]:
+        """Return actionable warnings when configured sparklines have no recorder data."""
+        specs = self._sparkline_specs()
+        if not specs:
+            return []
+        warnings: list[str] = []
+        recorder_loaded = "recorder" in self.hass.config.components
+        if not recorder_loaded:
+            warnings.append(
+                "Sparklines are configured, but Home Assistant 'recorder' is not loaded; "
+                "sparklines require recorder long-term statistics"
+            )
+        for entity_id in specs:
+            if entity_id in self._trends:
+                continue
+            state = self.hass.states.get(entity_id)
+            if state is None:
+                warnings.append(f"Sparkline for {entity_id} has no data: entity not found")
+                continue
+            state_class = state.attributes.get("state_class")
+            if not state_class:
+                warnings.append(
+                    f"Sparkline for {entity_id} has no state_class "
+                    "(Home Assistant only records long-term statistics for sensors with a state_class)"
+                )
+            elif recorder_loaded:
+                warnings.append(f"Sparkline for {entity_id} has no hourly recorder statistics yet")
+        return warnings
+
     def inspect_data(self) -> dict[str, Any]:
         """Return compiled layout YAML, allowlist, condition entities, overlay rules, widgets, and diagnostics."""
         compiled = self._current_compiled_snapshot()
+        diagnostics = _merge_warnings(_copy_diagnostics(self._diagnostics), self._sparkline_warnings())
+        compiled["diagnostics"] = diagnostics
         return {
             "dashboard": self.dashboard,
             "yaml": format_compiled_yaml(compiled, dashboard_label=self._dashboard_label()),
             "allowed_entities": list(self.entities),
             "condition_entities": list(self._condition_entities),
-            "diagnostics": _copy_diagnostics(self._diagnostics),
+            "diagnostics": diagnostics,
             "overlay_path": self._overlay_path,
             "matched_rules": list(self._matched_rules),
             "unmatched_rules": list(self._unmatched_rules),

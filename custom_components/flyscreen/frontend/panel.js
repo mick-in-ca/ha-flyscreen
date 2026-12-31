@@ -752,9 +752,10 @@
       tile.node.setAttribute('aria-pressed', String(on));
       setTileEnabled(tile, customTap ? !unavailable : (raw === 'on' || raw === 'off'));
     } else if (kind === 'scene' || kind === 'script') {
+      var sceneUnavailable = raw === 'unavailable';
       on = raw === 'active';
-      tile.state.textContent = unavailable ? raw : (on ? 'Activated' : 'Tap');
-      setTileEnabled(tile, !unavailable);
+      tile.state.textContent = sceneUnavailable ? raw : (on ? 'Activated' : 'Tap');
+      setTileEnabled(tile, !sceneUnavailable);
     } else if (kind === 'climate') {
       on = raw !== 'off' && !unavailable;
       var target = typeof state.temperature === 'number' ? state.temperature.toFixed(1) + '\u00b0' : '\u2014';

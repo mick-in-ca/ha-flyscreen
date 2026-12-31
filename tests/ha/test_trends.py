@@ -313,3 +313,43 @@ async def test_panel_trends_failure_keeps_cache_and_warns_once(hass, entry, monk
             }
     finally:
         stop()
+
+
+def test_inspect_surfaces_sparkline_diagnostics(hass, entry):
+    """inspect_data warns when sparklines lack recorder, state_class, or hourly stats, and clears once populated."""
+    layout = {
+        "version": 1,
+        "theme": "minimal",
+        "tiles": [{"entity": "sensor.room_temp", "type": "sensor", "sparkline": "hourly_line"}],
+    }
+    hass.states.async_set("sensor.room_temp", "21.5", {"unit_of_measurement": "°C"})
+    panel = Panel(hass, entry, layout=layout, theme={"id": "minimal", "name": "Minimal", "version": 1})
+
+    # 1. No recorder + no state_class -> warns about both.
+    if "recorder" in hass.config.components:
+        hass.config.components.remove("recorder")
+    warnings = panel.inspect_data()["diagnostics"]["warnings"]
+    assert any("recorder" in w for w in warnings)
+    assert any("state_class" in w and "sensor.room_temp" in w for w in warnings)
+
+    # 2. Recorder loaded + state_class set, but no hourly stats yet -> warns about missing statistics.
+    hass.config.components.add("recorder")
+    hass.states.async_set(
+        "sensor.room_temp",
+        "21.5",
+        {"unit_of_measurement": "°C", "state_class": "measurement"},
+    )
+    warnings = panel.inspect_data()["diagnostics"]["warnings"]
+    assert not any("recorder' is not loaded" in w for w in warnings)
+    assert not any("state_class" in w for w in warnings)
+    assert any("no hourly recorder statistics yet" in w for w in warnings)
+
+    # 3. Missing entity reports entity-not-found instead of misleading state_class warning.
+    hass.states.async_remove("sensor.room_temp")
+    warnings = panel.inspect_data()["diagnostics"]["warnings"]
+    assert any("entity not found" in w and "sensor.room_temp" in w for w in warnings)
+    assert not any("state_class" in w for w in warnings)
+
+    # 4. Once trends are populated -> zero sparkline warnings.
+    panel._trends = {"sensor.room_temp": {"kind": "hourly_line", "values": [21.0, 21.5]}}
+    assert panel.inspect_data()["diagnostics"]["warnings"] == []

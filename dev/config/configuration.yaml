@@ -1,6 +1,7 @@
 # A small Home Assistant with fake entities for every Flyscreen tile type, used by `just dev`.
 frontend:
 config:
+recorder:
 
 input_boolean:
   sofa:
@@ -94,11 +95,13 @@ template:
         unique_id: living_room_temperature
         unit_of_measurement: "°C"
         device_class: temperature
+        state_class: measurement
         state: "{{ states('input_number.living_temp') | float(21.5) }}"
       - name: Living room humidity
         unique_id: living_room_humidity
         unit_of_measurement: "%"
         device_class: humidity
+        state_class: measurement
         state: "{{ states('input_number.living_humidity') | int(48) }}"
   - cover:
       - name: Blinds
