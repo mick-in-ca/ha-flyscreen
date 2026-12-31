@@ -198,7 +198,7 @@ async def test_bad_messages_are_ignored(hass, entry, open_socket):
         '{"type":"timing","kind":"load","ms":-1}',
         '{"type":"timing","kind":"load","ms":Infinity}',
         '{"type":"timing","kind":"load","ms":true}',
-        '{"type":"timing","kind":"load","ms":50,"theme":"unknown"}',
+        '{"type":"timing","kind":"load","ms":50,"theme":"../bad"}',
         '{"type":"metrics"}',
         '{"type":"metrics","slow_frames":true}',
         '{"type":"metrics","memory_mb":NaN}',

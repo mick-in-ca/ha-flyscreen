@@ -519,6 +519,9 @@ button.tile { cursor: pointer; }
 .drawer-btn:last-child { margin-bottom: 0; }
 .drawer-row .drawer-btn { flex: 1 1 0; margin-right: 8px; margin-bottom: 0; }
 .drawer-row .drawer-btn:last-child { margin-right: 0; }
+.drawer-themes { flex-wrap: wrap; margin-right: -8px; }
+.drawer-themes .drawer-btn { flex: 1 1 42%; min-width: 96px; margin-right: 8px; margin-bottom: 8px; }
+.drawer-themes .drawer-btn:last-child { margin-right: 8px; }
 
 .drawer-meta {
   margin-top: auto;

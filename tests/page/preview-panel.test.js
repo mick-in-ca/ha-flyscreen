@@ -160,3 +160,150 @@ test('preview panel reloads open widget on tab revisit, clears deleted widget, a
   assert.equal(el._widgetSelected, '');
   assert.equal(cssInput.value, '');
 });
+
+test('preview panel Themes tab inspects built-in themes, duplicates, saves/deletes custom themes, and updates sidebar buttons', async () => {
+  const win = bootPreview();
+  const el = win.document.createElement('flyscreen-preview-panel');
+
+  const themesStore = {
+    comic: {
+      id: 'comic',
+      name: 'Comic',
+      version: 1,
+      base: 'none',
+      builtin: true,
+      description: '',
+      css: 'body.theme-comic { background: #f3ede0; }',
+      art_slots: [],
+    },
+    minimal: {
+      id: 'minimal',
+      name: 'Minimal dark',
+      version: 1,
+      base: 'none',
+      builtin: true,
+      description: '',
+      css: 'body.theme-minimal { background: #111315; }',
+      art_slots: [],
+    },
+  };
+  let activeTheme = 'minimal';
+  const wsCalls = [];
+
+  const listSummaries = () => Object.values(themesStore).map((t) => ({
+    id: t.id,
+    name: t.name,
+    version: t.version,
+    base: t.base,
+    builtin: t.builtin,
+    description: t.description,
+    css_bytes: t.css.length,
+    art_slots: t.art_slots,
+  }));
+
+  const makePanel = () => {
+    const t = themesStore[activeTheme] || themesStore.minimal;
+    return {
+      entry_id: 'entry-1',
+      title: 'Hall panel',
+      dashboard: '',
+      viewport: { width: 1280, height: 800 },
+      layout: { version: 1, theme: t.id, tiles: [{ entity: 'light.sofa', type: 'light', name: 'Sofa' }] },
+      theme: { id: t.id, name: t.name, version: t.version, base: t.base, builtin: t.builtin },
+      theme_css: t.builtin ? '' : t.css,
+      available_themes: listSummaries(),
+      settings: { theme: t.id, color_mode: 'dark', season: 'off', effects: 'on' },
+      states: {},
+      trends: {},
+      sidebar: { enabled: false, title: '', icon: 'mdi:tablet-dashboard', admin_only: true },
+    };
+  };
+
+  el.hass = {
+    connection: { subscribeEvents: async () => () => {} },
+    states: {},
+    callWS: async (msg) => {
+      wsCalls.push(msg);
+      if (msg.type === 'flyscreen/panels') return { panels: [makePanel()] };
+      if (msg.type === 'flyscreen/dashboards') return { dashboards: [] };
+      if (msg.type === 'flyscreen/list_themes') return { themes: listSummaries() };
+      if (msg.type === 'flyscreen/get_theme') {
+        const found = themesStore[msg.theme_id];
+        if (!found) {
+          const err = new Error('Theme not found');
+          err.code = 'theme_not_found';
+          throw err;
+        }
+        return { ...found };
+      }
+      if (msg.type === 'flyscreen/save_theme') {
+        themesStore[msg.theme_id] = {
+          id: msg.theme_id,
+          name: msg.name,
+          version: 1,
+          base: msg.base || 'minimal',
+          builtin: false,
+          description: msg.description || '',
+          css: msg.css || '',
+          art_slots: [],
+        };
+        return { saved: { ...themesStore[msg.theme_id], warnings: [] }, themes: listSummaries(), panel: makePanel(), failed_panels: [] };
+      }
+      if (msg.type === 'flyscreen/delete_theme') {
+        delete themesStore[msg.theme_id];
+        if (activeTheme === msg.theme_id) activeTheme = 'minimal';
+        return { id: msg.theme_id, deleted: true, themes: listSummaries(), panel: makePanel(), failed_panels: [] };
+      }
+      if (msg.type === 'flyscreen/set_appearance') {
+        if (msg.theme) activeTheme = msg.theme;
+        return makePanel();
+      }
+      return {};
+    },
+  };
+  win.document.body.appendChild(el);
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+  // Open Themes tab and inspect built-in comic theme (read-only + Duplicate button shown).
+  el.shadowRoot.getElementById('mode-themes').click();
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  const listBtns = el.shadowRoot.querySelectorAll('#themes-list button');
+  assert.equal(listBtns.length, 2);
+  listBtns[0].click();
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+  assert.equal(el.shadowRoot.getElementById('theme-id-input').readOnly, true);
+  assert.equal(el.shadowRoot.getElementById('theme-save-btn').disabled, true);
+  assert.equal(el.shadowRoot.getElementById('theme-delete-btn').disabled, true);
+  assert.equal(el.shadowRoot.getElementById('theme-duplicate-btn').hidden, false);
+  assert.match(el.shadowRoot.getElementById('theme-css-input').value, /body\.theme-comic/);
+
+  // Duplicate built-in comic into a custom editable theme and save it.
+  el.shadowRoot.getElementById('theme-duplicate-btn').click();
+  assert.equal(el.shadowRoot.getElementById('theme-id-input').value, 'my-comic');
+  assert.equal(el.shadowRoot.getElementById('theme-base-select').value, 'comic');
+  assert.equal(el.shadowRoot.getElementById('theme-save-btn').disabled, false);
+
+  el.shadowRoot.getElementById('theme-save-btn').click();
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+  // Appearance sidebar immediately shows the new custom theme button.
+  const customSidebarBtn = el.shadowRoot.getElementById('theme-my-comic');
+  assert.ok(customSidebarBtn, 'sidebar renders button for newly saved custom theme');
+  customSidebarBtn.click();
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.ok(wsCalls.some((c) => c.type === 'flyscreen/set_appearance' && c.theme === 'my-comic'));
+
+  // Revisit Themes tab picks up external CSS changes when not dirty.
+  themesStore['my-comic'].css = 'body.theme-my-comic { background: #fafafa; }';
+  el.shadowRoot.getElementById('mode-preview').click();
+  el.shadowRoot.getElementById('mode-themes').click();
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.equal(el.shadowRoot.getElementById('theme-css-input').value, 'body.theme-my-comic { background: #fafafa; }');
+
+  // Delete custom theme removes it from sidebar and clears editor.
+  el.shadowRoot.getElementById('theme-delete-btn').click();
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.equal(el.shadowRoot.getElementById('theme-my-comic'), null);
+  assert.equal(el.shadowRoot.getElementById('theme-id-input').value, '');
+});

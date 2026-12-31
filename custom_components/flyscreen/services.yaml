@@ -122,6 +122,76 @@ delete_widget:
       selector:
         text:
 
+list_themes:
+  name: List themes
+  description: List built-in ('comic', 'minimal') and user-installed custom themes under /config/flyscreen/themes/ (admin only).
+
+get_theme:
+  name: Get theme
+  description: Return metadata and CSS for a built-in or custom Flyscreen theme (admin only).
+  fields:
+    id:
+      name: Theme ID
+      description: Safe theme slug (e.g. 'comic', 'minimal', or a custom theme ID).
+      required: true
+      selector:
+        text:
+
+save_theme:
+  name: Save theme
+  description: Validate and save a custom theme under /config/flyscreen/themes/ and push updates live to all panels (admin only). Built-in themes cannot be overwritten.
+  fields:
+    id:
+      name: Theme ID
+      description: Safe lowercase theme slug (e.g. 'ocean-breeze'). Cannot be 'comic' or 'minimal'.
+      required: true
+      selector:
+        text:
+    name:
+      name: Display name
+      description: Human-readable theme name shown in HA and the tablet drawer.
+      required: true
+      selector:
+        text:
+    base:
+      name: Base theme
+      description: Optional built-in theme to inherit styles from ('minimal', 'comic', or 'none' for from-scratch).
+      default: minimal
+      selector:
+        select:
+          options:
+            - minimal
+            - comic
+            - none
+    css:
+      name: CSS
+      description: Local-only Chrome 44 CSS targeting body.theme-<id> (no @import or external url()).
+      selector:
+        text:
+          multiline: true
+    description:
+      name: Description
+      description: Optional short description of the theme.
+      selector:
+        text:
+    art_slots:
+      name: Art slots
+      description: Optional list (or JSON string) of artwork slot prompt declarations for the Art workflow.
+      selector:
+        text:
+          multiline: true
+
+delete_theme:
+  name: Delete theme
+  description: Delete a user-installed custom theme from /config/flyscreen/themes/ and fall back any panels using it (admin only).
+  fields:
+    id:
+      name: Theme ID
+      description: Custom theme slug to delete (built-in themes cannot be deleted).
+      required: true
+      selector:
+        text:
+
 inspect:
   name: Inspect panel
   description: Return a panel's compiled layout YAML, allowlists, matched/unmatched overlay rules, skipped cards, warnings, and active widgets (admin only).

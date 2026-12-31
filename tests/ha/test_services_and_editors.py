@@ -32,13 +32,17 @@ from custom_components.flyscreen.overlay import (
 from custom_components.flyscreen.pairing import hash_key
 from custom_components.flyscreen.services import (
     SERVICE_BIND_DASHBOARD,
+    SERVICE_DELETE_THEME,
     SERVICE_DELETE_WIDGET,
     SERVICE_EXPORT_RECIPE,
     SERVICE_GET_OVERLAY,
+    SERVICE_GET_THEME,
     SERVICE_GET_WIDGET,
     SERVICE_INSPECT,
     SERVICE_LIST_PANELS,
+    SERVICE_LIST_THEMES,
     SERVICE_LIST_WIDGETS,
+    SERVICE_SAVE_THEME,
     SERVICE_SAVE_WIDGET,
     SERVICE_SET_OVERLAY,
 )
@@ -388,6 +392,10 @@ def test_services_yaml_matches_registered_services():
         SERVICE_GET_WIDGET,
         SERVICE_SAVE_WIDGET,
         SERVICE_DELETE_WIDGET,
+        SERVICE_LIST_THEMES,
+        SERVICE_GET_THEME,
+        SERVICE_SAVE_THEME,
+        SERVICE_DELETE_THEME,
         SERVICE_INSPECT,
         SERVICE_EXPORT_RECIPE,
     }
@@ -406,6 +414,10 @@ async def test_all_services_require_authenticated_admin(hass, entry, tmp_path, h
         (SERVICE_GET_WIDGET, {"name": "demo_card"}, True),
         (SERVICE_SAVE_WIDGET, {"name": "demo_card", "js": SAMPLE_WIDGET_JS}, False),
         (SERVICE_DELETE_WIDGET, {"name": "demo_card"}, False),
+        (SERVICE_LIST_THEMES, {}, True),
+        (SERVICE_GET_THEME, {"id": "comic"}, True),
+        (SERVICE_SAVE_THEME, {"id": "ocean", "name": "Ocean", "css": "body.theme-ocean { color: #fff; }"}, False),
+        (SERVICE_DELETE_THEME, {"id": "ocean"}, False),
         (SERVICE_INSPECT, {}, True),
         (SERVICE_EXPORT_RECIPE, {}, True),
     ]

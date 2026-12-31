@@ -16,11 +16,12 @@ from homeassistant.components.lovelace.const import MODE_STORAGE, ConfigNotFound
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import config_validation as cv
 
-from .const import DEFAULT_THEME, MAX_TILES, THEMES, TILE_TYPES
+from .const import DEFAULT_THEME, MAX_TILES, TILE_TYPES
 from .layout import LAYOUT_SCHEMA
 
 _LOGGER = logging.getLogger(__name__)
 _TILE_TYPE_SET = frozenset(TILE_TYPES)
+_THEME_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _CONTAINER_TYPES = frozenset({"vertical-stack", "horizontal-stack", "grid", "conditional", "heading"})
 _ALLOWED_ACTIONS = frozenset({"toggle", "perform-action", "call-service", "more-info", "none"})
 _SERVICE_NAME_RE = re.compile(r"^[a-z0-9_]{1,64}\.[a-z0-9_]{1,64}$")
@@ -932,7 +933,7 @@ def compile_lovelace_dashboard(
                 view_entry["max_columns"] = raw_max_columns
             compiled_views.append(view_entry)
 
-    resolved_theme = theme if theme in THEMES else DEFAULT_THEME
+    resolved_theme = theme if isinstance(theme, str) and _THEME_ID_RE.fullmatch(theme) else DEFAULT_THEME
     layout: dict[str, Any] | None = None
     if kept_flat_tiles:
         candidate = {
