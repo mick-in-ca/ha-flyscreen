@@ -344,6 +344,12 @@ def test_inspect_surfaces_sparkline_diagnostics(hass, entry):
     assert not any("state_class" in w for w in warnings)
     assert any("no hourly recorder statistics yet" in w for w in warnings)
 
-    # 3. Once trends are populated -> zero sparkline warnings.
+    # 3. Missing entity reports entity-not-found instead of misleading state_class warning.
+    hass.states.async_remove("sensor.room_temp")
+    warnings = panel.inspect_data()["diagnostics"]["warnings"]
+    assert any("entity not found" in w and "sensor.room_temp" in w for w in warnings)
+    assert not any("state_class" in w for w in warnings)
+
+    # 4. Once trends are populated -> zero sparkline warnings.
     panel._trends = {"sensor.room_temp": {"kind": "hourly_line", "values": [21.0, 21.5]}}
     assert panel.inspect_data()["diagnostics"]["warnings"] == []

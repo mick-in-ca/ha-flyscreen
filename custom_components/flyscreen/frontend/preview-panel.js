@@ -735,6 +735,19 @@ class FlyscreenPreviewPanel extends HTMLElement {
     el.classList.toggle('is-error', isError);
   }
 
+  _clearWidgetForm() {
+    this._widgetSelected = '';
+    this._widgetDirty = false;
+    const nameEl = this.shadowRoot.getElementById('widget-name-input');
+    const jsEl = this.shadowRoot.getElementById('widget-js-input');
+    const cssEl = this.shadowRoot.getElementById('widget-css-input');
+    const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+    if (nameEl) nameEl.value = '';
+    if (jsEl) jsEl.value = '';
+    if (cssEl) cssEl.value = '';
+    if (manifestEl) manifestEl.value = '';
+  }
+
   async _loadWidgetsList() {
     const seq = ++this._widgetSeq;
     try {
@@ -749,15 +762,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           await this._selectWidget(this._widgetSelected);
           return;
         }
-        this._widgetSelected = '';
-        const nameEl = this.shadowRoot.getElementById('widget-name-input');
-        const jsEl = this.shadowRoot.getElementById('widget-js-input');
-        const cssEl = this.shadowRoot.getElementById('widget-css-input');
-        const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
-        if (nameEl) nameEl.value = '';
-        if (jsEl) jsEl.value = '';
-        if (cssEl) cssEl.value = '';
-        if (manifestEl) manifestEl.value = '';
+        this._clearWidgetForm();
       }
       this._renderWidgetsEditor();
     } catch (err) {
@@ -785,6 +790,10 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._renderWidgetsEditor();
     } catch (err) {
       if (this._disconnected || seq !== this._widgetSeq) return;
+      if (err?.code === 'widget_not_found' && this._widgetSelected === name) {
+        this._clearWidgetForm();
+        this._renderWidgetsEditor();
+      }
       this._setWidgetStatus(err.message || 'Could not load widget.', true);
     }
   }
@@ -843,9 +852,13 @@ class FlyscreenPreviewPanel extends HTMLElement {
     }
     const cleanList = (val) => (
       Array.isArray(val)
-        ? val
-          .filter((item) => typeof item === 'string' && /^[a-z0-9_]+\.[a-z0-9_]+$/i.test(item.trim()))
-          .map((item) => item.trim())
+        ? Array.from(
+          new Set(
+            val
+              .filter((item) => typeof item === 'string' && /^[a-z0-9_]+\.[a-z0-9_]+$/i.test(item.trim()))
+              .map((item) => item.trim()),
+          ),
+        )
         : []
     );
     return {

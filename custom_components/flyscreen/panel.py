@@ -1397,7 +1397,10 @@ class Panel:
             if entity_id in self._trends:
                 continue
             state = self.hass.states.get(entity_id)
-            state_class = state.attributes.get("state_class") if state is not None else None
+            if state is None:
+                warnings.append(f"Sparkline for {entity_id} has no data: entity not found")
+                continue
+            state_class = state.attributes.get("state_class")
             if not state_class:
                 warnings.append(
                     f"Sparkline for {entity_id} has no state_class "

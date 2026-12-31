@@ -35,7 +35,7 @@ test('preview panel reloads open widget on tab revisit, clears deleted widget, a
   let widgetState = {
     exists: true,
     css: '.box { color: #fff; }',
-    manifest: '{"entities":["sensor.living_room_temperature"],"services":["light.toggle"]}',
+    manifest: '{"entities":["sensor.living_room_temperature","sensor.living_room_temperature"],"services":["light.toggle"]}',
   };
 
   const conn = { subscribeEvents: async () => () => {} };
@@ -108,7 +108,7 @@ test('preview panel reloads open widget on tab revisit, clears deleted widget, a
   const manifestInput = el.shadowRoot.getElementById('widget-manifest-input');
   const snippet = el.shadowRoot.getElementById('widget-snippet');
   assert.equal(cssInput.value, '.box { color: #fff; }');
-  assert.match(snippet.textContent, /- sensor\.living_room_temperature/);
+  assert.equal(snippet.textContent.match(/sensor\.living_room_temperature/g)?.length, 1);
   assert.match(snippet.textContent, /- light\.toggle/);
 
   // Simulate external ha-mcp edit removing CSS and updating manifest, then revisit Widgets tab.
@@ -141,5 +141,22 @@ test('preview panel reloads open widget on tab revisit, clears deleted widget, a
   el.shadowRoot.getElementById('mode-widgets').click();
   await new Promise((resolve) => { setTimeout(resolve, 10); });
   assert.equal(el.shadowRoot.getElementById('widget-name-input').value, '');
+  assert.equal(cssInput.value, '');
+
+  // Delete-race: if get_widget returns widget_not_found for the selected widget, form clears too.
+  el._widgetSelected = 'room-summary';
+  el.shadowRoot.getElementById('widget-name-input').value = 'room-summary';
+  cssInput.value = '.stale {}';
+  const origCallWS = el._hass.callWS;
+  el._hass.callWS = async (msg) => {
+    if (msg.type === 'flyscreen/get_widget') {
+      const err = new Error('Widget not found');
+      err.code = 'widget_not_found';
+      throw err;
+    }
+    return origCallWS(msg);
+  };
+  await el._selectWidget('room-summary');
+  assert.equal(el._widgetSelected, '');
   assert.equal(cssInput.value, '');
 });
