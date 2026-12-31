@@ -364,6 +364,7 @@ class FlyscreenSidebarPanel extends HTMLElement {
         theme: { ...data.theme, id: themeId },
         theme_css: data.theme_css || '',
         season_css: data.season_css || '',
+        art: data.art || {},
         available_themes: Array.isArray(data.available_themes) ? data.available_themes : [],
         settings: { ...data.settings, theme: themeId },
         page_version: data.page_version,

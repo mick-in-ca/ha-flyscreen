@@ -10,5 +10,14 @@
       "start": "04-01",
       "end": "04-21"
     }
+  ],
+  "art_slots": [
+    {
+      "id": "banner",
+      "label": "Banner along the top",
+      "size": "600x48",
+      "transparent": true,
+      "prompt": "A seamless horizontally repeating strip of Easter bunting with painted eggs, flat bold children's illustration, no text, transparent background."
+    }
   ]
 }

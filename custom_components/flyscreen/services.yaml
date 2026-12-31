@@ -331,3 +331,45 @@ delete_occasion:
       required: true
       selector:
         text:
+
+list_art:
+  name: List art
+  description: List every declared art slot with its generation prompt and current image (admin only).
+
+save_art:
+  name: Save art
+  description: Store a PNG, JPEG or WebP image for one art slot and push it to all panels (admin only).
+  fields:
+    pack:
+      name: Pack
+      description: theme-, character-, occasion- or widget- followed by its ID, as given by list_art.
+      required: true
+      selector:
+        text:
+    slot:
+      name: Slot
+      required: true
+      selector:
+        text:
+    data:
+      name: Image
+      description: Base64 image data, at most 2 MB once decoded.
+      required: true
+      selector:
+        text:
+          multiline: true
+
+delete_art:
+  name: Delete art
+  description: Delete the image in one art slot (admin only).
+  fields:
+    pack:
+      name: Pack
+      required: true
+      selector:
+        text:
+    slot:
+      name: Slot
+      required: true
+      selector:
+        text:

@@ -80,6 +80,8 @@ THEMES_SUBDIR: Final = "themes"
 MAX_THEME_CSS_BYTES: Final = MAX_CUSTOM_CSS_BYTES
 MAX_THEME_META_BYTES: Final = 16 * 1024
 MAX_ART_SLOTS: Final = 32
+# Two megabytes keeps a base64 upload inside one WebSocket message and is plenty for a tablet.
+MAX_ART_BYTES: Final = 2 * 1024 * 1024
 DEFAULT_THEME: Final = "minimal"
 COLOR_MODES: Final = ("auto", "light", "dark")
 DEFAULT_COLOR_MODE: Final = "auto"

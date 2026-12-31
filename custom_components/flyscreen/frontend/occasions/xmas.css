@@ -43,3 +43,4 @@ body.season-xmas.effects-on::before {
 /* Headings in widgets and dashboard sections pick up the occasion colour. */
 body.season-xmas .fs-heading,
 body.season-xmas .section-heading { box-shadow: 0 3px 0 #d4473b; }
+body.season-xmas::before { background-image: url("art:banner"); }

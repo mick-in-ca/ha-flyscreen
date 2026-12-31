@@ -10,5 +10,14 @@
       "start": "10-15",
       "end": "10-31"
     }
+  ],
+  "art_slots": [
+    {
+      "id": "banner",
+      "label": "Banner along the top",
+      "size": "600x48",
+      "transparent": true,
+      "prompt": "A seamless horizontally repeating strip of a row of friendly pumpkins and bats, flat bold children's illustration, no text, transparent background."
+    }
   ]
 }

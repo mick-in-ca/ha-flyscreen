@@ -25,5 +25,14 @@
     "Hi-yah!",
     "Swift!",
     "Well done, ninja!"
+  ],
+  "art_slots": [
+    {
+      "id": "scene",
+      "label": "Scene along the bottom",
+      "size": "1200x300",
+      "transparent": true,
+      "prompt": "A wide, flat, friendly children's illustration of a moonlit mountain dojo, no text, no people, soft shapes, transparent background."
+    }
   ]
 }

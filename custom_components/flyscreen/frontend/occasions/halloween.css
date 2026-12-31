@@ -17,3 +17,4 @@ body.season-halloween::before {
 /* Headings in widgets and dashboard sections pick up the occasion colour. */
 body.season-halloween .fs-heading,
 body.season-halloween .section-heading { box-shadow: 0 3px 0 #ff7a1a; }
+body.season-halloween::before { background-image: url("art:banner"); }

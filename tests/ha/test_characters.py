@@ -86,7 +86,7 @@ def test_apply_characters_only_touches_widget_views_that_name_one(tmp_path):
     assert "css" not in result[0]["character"]
     assert result[2] == views[2] and result[3] == views[3]
     assert "character" not in views[0]
-    assert css.count("body .character-ninja {") == 1
+    assert css.count("/* ninja:") == 1
     assert "dollhouse" not in css
 
 

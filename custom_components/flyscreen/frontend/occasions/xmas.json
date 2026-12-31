@@ -10,5 +10,14 @@
       "start": "12-01",
       "end": "12-31"
     }
+  ],
+  "art_slots": [
+    {
+      "id": "banner",
+      "label": "Banner along the top",
+      "size": "600x48",
+      "transparent": true,
+      "prompt": "A seamless horizontally repeating strip of a garland of Christmas lights, flat bold children's illustration, no text, transparent background."
+    }
   ]
 }

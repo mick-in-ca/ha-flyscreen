@@ -69,6 +69,7 @@
   var themeFetchSeq = 0;
   var activeColorMode = 'dark';
   var activeSeason = 'off';
+  var artMap = {};
   var activeEffects = 'on';
   var activeLayoutVersion = 1;
   var activePageVersion = '';
@@ -1897,6 +1898,24 @@
   }
 
   /**
+   * @param {Object} inst
+   * @returns {Object} Uploaded image URLs by slot; the character's win over the widget's own.
+   */
+  function widgetArt(inst) {
+    var keys = ['widget-' + inst.name];
+    var out = {};
+    var i, slot, images;
+    if (inst.character) keys.push('character-' + inst.character.id);
+    for (i = 0; i < keys.length; i += 1) {
+      images = artMap[keys[i]] || {};
+      for (slot in images) {
+        if (Object.prototype.hasOwnProperty.call(images, slot)) out[slot] = images[slot];
+      }
+    }
+    return out;
+  }
+
+  /**
    * Creates the widget API handle bound to one mounted widget view instance.
    * @param {Object} inst
    * @returns {Object}
@@ -1905,6 +1924,7 @@
     return {
       readOnly: previewMode && !previewInteractive,
       character: inst.character ? cloneJsonValue(inst.character) : null,
+      art: widgetArt(inst),
       getState: function (entityId) {
         if (typeof entityId !== 'string') return null;
         return Object.prototype.hasOwnProperty.call(widgetStates, entityId)
@@ -2346,6 +2366,7 @@
    * @param {Object} data
    */
   function renderWelcome(data) {
+    artMap = (data.art && typeof data.art === 'object') ? data.art : {};
     disarm();
     stopTimerInterval();
     unmountWidgets();
