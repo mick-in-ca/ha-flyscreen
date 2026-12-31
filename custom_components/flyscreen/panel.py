@@ -51,6 +51,7 @@ from .compiler import (
     async_load_lovelace_dashboard,
     compile_lovelace_dashboard,
     format_compiled_yaml,
+    resolve_compiled_tap_action,
     resolve_dashboard_url_path,
 )
 from .const import (
@@ -1527,6 +1528,13 @@ class Panel:
 
         return None
 
+    def compiled_tap_action(self, entity: str) -> tuple[str, str, dict[str, Any], list[str]] | None:
+        """Return validated (domain, service, data, targets) for a tile's compiled tap_action."""
+        tile = self._tiles_by_entity.get(entity)
+        if not isinstance(tile, dict):
+            return None
+        return resolve_compiled_tap_action(tile.get("tap_action"))
+
     async def async_set(
         self,
         entity: str,
@@ -1546,6 +1554,32 @@ class Panel:
         """
         if entity not in self._tiles_by_entity:
             return False
+        if action == "tap_action":
+            if any(param is not None for param in (state, brightness_pct, temperature, hvac_mode, value)):
+                return False
+            resolved = self.compiled_tap_action(entity)
+            if resolved is None:
+                return False
+            target_domain, target_service, target_data, _target_entities = resolved
+            try:
+                await self.hass.services.async_call(
+                    target_domain,
+                    target_service,
+                    target_data,
+                    blocking=True,
+                    context=context or Context(),
+                )
+            except (HomeAssistantError, vol.Invalid) as err:
+                _LOGGER.warning(
+                    "Panel %s could not run tap_action for %s (%s.%s): %s",
+                    self.entry.title,
+                    entity,
+                    target_domain,
+                    target_service,
+                    err,
+                )
+                return False
+            return True
         call = self._build_service_call(
             entity,
             state=state,

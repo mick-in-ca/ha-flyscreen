@@ -552,3 +552,111 @@ async def test_tablet_ws_supports_value_and_new_domain_actions(hass, entry, open
         "state": {"state": "on"},
     }
     assert len(in_set) == 1
+
+
+async def test_compiled_tap_action_and_readonly_status_domains(hass, entry, hass_ws_client, open_socket):
+    """Compiled tap_actions execute server-side without client targets; camera/alarm are read-only."""
+    hass.states.async_set("binary_sensor.aircon_bedrooms", "off", {"friendly_name": "Bedrooms"})
+    hass.states.async_set("climate.living", "cool", {"friendly_name": "Living", "current_temperature": 23.0})
+    hass.states.async_set("climate.panasonic", "cool", {"friendly_name": "All off"})
+    hass.states.async_set("camera.front_door", "idle", {"friendly_name": "Front door"})
+    hass.states.async_set("alarm_control_panel.nvr", "armed_away", {"friendly_name": "NVR"})
+
+    script_calls = []
+    zone_calls = []
+    climate_off_calls = []
+    hass.services.async_register("script", "turn_on", lambda call: script_calls.append(dict(call.data)))
+    hass.services.async_register("script", "aircon_living", lambda call: zone_calls.append(dict(call.data)))
+    hass.services.async_register("climate", "turn_off", lambda call: climate_off_calls.append(dict(call.data)))
+
+    panel = entry.runtime_data
+    panel._async_apply_layout(
+        {
+            "version": 1,
+            "theme": "minimal",
+            "tiles": [
+                {
+                    "entity": "binary_sensor.aircon_bedrooms",
+                    "type": "binary_sensor",
+                    "tap_action": {
+                        "action": "perform-action",
+                        "perform_action": "script.turn_on",
+                        "executable": True,
+                        "data": {"entity_id": "script.aircon_bedrooms_on"},
+                    },
+                },
+                {
+                    "entity": "climate.living",
+                    "type": "climate",
+                    "tap_action": {
+                        "action": "perform-action",
+                        "perform_action": "script.aircon_living",
+                        "executable": True,
+                    },
+                },
+                {
+                    "entity": "climate.panasonic",
+                    "type": "climate",
+                    "confirm": True,
+                    "tap_action": {
+                        "action": "perform-action",
+                        "perform_action": "climate.turn_off",
+                        "executable": True,
+                        "data": {"entity_id": ["climate.panasonic", "climate.living"]},
+                    },
+                },
+                {"entity": "camera.front_door", "type": "camera"},
+                {"entity": "alarm_control_panel.nvr", "type": "alarm_control_panel"},
+            ],
+        },
+        panel.theme,
+    )
+
+    socket = await open_socket()
+    welcome = await socket.receive_json()
+    assert welcome["states"]["camera.front_door"] == {"state": "idle"}
+    assert welcome["states"]["alarm_control_panel.nvr"] == {"state": "armed_away"}
+
+    # Execute compiled tap_actions via wire action='tap_action'
+    await socket.send_json({"type": "set", "id": 1, "entity": "binary_sensor.aircon_bedrooms", "action": "tap_action"})
+    assert await socket.receive_json() == {"type": "result", "id": 1, "ok": True}
+    assert script_calls == [{"entity_id": "script.aircon_bedrooms_on"}]
+
+    await socket.send_json({"type": "set", "id": 2, "entity": "climate.living", "action": "tap_action"})
+    assert await socket.receive_json() == {"type": "result", "id": 2, "ok": True}
+    assert zone_calls == [{}]
+
+    await socket.send_json({"type": "set", "id": 3, "entity": "climate.panasonic", "action": "tap_action"})
+    assert await socket.receive_json() == {"type": "result", "id": 3, "ok": True}
+    assert climate_off_calls == [{"entity_id": ["climate.panasonic", "climate.living"]}]
+
+    # Extra params alongside action='tap_action' are rejected
+    await socket.send_json({"type": "set", "id": 4, "entity": "climate.living", "action": "tap_action", "state": "on"})
+    assert await socket.receive_json() == {"type": "result", "id": 4, "ok": False}
+
+    # Camera and alarm_control_panel are read-only (reject both default actions and missing tap_action)
+    await socket.send_json({"type": "set", "id": 5, "entity": "camera.front_door", "action": "turn_on"})
+    assert await socket.receive_json() == {"type": "result", "id": 5, "ok": False}
+
+    await socket.send_json({"type": "set", "id": 6, "entity": "alarm_control_panel.nvr", "action": "tap_action"})
+    assert await socket.receive_json() == {"type": "result", "id": 6, "ok": False}
+
+    # Server-side re-validation rejects an unsafe tap_action even if injected directly into layout
+    panel._tiles_by_entity["camera.front_door"]["tap_action"] = {
+        "action": "perform-action",
+        "perform_action": "shell_command.bad",
+        "executable": True,
+    }
+    assert await panel.async_set("camera.front_door", action="tap_action") is False
+
+
+async def test_widget_state_cap_supports_large_taskmate_payload(hass, entry):
+    """Widget state serialization preserves payloads up to 64 KB (e.g. TaskMate chores/rewards)."""
+    from custom_components.flyscreen.const import MAX_WIDGET_STATE_BYTES
+    from custom_components.flyscreen.panel import describe_widget_state
+
+    assert MAX_WIDGET_STATE_BYTES == 64 * 1024
+    chores = [{"id": f"c{i}", "name": f"Chore number {i}", "points": 5, "time_category": "morning"} for i in range(120)]
+    hass.states.async_set("sensor.taskmate_chores", "120", {"chores": chores})
+    described = describe_widget_state(hass.states.get("sensor.taskmate_chores"))
+    assert len(described["attributes"]["chores"]) == 120

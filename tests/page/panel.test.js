@@ -1756,3 +1756,124 @@ test('widget load error and throwing lifecycle callbacks degrade gracefully with
   socket.receive(WELCOME);
   assert.equal(doc.querySelector('.tile .name').textContent, 'Sofa');
 });
+
+test('compiled tap_action tiles render compact buttons, send action=tap_action, and honor confirm', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'comic',
+      tiles: [
+        {
+          entity: 'climate.living',
+          type: 'climate',
+          name: 'Living',
+          tap_action: { action: 'perform-action', perform_action: 'script.aircon_living', executable: true },
+        },
+        {
+          entity: 'binary_sensor.aircon_bedrooms',
+          type: 'binary_sensor',
+          name: 'Bedrooms',
+          tap_action: {
+            action: 'perform-action',
+            perform_action: 'script.turn_on',
+            executable: true,
+            data: { entity_id: 'script.aircon_bedrooms_on' },
+          },
+        },
+        {
+          entity: 'climate.panasonic',
+          type: 'climate',
+          name: 'All off',
+          confirm: true,
+          tap_action: {
+            action: 'perform-action',
+            perform_action: 'climate.turn_off',
+            executable: true,
+            confirmation: true,
+            data: { entity_id: ['climate.panasonic', 'climate.living'] },
+          },
+        },
+      ],
+    },
+    theme: { id: 'comic', name: 'Comic', version: 1 },
+    states: {
+      'climate.living': { state: 'cool', current_temperature: 22.5 },
+      'binary_sensor.aircon_bedrooms': { state: 'on' },
+      'climate.panasonic': { state: 'cool' },
+    },
+  });
+
+  const doc = window.document;
+  const living = doc.querySelector('[data-entity="climate.living"]');
+  const bedrooms = doc.querySelector('[data-entity="binary_sensor.aircon_bedrooms"]');
+  const allOff = doc.querySelector('[data-entity="climate.panasonic"]');
+
+  // All three are compact 1-tap <button>s with no thermostat +/- controls
+  assert.equal(living.tagName, 'BUTTON');
+  assert.equal(living.querySelectorAll('.ctrl').length, 0);
+  assert.equal(living.querySelector('.state').textContent, 'cool');
+  assert.equal(living.querySelector('.sub').textContent, '22.5°');
+  assert.equal(living.classList.contains('is-on'), true);
+
+  assert.equal(bedrooms.tagName, 'BUTTON');
+  assert.equal(bedrooms.classList.contains('is-on'), true);
+
+  // Tapping Living sends action: 'tap_action' with no client-supplied service/target
+  living.click();
+  const cmd1 = socket.last('set');
+  assert.deepEqual(cmd1, { type: 'set', id: cmd1.id, entity: 'climate.living', action: 'tap_action' });
+
+  // Tapping Bedrooms sends action: 'tap_action'
+  bedrooms.click();
+  const cmd2 = socket.last('set');
+  assert.deepEqual(cmd2, { type: 'set', id: cmd2.id, entity: 'binary_sensor.aircon_bedrooms', action: 'tap_action' });
+
+  // All off requires double-tap confirmation
+  const beforeCount = socket.sent.filter((m) => m.type === 'set').length;
+  allOff.click();
+  assert.equal(allOff.classList.contains('is-armed'), true);
+  assert.equal(socket.sent.filter((m) => m.type === 'set').length, beforeCount);
+
+  allOff.click();
+  assert.equal(allOff.classList.contains('is-armed'), false);
+  const cmd3 = socket.last('set');
+  assert.deepEqual(cmd3, { type: 'set', id: cmd3.id, entity: 'climate.panasonic', action: 'tap_action' });
+});
+
+test('camera and alarm_control_panel render read-only status states', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [
+        { entity: 'camera.front_door', type: 'camera', name: 'Front door', style: 'alert' },
+        { entity: 'alarm_control_panel.nvr', type: 'alarm_control_panel', name: 'NVR' },
+      ],
+    },
+    theme: WELCOME.theme,
+    states: {
+      'camera.front_door': { state: 'unavailable' },
+      'alarm_control_panel.nvr': { state: 'armed_away' },
+    },
+  });
+
+  const doc = window.document;
+  const cam = doc.querySelector('[data-entity="camera.front_door"]');
+  const alarm = doc.querySelector('[data-entity="alarm_control_panel.nvr"]');
+
+  assert.equal(cam.tagName, 'DIV');
+  assert.equal(cam.classList.contains('is-alert'), true);
+  assert.equal(cam.classList.contains('is-on'), false);
+  assert.equal(cam.querySelector('.state').textContent, 'unavailable');
+
+  assert.equal(alarm.tagName, 'DIV');
+  assert.equal(alarm.classList.contains('is-on'), true);
+  assert.equal(alarm.querySelector('.state').textContent, 'armed away');
+
+  socket.receive({ type: 'state', entity: 'camera.front_door', state: { state: 'streaming' } });
+  socket.receive({ type: 'state', entity: 'alarm_control_panel.nvr', state: { state: 'disarmed' } });
+  assert.equal(cam.classList.contains('is-on'), true);
+  assert.equal(alarm.classList.contains('is-on'), false);
+});

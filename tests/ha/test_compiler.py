@@ -797,7 +797,18 @@ def test_compile_new_domains_and_confirmation_metadata():
         {"entity": "input_number.target_humidity", "type": "input_number", "name": "Humidity"},
         {"entity": "timer.tea", "type": "timer", "name": "Tea timer"},
         {"entity": "binary_sensor.front_door", "type": "binary_sensor", "name": "Front door"},
-        {"entity": "script.goodnight", "type": "script", "name": "Goodnight", "confirm": True},
+        {
+            "entity": "script.goodnight",
+            "type": "script",
+            "name": "Goodnight",
+            "confirm": True,
+            "tap_action": {
+                "action": "perform-action",
+                "perform_action": "script.goodnight",
+                "confirmation": True,
+                "executable": True,
+            },
+        },
     ]
 
     items = result["views"][0]["sections"][0]["groups"][0]["items"]
@@ -812,6 +823,7 @@ def test_compile_new_domains_and_confirmation_metadata():
         "action": "perform-action",
         "perform_action": "script.goodnight",
         "confirmation": True,
+        "executable": True,
     }
 
 
@@ -1125,3 +1137,191 @@ def test_compile_strategy_only_dashboard_warns():
     assert result["layout"] is None
     assert result["tiles"] == []
     assert any("strategy" in w and "map" in w for w in result["diagnostics"]["warnings"])
+
+
+def test_compile_camera_and_alarm_control_panel_status_domains():
+    """Camera and alarm_control_panel cards compile as supported read-only status tiles."""
+    config = {
+        "views": [
+            {
+                "path": "home",
+                "title": "Home",
+                "sections": [
+                    {
+                        "type": "grid",
+                        "cards": [
+                            {"type": "heading", "heading": "Needs attention"},
+                            {
+                                "type": "tile",
+                                "entity": "camera.front_door",
+                                "name": "Front door offline",
+                                "visibility": [
+                                    {"condition": "state", "entity": "camera.front_door", "state": "unavailable"}
+                                ],
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "alarm_control_panel.nvr",
+                                "name": "NVR offline",
+                                "visibility": [
+                                    {
+                                        "condition": "state",
+                                        "entity": "alarm_control_panel.nvr",
+                                        "state": "unavailable",
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    state_getter = _make_state_getter(
+        {
+            "camera.front_door": "unavailable",
+            "alarm_control_panel.nvr": "unavailable",
+        }
+    )
+    result = compile_lovelace_dashboard(config, state_getter=state_getter)
+    assert [t["entity"] for t in result["tiles"]] == ["camera.front_door", "alarm_control_panel.nvr"]
+    assert [t["type"] for t in result["tiles"]] == ["camera", "alarm_control_panel"]
+    assert result["diagnostics"]["skipped_entities"] == []
+
+
+def test_compile_executable_tap_actions_and_reject_unsafe():
+    """Safe perform-action/call-service tap_actions compile as executable; unsafe ones warn and fail closed."""
+    config = {
+        "views": [
+            {
+                "path": "home",
+                "title": "Home",
+                "sections": [
+                    {
+                        "type": "grid",
+                        "cards": [
+                            {
+                                "type": "tile",
+                                "entity": "climate.living",
+                                "name": "Living",
+                                "tap_action": {
+                                    "action": "perform-action",
+                                    "perform_action": "script.aircon_living",
+                                },
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "binary_sensor.aircon_bedrooms",
+                                "name": "Bedrooms",
+                                "tap_action": {
+                                    "action": "perform-action",
+                                    "perform_action": "script.turn_on",
+                                    "target": {"entity_id": "script.aircon_bedrooms_on"},
+                                },
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "climate.panasonic",
+                                "name": "All off",
+                                "tap_action": {
+                                    "action": "perform-action",
+                                    "perform_action": "climate.turn_off",
+                                    "target": {"entity_id": ["climate.panasonic", "climate.living"]},
+                                    "confirmation": True,
+                                },
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "switch.legacy",
+                                "tap_action": {
+                                    "action": "call-service",
+                                    "service": "script.turn_on",
+                                    "service_data": {"entity_id": "script.goodnight"},
+                                },
+                            },
+                            # Unsafe / disallowed tap actions must not become executable
+                            {
+                                "type": "tile",
+                                "entity": "sensor.bad_shell",
+                                "tap_action": {
+                                    "action": "perform-action",
+                                    "perform_action": "shell_command.reboot",
+                                },
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "sensor.bad_reload",
+                                "tap_action": {
+                                    "action": "perform-action",
+                                    "perform_action": "script.reload",
+                                },
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "sensor.bad_area",
+                                "tap_action": {
+                                    "action": "perform-action",
+                                    "perform_action": "climate.turn_off",
+                                    "target": {"area_id": "living_room"},
+                                },
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "sensor.bad_wildcard",
+                                "tap_action": {
+                                    "action": "perform-action",
+                                    "perform_action": "light.turn_off",
+                                    "target": {"entity_id": "all"},
+                                },
+                            },
+                            {
+                                "type": "tile",
+                                "entity": "sensor.bad_mismatch",
+                                "tap_action": {
+                                    "action": "perform-action",
+                                    "perform_action": "climate.turn_off",
+                                    "target": {"entity_id": "light.sofa"},
+                                },
+                            },
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    result = compile_lovelace_dashboard(config)
+    by_entity = {t["entity"]: t for t in result["tiles"]}
+
+    # Climate with executable tap_action defaults to compact 1-col (no forced span=2)
+    assert "span" not in by_entity["climate.living"]
+    assert by_entity["climate.living"]["tap_action"]["executable"] is True
+    assert by_entity["climate.living"]["tap_action"]["perform_action"] == "script.aircon_living"
+
+    assert by_entity["binary_sensor.aircon_bedrooms"]["tap_action"]["executable"] is True
+    assert by_entity["binary_sensor.aircon_bedrooms"]["tap_action"]["data"] == {
+        "entity_id": "script.aircon_bedrooms_on"
+    }
+
+    assert by_entity["climate.panasonic"]["confirm"] is True
+    assert by_entity["climate.panasonic"]["tap_action"]["executable"] is True
+    assert by_entity["climate.panasonic"]["tap_action"]["data"] == {
+        "entity_id": ["climate.panasonic", "climate.living"]
+    }
+
+    assert by_entity["switch.legacy"]["tap_action"]["executable"] is True
+    assert by_entity["switch.legacy"]["tap_action"]["data"] == {"entity_id": "script.goodnight"}
+
+    # Unsafe tap actions are NOT marked executable on tiles or view items and produce warnings
+    for bad_eid in (
+        "sensor.bad_shell",
+        "sensor.bad_reload",
+        "sensor.bad_area",
+        "sensor.bad_wildcard",
+        "sensor.bad_mismatch",
+    ):
+        assert "tap_action" not in by_entity[bad_eid]
+    warnings = result["diagnostics"]["warnings"]
+    assert any("shell_command.reboot" in w for w in warnings)
+    assert any("script.reload" in w for w in warnings)
+    assert any("climate.turn_off" in w for w in warnings)
+    assert any("light.turn_off" in w for w in warnings)

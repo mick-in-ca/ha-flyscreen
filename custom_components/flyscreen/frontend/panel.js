@@ -706,11 +706,26 @@
   }
 
   /**
+   * @param {Object} spec
+   * @returns {boolean}
+   */
+  function hasCompiledTapAction(spec) {
+    return !!(
+      spec &&
+      spec.tap_action &&
+      spec.tap_action.executable === true &&
+      (spec.tap_action.action === 'perform-action' || spec.tap_action.action === 'call-service') &&
+      (spec.tap_action.perform_action || spec.tap_action.service)
+    );
+  }
+
+  /**
    * @param {Object} tile
    * @param {Object} state
    */
   function drawTile(tile, state) {
     var kind = tile.spec.type;
+    var customTap = hasCompiledTapAction(tile.spec);
     var raw = state.state;
     var unavailable = raw === 'unavailable' || raw === 'unknown';
     var on = false;
@@ -728,14 +743,14 @@
           tile.dimBtn.textContent = (on && typeof state.brightness === 'number') ? state.brightness + '%' : 'Dim';
         }
       }
-      setTileEnabled(tile, raw === 'on' || raw === 'off');
+      setTileEnabled(tile, customTap ? !unavailable : (raw === 'on' || raw === 'off'));
       syncPopupState(tile.spec.entity, state);
     } else if (kind === 'switch' || kind === 'input_boolean') {
       on = raw === 'on';
       tile.on = on;
       tile.state.textContent = raw;
       tile.node.setAttribute('aria-pressed', String(on));
-      setTileEnabled(tile, raw === 'on' || raw === 'off');
+      setTileEnabled(tile, customTap ? !unavailable : (raw === 'on' || raw === 'off'));
     } else if (kind === 'scene' || kind === 'script') {
       on = raw === 'active';
       tile.state.textContent = unavailable ? raw : (on ? 'Activated' : 'Tap');
@@ -743,10 +758,16 @@
     } else if (kind === 'climate') {
       on = raw !== 'off' && !unavailable;
       var target = typeof state.temperature === 'number' ? state.temperature.toFixed(1) + '\u00b0' : '\u2014';
-      var current = typeof state.current_temperature === 'number'
-        ? 'Now ' + state.current_temperature.toFixed(1) + '\u00b0'
-        : '';
-      if (tile.isChip) {
+      var curNum = typeof state.current_temperature === 'number' ? state.current_temperature.toFixed(1) + '\u00b0' : '';
+      var current = curNum ? 'Now ' + curNum : '';
+      if (customTap) {
+        if (tile.isChip) {
+          tile.state.textContent = unavailable ? raw : (curNum ? raw + ' ' + curNum : raw);
+        } else {
+          tile.state.textContent = raw;
+          if (tile.sub) tile.sub.textContent = unavailable ? '' : curNum;
+        }
+      } else if (tile.isChip) {
         tile.state.textContent = unavailable ? raw : (target !== '\u2014' ? target + ' ' + raw : raw);
       } else {
         tile.state.textContent = target;
@@ -763,9 +784,19 @@
     } else if (kind === 'sensor') {
       var unit = state.unit ? ' ' + state.unit : '';
       tile.state.textContent = unavailable ? raw : raw + unit;
+      if (customTap) setTileEnabled(tile, !unavailable);
     } else if (kind === 'binary_sensor') {
       on = raw === 'on';
       tile.state.textContent = raw;
+      if (customTap) setTileEnabled(tile, !unavailable);
+    } else if (kind === 'camera') {
+      on = raw === 'streaming' || raw === 'recording';
+      tile.state.textContent = raw;
+      if (customTap) setTileEnabled(tile, !unavailable);
+    } else if (kind === 'alarm_control_panel') {
+      on = raw !== 'disarmed' && !unavailable;
+      tile.state.textContent = raw.replace(/_/g, ' ');
+      if (customTap) setTileEnabled(tile, !unavailable);
     } else if (kind === 'input_number') {
       var numVal = numericValue(state);
       var numUnit = state.unit || tile.spec.unit || '';
@@ -1061,6 +1092,10 @@
     var entity = tile.spec.entity;
     var start = tile.touched || performance.now();
     tile.touched = 0;
+    if (hasCompiledTapAction(tile.spec)) {
+      sendCommand(entity, { action: 'tap_action' }, null, { onResult: true }, start);
+      return;
+    }
     var kind = tile.spec.type;
     if (kind === 'scene' || kind === 'script') {
       sendCommand(entity, { action: 'turn_on' }, { state: 'active' }, { onResult: true }, start);
@@ -1245,7 +1280,9 @@
    */
   function buildChip(spec, group) {
     var kind = spec.type;
+    var customTap = hasCompiledTapAction(spec);
     var interactive = (
+      customTap ||
       kind === 'light' ||
       kind === 'switch' ||
       kind === 'input_boolean' ||
@@ -1310,7 +1347,9 @@
    */
   function build(spec, group) {
     var kind = spec.type;
+    var customTap = hasCompiledTapAction(spec);
     var interactive = (
+      customTap ||
       kind === 'light' ||
       kind === 'switch' ||
       kind === 'input_boolean' ||
@@ -1380,7 +1419,7 @@
     if (!tiles[spec.entity]) tiles[spec.entity] = [];
     tiles[spec.entity].push(tile);
 
-    if (kind === 'light') {
+    if (kind === 'light' && !customTap) {
       dimBtn = document.createElement('span');
       dimBtn.setAttribute('role', 'button');
       dimBtn.className = 'ctrl tile-dim-btn';
@@ -1402,7 +1441,7 @@
       });
     }
 
-    if (kind === 'climate') {
+    if (kind === 'climate' && !customTap) {
       var step = typeof spec.step === 'number' ? spec.step : 0.5;
       var climateRow = document.createElement('div');
       climateRow.className = 'controls';
@@ -1448,7 +1487,7 @@
       climateRow.appendChild(downBtn);
       climateRow.appendChild(upBtn);
       node.appendChild(climateRow);
-    } else if (kind === 'input_number') {
+    } else if (kind === 'input_number' && !customTap) {
       var numRow = document.createElement('div');
       numRow.className = 'controls';
       var stepNumber = function (delta) {
@@ -1484,7 +1523,7 @@
       numRow.appendChild(decBtn);
       numRow.appendChild(incBtn);
       node.appendChild(numRow);
-    } else if (kind === 'cover') {
+    } else if (kind === 'cover' && !customTap) {
       var coverRow = document.createElement('div');
       coverRow.className = 'controls';
       var openBtn = makeControl('Open', tile, function () {

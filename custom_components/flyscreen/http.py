@@ -43,6 +43,7 @@ ALLOWED_ACTIONS = (
     "set_value",
     "start",
     "cancel",
+    "tap_action",
 )
 
 

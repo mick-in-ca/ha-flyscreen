@@ -53,6 +53,8 @@ TILE_TYPES: Final = (
     "timer",
     "binary_sensor",
     "script",
+    "camera",
+    "alarm_control_panel",
 )
 SPARKLINE_TYPES: Final = ("hourly_line", "daily_bars")
 GROUP_LAYOUTS: Final = ("tiles", "chips")
@@ -67,7 +69,7 @@ MAX_WIDGET_VIEWS: Final = 8
 MAX_WIDGET_ENTITIES: Final = 64
 MAX_WIDGET_SERVICES: Final = 32
 MAX_WIDGET_CONFIG_BYTES: Final = 16 * 1024
-MAX_WIDGET_STATE_BYTES: Final = 16 * 1024
+MAX_WIDGET_STATE_BYTES: Final = 64 * 1024
 MAX_WIDGET_CALL_DATA_BYTES: Final = 8 * 1024
 THEMES: Final = ("comic", "minimal")
 DEFAULT_THEME: Final = "minimal"

@@ -475,9 +475,15 @@ body.theme-minimal .tile-cover.is-on {
   background: #1e2a38;
   border-color: #4ea8de;
 }
-body.theme-minimal .tile-binary_sensor.is-on {
+body.theme-minimal .tile-binary_sensor.is-on,
+body.theme-minimal .tile-camera.is-on {
   background: #1a2d24;
   border-color: #22c55e;
+  color: #f1efe8;
+}
+body.theme-minimal .tile-alarm_control_panel.is-on {
+  background: #2b231c;
+  border-color: #f59e0b;
   color: #f1efe8;
 }
 body.theme-minimal .tile-input_number {
@@ -677,8 +683,12 @@ body.theme-comic .tile-climate.is-on { background: #ff9f1c; }
 body.theme-comic .tile-cover { background: #e0f2fe; }
 body.theme-comic .tile-cover.is-on { background: #4ea8de; color: #141414; }
 body.theme-comic .tile-sensor,
-body.theme-comic .tile-binary_sensor { background: #e9f5db; }
-body.theme-comic .tile-binary_sensor.is-on { background: #80ed99; color: #141414; }
+body.theme-comic .tile-binary_sensor,
+body.theme-comic .tile-camera,
+body.theme-comic .tile-alarm_control_panel { background: #e9f5db; }
+body.theme-comic .tile-binary_sensor.is-on,
+body.theme-comic .tile-camera.is-on { background: #80ed99; color: #141414; }
+body.theme-comic .tile-alarm_control_panel.is-on { background: #ffd60a; color: #141414; }
 body.theme-comic .tile-input_number { background: #ede9fe; }
 body.theme-comic .tile-timer { background: #fef3c7; }
 body.theme-comic .tile-timer.is-on { background: #c084fc; color: #141414; }
@@ -911,9 +921,15 @@ body.theme-minimal.mode-light .tile-cover.is-on {
   background: #e1f1fb;
   border-color: #3b82f6;
 }
-body.theme-minimal.mode-light .tile-binary_sensor.is-on {
+body.theme-minimal.mode-light .tile-binary_sensor.is-on,
+body.theme-minimal.mode-light .tile-camera.is-on {
   background: #dcfce7;
   border-color: #16a34a;
+  color: #14171c;
+}
+body.theme-minimal.mode-light .tile-alarm_control_panel.is-on {
+  background: #fff1db;
+  border-color: #f59e0b;
   color: #14171c;
 }
 body.theme-minimal.mode-light .tile-input_number {
@@ -1094,11 +1110,18 @@ body.theme-comic.mode-dark .tile-cover.is-on {
   color: #ffffff;
 }
 body.theme-comic.mode-dark .tile-sensor,
-body.theme-comic.mode-dark .tile-binary_sensor {
+body.theme-comic.mode-dark .tile-binary_sensor,
+body.theme-comic.mode-dark .tile-camera,
+body.theme-comic.mode-dark .tile-alarm_control_panel {
   background: #263128;
 }
-body.theme-comic.mode-dark .tile-binary_sensor.is-on {
+body.theme-comic.mode-dark .tile-binary_sensor.is-on,
+body.theme-comic.mode-dark .tile-camera.is-on {
   background: #275d3b;
+  color: #f1efe8;
+}
+body.theme-comic.mode-dark .tile-alarm_control_panel.is-on {
+  background: #8a6d18;
   color: #f1efe8;
 }
 body.theme-comic.mode-dark .tile-input_number {
