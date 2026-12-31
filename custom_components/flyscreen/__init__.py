@@ -81,6 +81,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
     overlay_path = overlay_result["path"]
     custom_css = overlay_result["custom_css"]
     overlay_warnings = list(overlay_result["warnings"])
+    widgets = list(overlay_result.get("widgets", ()))
+    widget_views = list(overlay_result.get("widget_views", ()))
+    widget_css = str(overlay_result.get("widget_css", ""))
     eff_overlay = effective_overlay_for_entry(entry, raw_overlay)
     explicit_theme = explicit_entry_theme(entry)
     matched_rules: list[str] = []
@@ -135,6 +138,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
         overlay_warnings=overlay_warnings,
         matched_rules=matched_rules,
         unmatched_rules=unmatched_rules,
+        widgets=widgets,
+        widget_views=widget_views,
+        widget_css=widget_css,
     )
     entry.runtime_data = panel
     entry.async_on_unload(panel.async_start())

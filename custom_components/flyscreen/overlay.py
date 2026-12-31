@@ -1,7 +1,9 @@
-"""Pure overlay YAML loader, CSS validator, rule applier, and recipe exporter."""
+"""Pure overlay YAML loader, CSS validator, widget loader, rule applier, and recipe exporter."""
 
 import copy
+import json
 import logging
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -17,9 +19,17 @@ from .const import (
     DEFAULT_THEME,
     GROUP_LAYOUTS,
     MAX_CUSTOM_CSS_BYTES,
+    MAX_WIDGET_CONFIG_BYTES,
+    MAX_WIDGET_CSS_BYTES,
+    MAX_WIDGET_ENTITIES,
+    MAX_WIDGET_JS_BYTES,
+    MAX_WIDGET_MANIFEST_BYTES,
+    MAX_WIDGET_SERVICES,
+    MAX_WIDGET_VIEWS,
     SPARKLINE_TYPES,
     THEMES,
     TILE_STYLES,
+    WIDGETS_DIR,
 )
 from .layout import LAYOUT_DIR, LAYOUT_SCHEMA, VIEW_SCHEMA
 
@@ -27,8 +37,12 @@ _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_OVERLAY_FILE = "overlay.yaml"
 MAX_OVERLAY_YAML_BYTES = 64 * 1024
+MAX_WIDGET_CONFIG_DEPTH = 6
 OVERLAY_SPARKLINE_VALUES = (*SPARKLINE_TYPES, "none")
 
+WIDGET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+SERVICE_NAME_RE = re.compile(r"^[a-z0-9_]{1,64}\.[a-z0-9_]{1,64}$")
+_PERSONAL_SERVICE_DOMAINS = frozenset({"script", "notify"})
 _UNIQUE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _CSS_COMMENT_RE = re.compile(r"/\*.*?(?:\*/|$)", re.DOTALL)
 _CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\r\n\f]?|\r\n|[\r\n\f]|([^\r\n\f0-9a-fA-F]))")
@@ -127,6 +141,124 @@ ENTITY_RULE_SCHEMA = vol.Schema(
     extra=vol.PREVENT_EXTRA,
 )
 
+
+def _valid_widget_name(value: Any) -> str:
+    """Validate a safe lowercase widget identifier (no path separators or traversal)."""
+    if not isinstance(value, str) or not WIDGET_NAME_RE.fullmatch(value):
+        raise vol.Invalid("widget name must match ^[a-z0-9][a-z0-9_-]{0,63}$")
+    return value
+
+
+def _valid_service_name(value: Any) -> str:
+    """Validate a Home Assistant domain.service identifier."""
+    if not isinstance(value, str) or not SERVICE_NAME_RE.fullmatch(value):
+        raise vol.Invalid("service must be a lowercase 'domain.service' identifier")
+    return value
+
+
+def _validate_json_value(value: Any, *, depth: int = 0) -> None:
+    """Ensure a value is strictly JSON-safe with bounded nesting depth."""
+    if depth > MAX_WIDGET_CONFIG_DEPTH:
+        raise vol.Invalid(f"nesting depth exceeds maximum of {MAX_WIDGET_CONFIG_DEPTH}")
+    if value is None or isinstance(value, (bool, int, str)):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise vol.Invalid("non-finite float is not allowed")
+        return
+    if isinstance(value, list):
+        for item in value:
+            _validate_json_value(item, depth=depth + 1)
+        return
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise vol.Invalid("config mapping keys must be strings")
+            _validate_json_value(v, depth=depth + 1)
+        return
+    raise vol.Invalid(f"unsupported value type {type(value).__name__}")
+
+
+def _valid_widget_config(value: Any) -> dict[str, Any]:
+    """Validate a JSON-safe widget config dictionary within the byte cap."""
+    if not isinstance(value, dict):
+        raise vol.Invalid("widget config must be a mapping")
+    _validate_json_value(value, depth=0)
+    try:
+        encoded = json.dumps(value, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError) as err:
+        raise vol.Invalid(f"widget config must be JSON-serializable: {err}") from err
+    if len(encoded) > MAX_WIDGET_CONFIG_BYTES:
+        raise vol.Invalid(f"widget config exceeds maximum size of {MAX_WIDGET_CONFIG_BYTES} bytes")
+    return copy.deepcopy(value)
+
+
+def _dedupe_preserve_order(items: list[str]) -> list[str]:
+    """Deduplicate a list of strings while preserving first-seen order."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+WIDGET_ALLOW_SCHEMA = vol.Schema(
+    {
+        vol.Optional("entities", default=list): vol.All(
+            [cv.entity_id],
+            vol.Length(max=MAX_WIDGET_ENTITIES),
+        ),
+        vol.Optional("services", default=list): vol.All(
+            [_valid_service_name],
+            vol.Length(max=MAX_WIDGET_SERVICES),
+        ),
+    },
+    extra=vol.PREVENT_EXTRA,
+)
+
+WIDGET_VIEW_SCHEMA = vol.Schema(
+    {
+        vol.Required("path"): _clean_text(64),
+        vol.Required("title"): _clean_text(80),
+        vol.Required("widget"): _valid_widget_name,
+        vol.Optional("config", default=dict): _valid_widget_config,
+        vol.Optional("allow", default=lambda: {"entities": [], "services": []}): WIDGET_ALLOW_SCHEMA,
+    },
+    extra=vol.PREVENT_EXTRA,
+)
+
+WIDGET_MANIFEST_SCHEMA = vol.Schema(
+    {
+        vol.Optional("version"): vol.All(_strict_int, vol.In((1,))),
+        vol.Optional("name"): _clean_text(80),
+        vol.Optional("description"): _clean_text(256),
+        vol.Optional("entities"): vol.All([cv.entity_id], vol.Length(max=MAX_WIDGET_ENTITIES)),
+        vol.Optional("services"): vol.All([_valid_service_name], vol.Length(max=MAX_WIDGET_SERVICES)),
+    },
+    extra=vol.PREVENT_EXTRA,
+)
+
+
+def _unique_widget_views(value: Any) -> list[dict[str, Any]]:
+    """Validate widget_views list with unique case-insensitive view paths."""
+    if not isinstance(value, list):
+        raise vol.Invalid("widget_views must be a list")
+    if len(value) > MAX_WIDGET_VIEWS:
+        raise vol.Invalid(f"widget_views may define at most {MAX_WIDGET_VIEWS} entries")
+    seen_paths: set[str] = set()
+    result: list[dict[str, Any]] = []
+    for raw_entry in value:
+        entry = WIDGET_VIEW_SCHEMA(raw_entry)
+        path_key = entry["path"].lower()
+        if path_key in seen_paths:
+            raise vol.Invalid(f"duplicate widget_views path {entry['path']!r}")
+        seen_paths.add(path_key)
+        result.append(entry)
+    return result
+
+
 OVERLAY_SCHEMA = vol.Schema(
     {
         vol.Required("version"): vol.All(_strict_int, vol.In((1,))),
@@ -136,6 +268,7 @@ OVERLAY_SCHEMA = vol.Schema(
         vol.Optional("views"): _unique_ci_mapping(VIEW_RULE_SCHEMA),
         vol.Optional("sections"): _unique_ci_mapping(SECTION_RULE_SCHEMA),
         vol.Optional("entities"): vol.Schema({cv.entity_id: ENTITY_RULE_SCHEMA}, extra=vol.PREVENT_EXTRA),
+        vol.Optional("widget_views"): _unique_widget_views,
     },
     extra=vol.PREVENT_EXTRA,
 )
@@ -392,11 +525,231 @@ def load_overlay_sync(paths: list[Path], base_dir: Path) -> dict[str, Any]:
     return {"overlay": None, "path": None, "custom_css": "", "warnings": []}
 
 
+def _read_widget_file(
+    widgets_dir: Path,
+    resolved_widgets_dir: Path,
+    filename: str,
+    *,
+    max_bytes: int,
+    required: bool,
+) -> tuple[str | None, list[str], bool]:
+    """Read a UTF-8 widget file strictly inside resolved_widgets_dir without symlink escapes."""
+    file_path = widgets_dir / filename
+    if not file_path.exists() and not file_path.is_symlink():
+        if required:
+            return None, [f"Widget file {filename!r} not found"], False
+        return None, [], False
+
+    try:
+        resolved_file = file_path.resolve()
+    except OSError as err:
+        return None, [f"Could not resolve widget file {filename!r}: {err}"], True
+
+    if resolved_file == resolved_widgets_dir or not resolved_file.is_relative_to(resolved_widgets_dir):
+        return None, [f"Widget file {filename!r} escapes {widgets_dir}"], True
+
+    if not resolved_file.is_file():
+        return None, [f"Widget file {filename!r} is not a regular file"], True
+
+    try:
+        size = resolved_file.stat().st_size
+    except OSError as err:
+        return None, [f"Could not stat widget file {filename!r}: {err}"], True
+
+    if size > max_bytes:
+        return None, [f"Widget file {filename!r} exceeds maximum size of {max_bytes} bytes"], True
+
+    try:
+        raw_bytes = resolved_file.read_bytes()
+    except OSError as err:
+        return None, [f"Could not read widget file {filename!r}: {err}"], True
+
+    if len(raw_bytes) > max_bytes:
+        return None, [f"Widget file {filename!r} exceeds maximum size of {max_bytes} bytes"], True
+
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as err:
+        return None, [f"Widget file {filename!r} is not valid UTF-8: {err}"], True
+
+    if "\x00" in text:
+        return None, [f"Widget file {filename!r} contains forbidden NUL byte"], True
+
+    return text, [], True
+
+
+def load_widgets_sync(widget_views: list[dict[str, Any]] | None, base_dir: Path) -> dict[str, Any]:
+    """Load, validate, and intersect allowlists for overlay widget_views from <base_dir>/widgets/."""
+    if not widget_views:
+        return {"widgets": [], "widget_views": [], "widget_css": "", "warnings": []}
+
+    warnings: list[str] = []
+    widgets_dir = base_dir / WIDGETS_DIR
+    try:
+        resolved_base = base_dir.resolve()
+        if not widgets_dir.exists() and not widgets_dir.is_symlink():
+            warning = f"Flyscreen widgets directory {widgets_dir} not found"
+            _LOGGER.warning("%s", warning)
+            return {"widgets": [], "widget_views": [], "widget_css": "", "warnings": [warning]}
+        resolved_widgets_dir = widgets_dir.resolve()
+    except OSError as err:
+        warning = f"Could not resolve Flyscreen widgets directory: {err}"
+        _LOGGER.warning("%s", warning)
+        return {"widgets": [], "widget_views": [], "widget_css": "", "warnings": [warning]}
+
+    if resolved_widgets_dir == resolved_base or not resolved_widgets_dir.is_relative_to(resolved_base):
+        warning = f"Flyscreen widgets directory escapes {base_dir}"
+        _LOGGER.warning("%s", warning)
+        return {"widgets": [], "widget_views": [], "widget_css": "", "warnings": [warning]}
+
+    if not resolved_widgets_dir.is_dir():
+        warning = f"Flyscreen widgets path {widgets_dir} is not a directory"
+        _LOGGER.warning("%s", warning)
+        return {"widgets": [], "widget_views": [], "widget_css": "", "warnings": [warning]}
+
+    loaded_widgets: list[dict[str, Any]] = []
+    compiled_views: list[dict[str, Any]] = []
+    css_by_widget: dict[str, str] = {}
+
+    for view in widget_views:
+        if not isinstance(view, dict):
+            continue
+        name = view.get("widget")
+        if not isinstance(name, str) or not WIDGET_NAME_RE.fullmatch(name):
+            warnings.append(f"Rejected invalid widget name {name!r}")
+            continue
+
+        js_text, js_warnings, _ = _read_widget_file(
+            widgets_dir,
+            resolved_widgets_dir,
+            f"{name}.js",
+            max_bytes=MAX_WIDGET_JS_BYTES,
+            required=True,
+        )
+        if js_text is None:
+            warnings.extend(js_warnings)
+            continue
+
+        manifest_text, manifest_warnings, manifest_existed = _read_widget_file(
+            widgets_dir,
+            resolved_widgets_dir,
+            f"{name}.json",
+            max_bytes=MAX_WIDGET_MANIFEST_BYTES,
+            required=False,
+        )
+        manifest: dict[str, Any] | None = None
+        if manifest_existed:
+            if manifest_text is None:
+                warnings.extend(manifest_warnings)
+                continue
+            try:
+                parsed_manifest = json.loads(manifest_text)
+                if not isinstance(parsed_manifest, dict):
+                    raise vol.Invalid("manifest root must be a JSON object")
+                manifest = WIDGET_MANIFEST_SCHEMA(parsed_manifest)
+            except (ValueError, vol.Invalid) as err:
+                warnings.append(f"Rejected widget {name!r}: invalid manifest {name}.json: {err}")
+                continue
+
+        allow = view.get("allow") if isinstance(view.get("allow"), dict) else {}
+        panel_entities = _dedupe_preserve_order(list(allow.get("entities", ())))
+        panel_services = _dedupe_preserve_order(list(allow.get("services", ())))
+
+        # Server-side narrow-only intersection: a widget manifest can only narrow, never widen.
+        if manifest is not None and "entities" in manifest:
+            manifest_entities = set(manifest["entities"])
+            effective_entities = [eid for eid in panel_entities if eid in manifest_entities]
+        else:
+            effective_entities = panel_entities
+
+        if manifest is not None and "services" in manifest:
+            manifest_services = set(manifest["services"])
+            effective_services = [svc for svc in panel_services if svc in manifest_services]
+        else:
+            effective_services = panel_services
+
+        css_text, css_file_warnings, css_existed = _read_widget_file(
+            widgets_dir,
+            resolved_widgets_dir,
+            f"{name}.css",
+            max_bytes=MAX_WIDGET_CSS_BYTES,
+            required=False,
+        )
+        widget_css_part = ""
+        if css_existed:
+            if css_text is None:
+                warnings.extend(css_file_warnings)
+            else:
+                validated_css, css_warnings = validate_custom_css(css_text)
+                if validated_css is None:
+                    warnings.extend(css_warnings)
+                else:
+                    widget_css_part = validated_css
+
+        if widget_css_part and name not in css_by_widget:
+            css_by_widget[name] = widget_css_part
+
+        config_copy = copy.deepcopy(view.get("config", {})) if isinstance(view.get("config"), dict) else {}
+        compiled_view: dict[str, Any] = {
+            "path": view["path"],
+            "title": view["title"],
+            "widget": name,
+        }
+        if config_copy:
+            compiled_view["config"] = copy.deepcopy(config_copy)
+
+        compiled_views.append(compiled_view)
+        loaded_widgets.append(
+            {
+                "path": view["path"],
+                "title": view["title"],
+                "widget": name,
+                "config": config_copy,
+                "entities": effective_entities,
+                "services": effective_services,
+                "js": js_text,
+                "css": widget_css_part,
+                "has_manifest": manifest is not None,
+            }
+        )
+
+    combined_css = ""
+    for widget_name, css_chunk in css_by_widget.items():
+        candidate = f"{combined_css}\n{css_chunk}" if combined_css else css_chunk
+        validated_combined, combined_warnings = validate_custom_css(candidate)
+        if validated_combined is None:
+            warnings.append(f"Omitted CSS for widget {widget_name!r}: {'; '.join(combined_warnings)}")
+        else:
+            combined_css = validated_combined
+
+    return {
+        "widgets": loaded_widgets,
+        "widget_views": compiled_views,
+        "widget_css": combined_css,
+        "warnings": warnings,
+    }
+
+
+def _load_overlay_and_widgets_sync(paths: list[Path], base_dir: Path) -> dict[str, Any]:
+    """Load overlay YAML, custom CSS, and any configured drop-in widgets in one executor call."""
+    result = load_overlay_sync(paths, base_dir)
+    overlay = result["overlay"]
+    widget_views = overlay.get("widget_views") if isinstance(overlay, dict) else None
+    widget_result = load_widgets_sync(widget_views, base_dir)
+    return {
+        **result,
+        "warnings": [*result["warnings"], *widget_result["warnings"]],
+        "widgets": widget_result["widgets"],
+        "widget_views": widget_result["widget_views"],
+        "widget_css": widget_result["widget_css"],
+    }
+
+
 async def async_load_overlay(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
-    """Load this panel's optional overlay YAML and validated custom CSS from <config>/flyscreen/."""
+    """Load this panel's optional overlay YAML, custom CSS, and drop-in widgets from <config>/flyscreen/."""
     base_dir = Path(hass.config.path(LAYOUT_DIR))
     paths = overlay_candidate_paths(base_dir.parent, entry.unique_id)
-    return await hass.async_add_executor_job(load_overlay_sync, paths, base_dir)
+    return await hass.async_add_executor_job(_load_overlay_and_widgets_sync, paths, base_dir)
 
 
 def _apply_item_overrides(target: dict[str, Any], rule: dict[str, Any]) -> None:
@@ -700,12 +1053,71 @@ def export_recipe(
         else []
     )
 
+    service_counts: dict[str, int] = {}
+    service_map: dict[str, str] = {}
+
+    def _scrub_service(raw_service: str) -> str:
+        domain, _, _svc = raw_service.partition(".")
+        if domain not in _PERSONAL_SERVICE_DOMAINS:
+            return raw_service
+        if raw_service in service_map:
+            return service_map[raw_service]
+        count = service_counts.get(domain, 0) + 1
+        service_counts[domain] = count
+        placeholder = f"{domain}.example_{domain}_{count}"
+        service_map[raw_service] = placeholder
+        return placeholder
+
+    widget_entities_registered = False
+
+    def _ensure_widget_entities_registered() -> None:
+        nonlocal widget_entities_registered
+        if widget_entities_registered:
+            return
+        widget_entities_registered = True
+        if isinstance(overlay, dict) and isinstance(overlay.get("widget_views"), list):
+            for wv in overlay["widget_views"]:
+                if not isinstance(wv, dict):
+                    continue
+                allow = wv.get("allow")
+                if isinstance(allow, dict) and isinstance(allow.get("entities"), list):
+                    for raw_eid in allow["entities"]:
+                        if isinstance(raw_eid, str):
+                            _register_entity(raw_eid)
+
+    def _scrub_widget_config_value(value: Any) -> Any:
+        _ensure_widget_entities_registered()
+        if isinstance(value, str):
+            if value in entity_map:
+                return entity_map[value]
+            return "<redacted>"
+        if isinstance(value, list):
+            return [_scrub_widget_config_value(item) for item in value]
+        if isinstance(value, dict):
+            scrubbed_dict: dict[str, Any] = {}
+            for k, v in value.items():
+                key_str = str(k)
+                new_key = entity_map[key_str] if key_str in entity_map else key_str
+                scrubbed_dict[new_key] = _scrub_widget_config_value(v)
+            return scrubbed_dict
+        return copy.deepcopy(value)
+
     scrubbed_views: list[dict[str, Any]] = []
     if isinstance(source_views, list):
         for view in source_views:
             if not isinstance(view, dict):
                 continue
             path_placeholder, view_num = _register_view_path(str(view.get("path", "")))
+            if isinstance(view.get("widget"), str):
+                scrubbed_widget_ref: dict[str, Any] = {
+                    "path": path_placeholder,
+                    "title": f"View {view_num}",
+                    "widget": view["widget"],
+                }
+                if isinstance(view.get("config"), dict) and view["config"]:
+                    scrubbed_widget_ref["config"] = _scrub_widget_config_value(view["config"])
+                scrubbed_views.append(scrubbed_widget_ref)
+                continue
             scrubbed_sections: list[dict[str, Any]] = []
             for section in view.get("sections", ()):
                 if not isinstance(section, dict):
@@ -806,6 +1218,32 @@ def export_recipe(
                 ov_entities[new_eid] = new_rule
             if ov_entities:
                 scrubbed_overlay["entities"] = ov_entities
+        if isinstance(overlay.get("widget_views"), list):
+            ov_widget_views: list[dict[str, Any]] = []
+            for wv in overlay["widget_views"]:
+                if not isinstance(wv, dict) or not isinstance(wv.get("widget"), str):
+                    continue
+                path_placeholder, view_num = _register_view_path(str(wv.get("path", "")))
+                scrubbed_wv: dict[str, Any] = {
+                    "path": path_placeholder,
+                    "title": f"View {view_num}",
+                    "widget": wv["widget"],
+                }
+                if isinstance(wv.get("config"), dict) and wv["config"]:
+                    scrubbed_wv["config"] = _scrub_widget_config_value(wv["config"])
+                allow = wv.get("allow") if isinstance(wv.get("allow"), dict) else {}
+                scrubbed_allow: dict[str, Any] = {}
+                raw_entities = allow.get("entities")
+                if isinstance(raw_entities, list) and raw_entities:
+                    scrubbed_allow["entities"] = [_register_entity(str(eid)) for eid in raw_entities]
+                raw_services = allow.get("services")
+                if isinstance(raw_services, list) and raw_services:
+                    scrubbed_allow["services"] = [_scrub_service(str(svc)) for svc in raw_services]
+                if scrubbed_allow:
+                    scrubbed_wv["allow"] = scrubbed_allow
+                ov_widget_views.append(scrubbed_wv)
+            if ov_widget_views:
+                scrubbed_overlay["widget_views"] = ov_widget_views
     elif exported_css:
         scrubbed_overlay["css"] = "custom.css"
 

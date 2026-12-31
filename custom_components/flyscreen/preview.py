@@ -31,7 +31,7 @@ from .const import (
 )
 from .http import ALLOWED_ACTIONS, strict_int, strict_number
 from .importer import async_list_dashboards
-from .panel import SIDEBAR_ICON_RE, sidebar_url_path
+from .panel import SIDEBAR_ICON_RE, extract_widget_call_entities, sidebar_url_path
 
 DATA_PREVIEW: HassKey[bool] = HassKey("flyscreen_preview_setup")
 _BIND_ERROR_MESSAGES: dict[str, str] = {
@@ -57,11 +57,21 @@ def _validate_sidebar_icon(value: str) -> str:
     raise vol.Invalid("icon must be empty or match ^mdi:[a-z0-9-]+$")
 
 
-def _filter_views_for_read(views: list[dict[str, Any]], can_read: Any) -> list[dict[str, Any]]:
-    """Filter layout views/sections/groups/items down to entities the user may read."""
+def _filter_views_for_read(
+    views: list[dict[str, Any]],
+    can_read: Any,
+    *,
+    panel: Any = None,
+) -> list[dict[str, Any]]:
+    """Filter layout views/sections/groups/items and widget views down to entities the user may read."""
     filtered_views: list[dict[str, Any]] = []
     for view in views:
         if not isinstance(view, dict):
+            continue
+        if isinstance(view.get("widget"), str):
+            allowed = panel.widget_view_entities(str(view.get("path", "")), view["widget"]) if panel is not None else []
+            if allowed and any(can_read(entity_id) for entity_id in allowed):
+                filtered_views.append(view)
             continue
         filtered_sections: list[dict[str, Any]] = []
         for section in view.get("sections", ()):
@@ -94,6 +104,7 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "dashboard": panel.dashboard,
         "dashboard_url_path": panel.dashboard_event_url_path if panel.dashboard else None,
         "condition_entities": list(panel.condition_entities),
+        "widget_entities": list(panel.widget_entities),
         "viewport": panel.viewport,
         "sidebar": panel.sidebar_config,
         "layout": welcome["layout"],
@@ -103,6 +114,8 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "states": welcome["states"],
         "trends": welcome.get("trends", {}),
         "custom_css": welcome.get("custom_css", ""),
+        "widget_states": welcome.get("widget_states", {}),
+        "widget_css": welcome.get("widget_css", ""),
     }
 
 
@@ -369,6 +382,38 @@ async def ws_command(
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "flyscreen/widget_call",
+        vol.Required("entry_id"): str,
+        vol.Required("widget"): str,
+        vol.Required("domain"): str,
+        vol.Required("service"): str,
+        vol.Optional("data", default=dict): dict,
+    }
+)
+@websocket_api.async_response
+async def ws_widget_call(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Run one allowed widget service call from the admin interactive HA dashboard view."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    ok = await entry.runtime_data.async_widget_call(
+        msg["widget"],
+        msg["domain"],
+        msg["service"],
+        msg["data"],
+        context=connection.context(msg),
+    )
+    connection.send_result(msg["id"], {"ok": ok})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "flyscreen/set_sidebar",
         vol.Required("entry_id"): str,
         vol.Optional("enabled"): bool,
@@ -435,6 +480,9 @@ def ws_sidebar_panel(
     states = welcome["states"]
     trends = welcome.get("trends", {})
     condition_entities = list(panel.condition_entities)
+    widget_entities = list(panel.widget_entities)
+    widget_states = welcome.get("widget_states", {})
+    widget_css = welcome.get("widget_css", "")
 
     if not user.is_admin:
         perms = user.permissions
@@ -444,12 +492,17 @@ def ws_sidebar_panel(
 
         states = {entity_id: state for entity_id, state in states.items() if can_read(entity_id)}
         trends = {entity_id: trend for entity_id, trend in trends.items() if can_read(entity_id)}
+        widget_states = {entity_id: state for entity_id, state in widget_states.items() if can_read(entity_id)}
+        widget_entities = [entity_id for entity_id in widget_entities if can_read(entity_id)]
         filtered_layout: dict[str, Any] = {
             **layout,
             "tiles": [tile for tile in layout.get("tiles", ()) if can_read(tile["entity"])],
         }
         if "views" in layout and isinstance(layout["views"], list):
-            filtered_layout["views"] = _filter_views_for_read(layout["views"], can_read)
+            filtered_views = _filter_views_for_read(layout["views"], can_read, panel=panel)
+            filtered_layout["views"] = filtered_views
+            if not any(isinstance(v, dict) and isinstance(v.get("widget"), str) for v in filtered_views):
+                widget_css = ""
         layout = filtered_layout
         condition_entities = [entity_id for entity_id in condition_entities if can_read(entity_id)]
 
@@ -461,6 +514,7 @@ def ws_sidebar_panel(
             "dashboard": panel.dashboard,
             "dashboard_url_path": panel.dashboard_event_url_path if panel.dashboard else None,
             "condition_entities": condition_entities,
+            "widget_entities": widget_entities,
             "viewport": panel.viewport,
             "layout": layout,
             "theme": welcome["theme"],
@@ -469,6 +523,8 @@ def ws_sidebar_panel(
             "states": states,
             "trends": trends,
             "custom_css": welcome.get("custom_css", ""),
+            "widget_states": widget_states,
+            "widget_css": widget_css,
         },
     )
 
@@ -526,6 +582,62 @@ async def ws_sidebar_command(
     connection.send_result(msg["id"], {"ok": ok})
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/sidebar_widget_call",
+        vol.Required("entry_id"): str,
+        vol.Required("widget"): str,
+        vol.Required("domain"): str,
+        vol.Required("service"): str,
+        vol.Optional("data", default=dict): dict,
+    }
+)
+@websocket_api.async_response
+async def ws_sidebar_widget_call(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Run one sidebar widget service call enforcing sidebar auth, HA permissions, and widget allowlist."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    panel = entry.runtime_data
+    cfg = panel.sidebar_config
+    if not cfg["enabled"]:
+        connection.send_error(msg["id"], "unauthorized", "Sidebar panel is not enabled")
+        return
+    user = connection.user
+    if user is None or (cfg["admin_only"] and not user.is_admin):
+        connection.send_error(msg["id"], "unauthorized", "Unauthorized")
+        return
+
+    if not user.is_admin:
+        target_entities, _clean_data = extract_widget_call_entities(msg["data"])
+        if target_entities is None:
+            connection.send_error(msg["id"], "unauthorized", "Invalid or disallowed target in widget service call")
+            return
+        if not target_entities:
+            connection.send_error(
+                msg["id"], "unauthorized", "Entity-less widget service calls require an administrator"
+            )
+            return
+        for entity_id in target_entities:
+            if not user.permissions.check_entity(entity_id, POLICY_CONTROL):
+                connection.send_error(msg["id"], "unauthorized", "Unauthorized to control entity")
+                return
+
+    ok = await panel.async_widget_call(
+        msg["widget"],
+        msg["domain"],
+        msg["service"],
+        msg["data"],
+        context=connection.context(msg),
+    )
+    connection.send_result(msg["id"], {"ok": ok})
+
+
 async def async_setup_preview(hass: HomeAssistant) -> None:
     """Register admin WebSocket commands and, when frontend is loaded, the sidebar panel."""
     if DATA_PREVIEW in hass.data:
@@ -539,9 +651,11 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_inspect)
     websocket_api.async_register_command(hass, ws_export_recipe)
     websocket_api.async_register_command(hass, ws_command)
+    websocket_api.async_register_command(hass, ws_widget_call)
     websocket_api.async_register_command(hass, ws_set_sidebar)
     websocket_api.async_register_command(hass, ws_sidebar_panel)
     websocket_api.async_register_command(hass, ws_sidebar_command)
+    websocket_api.async_register_command(hass, ws_sidebar_widget_call)
 
     if "frontend" in hass.config.components:
         from homeassistant.components import panel_custom

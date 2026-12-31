@@ -1,15 +1,19 @@
 """One paired panel: its layout, settings, live connections and what it reports."""
 
 import asyncio
+import copy
+import itertools
+import json
 import logging
 import math
 import re
 from collections import deque
-from collections.abc import Callable
-from datetime import date, timedelta
+from collections.abc import Callable, Mapping
+from datetime import date, datetime, timedelta
 from hashlib import sha256
 from typing import Any
 
+import voluptuous as vol
 from aiohttp import web
 from homeassistant.components.climate import ATTR_CURRENT_TEMPERATURE, ATTR_HVAC_MODES, ATTR_MAX_TEMP, ATTR_MIN_TEMP
 from homeassistant.components.cover import ATTR_CURRENT_POSITION
@@ -35,6 +39,7 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_time_change,
@@ -79,13 +84,16 @@ from .const import (
     DEFAULT_VIEWPORT_HEIGHT,
     DEFAULT_VIEWPORT_WIDTH,
     EFFECT_MODES,
+    MAX_WIDGET_CALL_DATA_BYTES,
+    MAX_WIDGET_ENTITIES,
+    MAX_WIDGET_STATE_BYTES,
     SEASONS,
     SPARKLINE_TYPES,
     THEMES,
     TIMING_KINDS,
 )
 from .layout import async_load_layout, async_load_theme, async_save_layout, default_layout, resolve_tile_names
-from .overlay import apply_overlay, async_load_overlay, export_recipe
+from .overlay import WIDGET_NAME_RE, apply_overlay, async_load_overlay, export_recipe
 from .trends import async_fetch_trends
 
 _LOGGER = logging.getLogger(__name__)
@@ -100,6 +108,12 @@ TIMER_ACTIONS = ("start", "cancel")
 DIMMABLE_COLOR_MODES = frozenset({"brightness", "color_temp", "hs", "rgb", "rgbw", "rgbww", "xy"})
 EVENT_LOVELACE_UPDATED = "lovelace_updated"
 SIDEBAR_ICON_RE = re.compile(r"^mdi:[a-z0-9-]+$")
+_WIDGET_DOMAIN_SERVICE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+_FORBIDDEN_WIDGET_TARGET_KEYS = frozenset({"area_id", "device_id", "floor_id", "label_id", "target"})
+_MAX_WIDGET_ATTR_DEPTH = 6
+_MAX_WIDGET_ATTR_KEYS = 100
+_MAX_WIDGET_ATTR_ITEMS = 200
+_WIDGET_LOAD_SEQ = itertools.count(1)
 
 
 def sidebar_url_path(entry_id: str) -> str:
@@ -348,6 +362,137 @@ def describe(state: State | None, tile: dict[str, Any] | None = None) -> dict[st
     return drawn
 
 
+def _sanitize_widget_value(value: Any, *, depth: int = 0) -> Any:
+    """Convert an arbitrary Home Assistant attribute value into a bounded JSON-safe value."""
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if depth >= _MAX_WIDGET_ATTR_DEPTH:
+        return str(value)[:200]
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for idx, (k, v) in enumerate(value.items()):
+            if idx >= _MAX_WIDGET_ATTR_KEYS:
+                break
+            out[str(k)] = _sanitize_widget_value(v, depth=depth + 1)
+        return out
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items: list[Any] = []
+        for idx, item in enumerate(value):
+            if idx >= _MAX_WIDGET_ATTR_ITEMS:
+                break
+            items.append(_sanitize_widget_value(item, depth=depth + 1))
+        return items
+    return str(value)[:200]
+
+
+def describe_widget_state(state: State | None) -> dict[str, Any]:
+    """Return a JSON-safe, size-capped {state, attributes} dict for widget entities."""
+    if state is None:
+        return {"state": STATE_UNAVAILABLE, "attributes": {}}
+    raw_state = str(state.state)[:256]
+    sanitized_attrs = _sanitize_widget_value(state.attributes, depth=0)
+    if not isinstance(sanitized_attrs, dict):
+        sanitized_attrs = {}
+    candidate = {"state": raw_state, "attributes": sanitized_attrs}
+    try:
+        encoded = json.dumps(candidate, allow_nan=False, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    except TypeError, ValueError:
+        return {"state": raw_state, "attributes": {}}
+    if len(encoded) <= MAX_WIDGET_STATE_BYTES:
+        return candidate
+
+    kept: dict[str, Any] = {}
+    for key, val in sanitized_attrs.items():
+        trial = {"state": raw_state, "attributes": {**kept, key: val}}
+        try:
+            trial_bytes = json.dumps(trial, allow_nan=False, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        except TypeError, ValueError:
+            continue
+        if len(trial_bytes) <= MAX_WIDGET_STATE_BYTES:
+            kept[key] = val
+    return {"state": raw_state, "attributes": kept}
+
+
+def _is_valid_call_json(value: Any, *, depth: int = 0) -> bool:
+    """Validate that a widget service call payload is strictly JSON-safe with bounded depth."""
+    if depth > _MAX_WIDGET_ATTR_DEPTH:
+        return False
+    if value is None or isinstance(value, (bool, int, str)):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, list):
+        return all(_is_valid_call_json(item, depth=depth + 1) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _is_valid_call_json(v, depth=depth + 1) for k, v in value.items())
+    return False
+
+
+def _validate_single_target_entity(raw: Any) -> str | None:
+    """Validate one explicit entity_id string (rejecting 'all', commas, and whitespace tricks)."""
+    if not isinstance(raw, str):
+        return None
+    if not raw or raw != raw.strip() or "," in raw:
+        return None
+    lowered = raw.lower()
+    if lowered in ("all", "none"):
+        return None
+    try:
+        return cv.entity_id(raw)
+    except vol.Invalid:
+        return None
+
+
+def extract_widget_call_entities(data: Any) -> tuple[list[str] | None, dict[str, Any] | None]:
+    """Validate widget_call data and return (target_entities, sanitized_data), or (None, None) if invalid."""
+    if data is None:
+        return [], {}
+    if not isinstance(data, dict):
+        return None, None
+    if any(key in _FORBIDDEN_WIDGET_TARGET_KEYS for key in data):
+        return None, None
+    if not _is_valid_call_json(data, depth=0):
+        return None, None
+    try:
+        encoded = json.dumps(data, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except TypeError, ValueError:
+        return None, None
+    if len(encoded) > MAX_WIDGET_CALL_DATA_BYTES:
+        return None, None
+
+    clean_data = copy.deepcopy(data)
+    if ATTR_ENTITY_ID not in clean_data:
+        return [], clean_data
+
+    raw_target = clean_data[ATTR_ENTITY_ID]
+    if isinstance(raw_target, str):
+        validated = _validate_single_target_entity(raw_target)
+        if validated is None:
+            return None, None
+        clean_data[ATTR_ENTITY_ID] = validated
+        return [validated], clean_data
+
+    if isinstance(raw_target, list):
+        if not raw_target or len(raw_target) > MAX_WIDGET_ENTITIES:
+            return None, None
+        validated_list: list[str] = []
+        for item in raw_target:
+            validated = _validate_single_target_entity(item)
+            if validated is None:
+                return None, None
+            validated_list.append(validated)
+        clean_data[ATTR_ENTITY_ID] = validated_list
+        return validated_list, clean_data
+
+    return None, None
+
+
 class Connection:
     """One open page. Messages are queued so a slow panel cannot hold up Home Assistant."""
 
@@ -355,6 +500,19 @@ class Connection:
         """Wrap a socket that has already said hello."""
         self.socket = socket
         self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(MAX_QUEUED)
+        self._inflight_widget_calls: int = 0
+
+    def acquire_widget_call_slot(self, limit: int) -> bool:
+        """Reserve an in-flight widget_call slot if below limit."""
+        if self._inflight_widget_calls >= limit:
+            return False
+        self._inflight_widget_calls += 1
+        return True
+
+    def release_widget_call_slot(self) -> None:
+        """Release a previously reserved in-flight widget_call slot."""
+        if self._inflight_widget_calls > 0:
+            self._inflight_widget_calls -= 1
 
     @callback
     def send(self, message: dict[str, Any]) -> None:
@@ -401,6 +559,9 @@ class Panel:
         overlay_warnings: list[str] | None = None,
         matched_rules: list[str] | None = None,
         unmatched_rules: list[str] | None = None,
+        widgets: list[dict[str, Any]] | None = None,
+        widget_views: list[dict[str, Any]] | None = None,
+        widget_css: str = "",
     ) -> None:
         """Prepare the panel described by a config entry and layout."""
         self.hass = hass
@@ -448,6 +609,7 @@ class Panel:
         self._connections: set[Connection] = set()
         self._listeners: set[CALLBACK_TYPE] = set()
         self._unsub_states: CALLBACK_TYPE | None = None
+        self._unsub_widget_states: CALLBACK_TYPE | None = None
         self._unsub_condition_states: CALLBACK_TYPE | None = None
         self._unsub_lovelace: CALLBACK_TYPE | None = None
         self._unsub_wake: CALLBACK_TYPE | None = None
@@ -461,6 +623,14 @@ class Panel:
         self._started: bool = False
         self._last_season: str | None = None
         self._dashboard_generation: int = 0
+        self._widget_specs: list[dict[str, Any]] = []
+        self._widget_views: list[dict[str, Any]] = []
+        self._widget_scripts: dict[str, str] = {}
+        self._widget_scripts_rev: int = 0
+        self._widget_css: str = ""
+        self._widget_entities: list[str] = []
+        self._widget_entities_set: frozenset[str] = frozenset()
+        self._apply_widgets_state(widgets, widget_views, widget_css)
 
     @property
     def connected(self) -> bool:
@@ -471,6 +641,76 @@ class Panel:
     def condition_entities(self) -> list[str]:
         """Return entities referenced by visibility conditions on the bound dashboard."""
         return list(self._condition_entities)
+
+    @property
+    def widget_entities(self) -> list[str]:
+        """Return allowlisted entities subscribed for drop-in widgets on this panel."""
+        return list(self._widget_entities)
+
+    def widget_script(self, name: str) -> str | None:
+        """Return validated JS source for an actively enabled widget on this panel, or None."""
+        return self._widget_scripts.get(name)
+
+    def widget_script_info(self, name: str) -> tuple[int, str] | None:
+        """Return (load_revision, js_source) for an actively enabled widget, or None."""
+        script = self._widget_scripts.get(name)
+        if script is None:
+            return None
+        return (self._widget_scripts_rev, script)
+
+    def widget_view_entities(self, path: str, widget: str | None = None) -> list[str]:
+        """Return effective allowed entities for one widget view (matching path and optional widget name)."""
+        for spec in self._widget_specs:
+            if spec["path"] == path and (widget is None or spec["widget"] == widget):
+                return list(spec["entities"])
+        if widget is not None:
+            for spec in self._widget_specs:
+                if spec["widget"] == widget and f"{spec['path']}-widget" == path:
+                    return list(spec["entities"])
+        return []
+
+    def _apply_widgets_state(
+        self,
+        widgets: list[dict[str, Any]] | None,
+        widget_views: list[dict[str, Any]] | None,
+        widget_css: str = "",
+    ) -> None:
+        specs: list[dict[str, Any]] = []
+        scripts: dict[str, str] = {}
+        entities: list[str] = []
+        seen_entities: set[str] = set()
+        for raw in widgets or ():
+            if not isinstance(raw, dict):
+                continue
+            w_entities = list(raw.get("entities", ()))
+            w_services = list(raw.get("services", ()))
+            spec = {
+                "path": str(raw.get("path", "")),
+                "title": str(raw.get("title", "")),
+                "widget": str(raw.get("widget", "")),
+                "config": copy.deepcopy(raw.get("config", {})),
+                "entities": w_entities,
+                "entities_set": frozenset(w_entities),
+                "services": w_services,
+                "services_set": frozenset(w_services),
+                "js": str(raw.get("js", "")),
+                "css": str(raw.get("css", "")),
+                "has_manifest": bool(raw.get("has_manifest", False)),
+            }
+            specs.append(spec)
+            if spec["widget"] and spec["js"]:
+                scripts[spec["widget"]] = spec["js"]
+            for eid in w_entities:
+                if eid not in seen_entities:
+                    seen_entities.add(eid)
+                    entities.append(eid)
+        self._widget_specs = specs
+        self._widget_views = copy.deepcopy(list(widget_views)) if widget_views else []
+        self._widget_scripts = scripts
+        self._widget_scripts_rev = next(_WIDGET_LOAD_SEQ)
+        self._widget_css = widget_css if isinstance(widget_css, str) else ""
+        self._widget_entities = entities
+        self._widget_entities_set = frozenset(entities)
 
     @property
     def settings(self) -> dict[str, Any]:
@@ -527,6 +767,15 @@ class Panel:
             self._unsub_states = None
         if self.entities:
             self._unsub_states = async_track_state_change_event(self.hass, self.entities, self._async_state_changed)
+
+    def _subscribe_widget_states(self) -> None:
+        if self._unsub_widget_states:
+            self._unsub_widget_states()
+            self._unsub_widget_states = None
+        if self._widget_entities and self._started:
+            self._unsub_widget_states = async_track_state_change_event(
+                self.hass, self._widget_entities, self._async_widget_state_changed
+            )
 
     def _subscribe_condition_states(self) -> None:
         if self._unsub_condition_states:
@@ -655,9 +904,10 @@ class Panel:
 
     @callback
     def async_start(self) -> CALLBACK_TYPE:
-        """Follow the panel's entities, dashboard updates, wake sensor, sun.sun, date rollovers and trends."""
+        """Follow panel entities, widget entities, dashboard updates, wake sensor, sun, date and trends."""
         self._started = True
         self._subscribe_states()
+        self._subscribe_widget_states()
         self._subscribe_condition_states()
         self._subscribe_lovelace()
         self._subscribe_wake()
@@ -673,6 +923,9 @@ class Panel:
             if self._unsub_states:
                 self._unsub_states()
                 self._unsub_states = None
+            if self._unsub_widget_states:
+                self._unsub_widget_states()
+                self._unsub_widget_states = None
             if self._unsub_condition_states:
                 self._unsub_condition_states()
                 self._unsub_condition_states = None
@@ -720,6 +973,19 @@ class Panel:
                 "type": "state",
                 "entity": entity_id,
                 "state": describe(event.data["new_state"], self._tiles_by_entity[entity_id]),
+            }
+        )
+
+    @callback
+    def _async_widget_state_changed(self, event: Event[EventStateChangedData]) -> None:
+        entity_id = event.data["entity_id"]
+        if entity_id not in self._widget_entities_set:
+            return
+        self._broadcast(
+            {
+                "type": "widget_state",
+                "entity": entity_id,
+                "state": describe_widget_state(event.data["new_state"]),
             }
         )
 
@@ -785,13 +1051,50 @@ class Panel:
         """Ask connected panels to wake their screen."""
         self._broadcast({"type": "wake"})
 
+    def _merged_views(self, base_views: list[dict[str, Any]], tiles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Combine compiled/layout views with enabled overlay widget views."""
+        views = copy.deepcopy(base_views) if base_views else []
+        if not self._widget_views:
+            return views
+        if not views and tiles:
+            widget_paths = {str(wv.get("path", "")).strip().lower() for wv in self._widget_views}
+            default_path = "panel" if "home" in widget_paths else "home"
+            views.append(
+                {
+                    "path": default_path,
+                    "title": "Home",
+                    "sections": [
+                        {
+                            "title": "",
+                            "groups": [{"heading": "", "items": copy.deepcopy(tiles)}],
+                        }
+                    ],
+                }
+            )
+        seen_paths = {str(v.get("path", "")).strip().lower() for v in views if isinstance(v, dict)}
+        for wv in self._widget_views:
+            entry = copy.deepcopy(wv)
+            path_key = str(entry.get("path", "")).strip().lower()
+            if path_key in seen_paths:
+                entry["path"] = f"{entry['path']}-widget"
+                path_key = entry["path"].lower()
+            seen_paths.add(path_key)
+            views.append(entry)
+        return views
+
     def welcome_payload(self) -> dict[str, Any]:
         """Build the full state/layout/settings payload sent on connect or reload."""
         effective_settings = self.settings
         theme_payload = {**self.theme, "id": effective_settings[CONF_THEME]}
         layout_payload = resolve_tile_names(self.hass, self.layout)
-        if self._compiled_views and "views" not in layout_payload:
-            layout_payload["views"] = self._compiled_views
+        base_views = (
+            layout_payload["views"]
+            if isinstance(layout_payload.get("views"), list) and layout_payload["views"]
+            else self._compiled_views
+        )
+        merged_views = self._merged_views(base_views, layout_payload.get("tiles", []))
+        if merged_views:
+            layout_payload["views"] = merged_views
         payload: dict[str, Any] = {
             "type": "welcome",
             "layout": layout_payload,
@@ -804,6 +1107,10 @@ class Panel:
             payload["trends"] = dict(self._trends)
         if self._custom_css:
             payload["custom_css"] = self._custom_css
+        if self._widget_entities:
+            payload["widget_states"] = self._widget_states()
+        if self._widget_css:
+            payload["widget_css"] = self._widget_css
         return payload
 
     @callback
@@ -830,6 +1137,9 @@ class Panel:
             entity: describe(self.hass.states.get(entity), self._tiles_by_entity.get(entity))
             for entity in self.entities
         }
+
+    def _widget_states(self) -> dict[str, Any]:
+        return {entity: describe_widget_state(self.hass.states.get(entity)) for entity in self._widget_entities}
 
     @callback
     def async_update_settings(self, **changes: Any) -> None:
@@ -891,6 +1201,12 @@ class Panel:
         self._overlay_warnings = list(overlay_result["warnings"])
         self._matched_rules = list(matched_rules)
         self._unmatched_rules = list(unmatched_rules)
+        self._apply_widgets_state(
+            overlay_result.get("widgets"),
+            overlay_result.get("widget_views"),
+            overlay_result.get("widget_css", ""),
+        )
+        self._subscribe_widget_states()
 
     @callback
     def _async_apply_compiled(
@@ -1032,25 +1348,27 @@ class Panel:
         return self.dashboard
 
     def _current_compiled_snapshot(self) -> dict[str, Any]:
-        views = self._compiled_views or (
+        base_views = self._compiled_views or (
             list(self.layout["views"]) if isinstance(self.layout.get("views"), list) else []
         )
+        tiles = self.layout.get("tiles", [])
+        views = self._merged_views(base_views, tiles)
         return {
             "layout": {
                 "version": self.layout.get("version", 1),
                 "theme": self.settings[CONF_THEME],
-                "tiles": self.layout.get("tiles", []),
+                "tiles": tiles,
                 "views": views,
             },
             "views": views,
-            "tiles": self.layout.get("tiles", []),
+            "tiles": tiles,
             "allowed_entities": list(self.entities),
             "condition_entities": list(self._condition_entities),
             "diagnostics": _copy_diagnostics(self._diagnostics),
         }
 
     def inspect_data(self) -> dict[str, Any]:
-        """Return compiled layout YAML, allowlist, condition entities, overlay rules and diagnostics."""
+        """Return compiled layout YAML, allowlist, condition entities, overlay rules, widgets, and diagnostics."""
         compiled = self._current_compiled_snapshot()
         return {
             "dashboard": self.dashboard,
@@ -1062,6 +1380,20 @@ class Panel:
             "matched_rules": list(self._matched_rules),
             "unmatched_rules": list(self._unmatched_rules),
             "has_custom_css": bool(self._custom_css),
+            "widgets": [
+                {
+                    "widget": spec["widget"],
+                    "path": spec["path"],
+                    "title": spec["title"],
+                    "entities": list(spec["entities"]),
+                    "services": list(spec["services"]),
+                    "has_css": bool(spec["css"]),
+                    "has_manifest": bool(spec["has_manifest"]),
+                }
+                for spec in self._widget_specs
+            ],
+            "widget_entities": list(self._widget_entities),
+            "has_widget_css": bool(self._widget_css),
         }
 
     def export_recipe_data(self) -> dict[str, Any]:
@@ -1236,6 +1568,60 @@ class Panel:
             )
         except HomeAssistantError as err:
             _LOGGER.warning("Panel %s could not set %s (%s): %s", self.entry.title, entity, service, err)
+            return False
+        return True
+
+    async def async_widget_call(
+        self,
+        widget: str,
+        domain: str,
+        service: str,
+        data: dict[str, Any] | None = None,
+        *,
+        context: Context | None = None,
+    ) -> bool:
+        """Execute a widget service call strictly bounded by the widget's effective allowlist."""
+        if not isinstance(widget, str) or not WIDGET_NAME_RE.fullmatch(widget):
+            return False
+        if not isinstance(domain, str) or not _WIDGET_DOMAIN_SERVICE_RE.fullmatch(domain):
+            return False
+        if not isinstance(service, str) or not _WIDGET_DOMAIN_SERVICE_RE.fullmatch(service):
+            return False
+
+        target_entities, clean_data = extract_widget_call_entities(data)
+        if target_entities is None or clean_data is None:
+            return False
+
+        full_service = f"{domain}.{service}"
+        permitted = False
+        for spec in self._widget_specs:
+            if spec["widget"] != widget:
+                continue
+            if full_service not in spec["services_set"]:
+                continue
+            if all(entity_id in spec["entities_set"] for entity_id in target_entities):
+                permitted = True
+                break
+        if not permitted:
+            return False
+
+        try:
+            await self.hass.services.async_call(
+                domain,
+                service,
+                clean_data,
+                blocking=True,
+                context=context or Context(),
+            )
+        except (HomeAssistantError, vol.Invalid) as err:
+            _LOGGER.warning(
+                "Panel %s widget %r could not call %s.%s: %s",
+                self.entry.title,
+                widget,
+                domain,
+                service,
+                err,
+            )
             return False
         return True
 

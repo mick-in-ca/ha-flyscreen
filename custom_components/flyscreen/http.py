@@ -18,6 +18,7 @@ from homeassistant.loader import async_get_integration
 from homeassistant.util.hass_dict import HassKey
 
 from .const import CONF_KEY_HASH, DATA_PAIRING, DOMAIN, PROTOCOL, THEMES, TIMING_KINDS
+from .overlay import WIDGET_NAME_RE
 from .pairing import hash_key
 from .panel import Connection, Panel
 
@@ -29,6 +30,7 @@ _LOGGER = logging.getLogger(__name__)
 HELLO_TIMEOUT = 10
 HEARTBEAT = 30
 MAX_MESSAGE_BYTES = 16 * 1024
+MAX_INFLIGHT_WIDGET_CALLS = 8
 _SERVE_LOCK: HassKey[asyncio.Lock] = HassKey("flyscreen_serve_lock")
 ALLOWED_ACTIONS = (
     "turn_on",
@@ -134,6 +136,16 @@ _DEVICE = vol.Schema(
         },
     }
 )
+_WIDGET_CALL = vol.Schema(
+    {
+        vol.Required("type"): "widget_call",
+        vol.Required("id"): strict_int,
+        vol.Required("widget"): vol.All(str, vol.Length(min=1, max=64)),
+        vol.Required("domain"): vol.All(str, vol.Length(min=1, max=64)),
+        vol.Required("service"): vol.All(str, vol.Length(min=1, max=64)),
+        vol.Optional("data", default=dict): dict,
+    }
+)
 
 
 class PageView(HomeAssistantView):
@@ -156,6 +168,41 @@ class PageView(HomeAssistantView):
         )
 
 
+class WidgetScriptView(HomeAssistantView):
+    """Serve validated JS strictly for widgets actively enabled on a loaded panel."""
+
+    url = "/flyscreen/widgets/{name}.js"
+    name = "flyscreen:widget_script"
+    requires_auth = False
+
+    async def get(self, request: web.Request, name: str) -> web.Response:
+        """Return enabled widget JS (newest loaded revision across panels), or 404."""
+        if not WIDGET_NAME_RE.fullmatch(name):
+            return web.Response(status=404, text="Not found")
+        hass = request.app[KEY_HASS]
+        best_rev = -1
+        best_script: str | None = None
+        for entry in hass.config_entries.async_entries(DOMAIN):
+            if entry.state is not ConfigEntryState.LOADED:
+                continue
+            panel = getattr(entry, "runtime_data", None)
+            if panel is None:
+                continue
+            info = panel.widget_script_info(name)
+            if info is not None and info[0] > best_rev:
+                best_rev, best_script = info
+        if best_script is not None:
+            return web.Response(
+                text=best_script,
+                content_type="application/javascript",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+        return web.Response(status=404, text="Not found")
+
+
 async def async_serve_page(hass: HomeAssistant) -> None:
     """Start serving the page and its connection, once.
 
@@ -176,6 +223,7 @@ async def async_serve_page(hass: HomeAssistant) -> None:
         )
         rendered = page.replace("{{version}}", version).replace("{{asset_hash}}", asset_hash)
         hass.http.register_view(PageView(rendered))
+        hass.http.register_view(WidgetScriptView())
         hass.http.register_view(PanelSocketView())
         hass.data[DATA_PAIRING] = set()
 
@@ -282,5 +330,32 @@ def _handle(hass: HomeAssistant, panel: Panel, connection: Connection, message: 
     elif kind == "device":
         device = _DEVICE(message)
         panel.async_set_device(device["info"], device["readings"])
+    elif kind == "widget_call":
+        call = _WIDGET_CALL(message)
+        if not connection.acquire_widget_call_slot(MAX_INFLIGHT_WIDGET_CALLS):
+            connection.send({"type": "result", "id": call["id"], "ok": False})
+            return
+
+        async def run_widget() -> None:
+            ok = False
+            try:
+                ok = await panel.async_widget_call(
+                    call["widget"],
+                    call["domain"],
+                    call["service"],
+                    call["data"],
+                )
+            except Exception:
+                _LOGGER.exception(
+                    "Unexpected error running widget call %s.%s for %s",
+                    call["domain"],
+                    call["service"],
+                    panel.entry.title,
+                )
+            finally:
+                connection.release_widget_call_slot()
+                connection.send({"type": "result", "id": call["id"], "ok": ok})
+
+        hass.async_create_task(run_widget(), "flyscreen widget command")
     else:
         raise vol.Invalid("unknown message type")
