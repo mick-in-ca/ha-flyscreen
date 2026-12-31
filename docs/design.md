@@ -84,7 +84,7 @@ First real tablet run over Wi-Fi against local test Home Assistant (`just dev`) 
      - *Done when:* all new domains, popups, and sparklines update in place within the tap-feedback and tap-result targets on Android 6, backed by backend service-allowlist and frontend tests.
    - **4g — Overlay YAML & shareable recipes/themes (done):** separate `/config/flyscreen/<panel>.yaml` overlay adding per-section/entity/view overrides over the 4f built-in defaults (`chips`, `alert`, `sparkline`, `confirm_style`), server-side validated local-only custom CSS (rejecting external `url()`/`@import`), and recipe export that strips or placeholders personal entity IDs, room names, and paths.
      - *Done when:* a real multi-section wall dashboard gets full overlay styling without modifying HA Storage config, and automated tests verify overlay matching, CSS sanitization, and privacy scrubbing on export.
-   - **4h — Drop-in widget hook:** lightweight `Flyscreen.registerWidget(...)` contract for admin-installed ES5 JS/CSS views in `/config/flyscreen/widgets/`, with entity/service access granted in server-side panel config and strictly intersected server-side with any widget declaration.
+   - **4h — Drop-in widget hook (done):** lightweight `Flyscreen.registerWidget(...)` contract for admin-installed ES5 JS/CSS views in `/config/flyscreen/widgets/`, with entity/service access granted in server-side panel config and strictly intersected server-side with any widget declaration.
      - *Done when:* a drop-in widget runs on Android 6 WebView within the Chrome 44 baseline, and tests confirm calls outside the server-side panel allowlist are rejected.
 5. **Release:** HACS packaging, signed APK, short install guide. Test a clean install from start to finish.
 

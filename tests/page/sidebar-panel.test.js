@@ -157,3 +157,107 @@ test('sidebar panel shows error once without retrying on every hass tick, and re
   assert.equal(el.shadowRoot.getElementById('status').hidden, true);
   assert.equal(el.shadowRoot.getElementById('frame').hidden, false);
 });
+
+test('sidebar panel forwards widget_states/widget_css, subscribes to widget_entities, and bridges flyscreen-widget-call', async () => {
+  const win = bootSidebar();
+  const el = win.document.createElement('flyscreen-sidebar-panel');
+
+  const wsCalls = [];
+  let stateCallback = null;
+  const conn = {
+    subscribeEvents: async (cb, eventType) => {
+      if (eventType === 'state_changed') stateCallback = cb;
+      return () => {};
+    },
+  };
+  const hass = {
+    connection: conn,
+    callWS: async (msg) => {
+      wsCalls.push(msg);
+      if (msg.type === 'flyscreen/sidebar_panel') {
+        return {
+          entry_id: 'entry-1',
+          layout: {
+            version: 1,
+            theme: 'minimal',
+            tiles: [],
+            views: [{ path: 'chores', title: 'Chores', widget: 'chores', config: {} }],
+          },
+          theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+          settings: { theme: 'minimal' },
+          page_version: '0.3.0',
+          states: {},
+          trends: {},
+          custom_css: '',
+          widget_entities: ['sensor.chores'],
+          widget_states: { 'sensor.chores': { state: '2', attributes: { points: 10 } } },
+          widget_css: '.chore { padding: 8px; }',
+        };
+      }
+      if (msg.type === 'flyscreen/sidebar_widget_call') {
+        return { ok: true };
+      }
+      return {};
+    },
+  };
+
+  el.panel = { config: { entry_id: 'entry-1' } };
+  el.hass = hass;
+  win.document.body.appendChild(el);
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+  const posted = [];
+  const frame = el.shadowRoot.getElementById('frame');
+  const fakeContentWindow = {
+    postMessage: (msg, origin) => posted.push({ msg, origin }),
+  };
+  Object.defineProperty(frame, 'contentWindow', {
+    configurable: true,
+    value: fakeContentWindow,
+  });
+
+  frame.dispatchEvent(new win.Event('load'));
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0].msg.widget_states, { 'sensor.chores': { state: '2', attributes: { points: 10 } } });
+  assert.equal(posted[0].msg.widget_css, '.chore { padding: 8px; }');
+
+  // Widget call message from iframe forwards to flyscreen/sidebar_widget_call and posts result back
+  win.dispatchEvent(new win.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    source: fakeContentWindow,
+    data: {
+      type: 'flyscreen-widget-call',
+      payload: {
+        type: 'widget_call',
+        id: 7,
+        widget: 'chores',
+        domain: 'input_boolean',
+        service: 'turn_on',
+        data: { entity_id: 'input_boolean.chore_1' },
+      },
+    },
+  }));
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+  const widgetWsCall = wsCalls.find((c) => c.type === 'flyscreen/sidebar_widget_call');
+  assert.deepEqual(JSON.parse(JSON.stringify(widgetWsCall)), {
+    type: 'flyscreen/sidebar_widget_call',
+    entry_id: 'entry-1',
+    widget: 'chores',
+    domain: 'input_boolean',
+    service: 'turn_on',
+    data: { entity_id: 'input_boolean.chore_1' },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(posted[posted.length - 1])), {
+    msg: { type: 'flyscreen-result', id: 7, ok: true },
+    origin: 'http://192.0.2.10:8123',
+  });
+
+  // State change on subscribed widget_entities triggers debounced panel refresh
+  assert.ok(stateCallback, 'subscribed to state_changed');
+  const countBefore = wsCalls.filter((c) => c.type === 'flyscreen/sidebar_panel').length;
+  stateCallback({ data: { entity_id: 'sensor.chores' } });
+  await new Promise((resolve) => { setTimeout(resolve, 260); });
+  const countAfter = wsCalls.filter((c) => c.type === 'flyscreen/sidebar_panel').length;
+  assert.equal(countAfter, countBefore + 1);
+});

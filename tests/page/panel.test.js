@@ -1451,3 +1451,254 @@ test('injects custom_css into #custom-css on welcome and clears it when omitted'
   });
   assert.equal(styleEl.textContent, '');
 });
+
+test('Flyscreen.registerWidget loads script once, mounts alongside normal views, updates in place on widget_state, and unmounts before welcome rebuild', () => {
+  const widgetWelcome = {
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [{ entity: LIGHT, type: 'light', name: 'Sofa' }],
+      views: [
+        {
+          path: 'home',
+          title: 'Home',
+          sections: [
+            {
+              title: 'Main',
+              groups: [{ heading: 'Lights', items: [{ entity: LIGHT, type: 'light', name: 'Sofa' }] }],
+            },
+          ],
+        },
+        {
+          path: 'chores',
+          title: 'Chores',
+          widget: 'chore_board',
+          config: { header: 'Daily Chores', columns: 2 },
+        },
+      ],
+    },
+    theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
+    states: { [LIGHT]: { state: 'off' } },
+    widget_states: {
+      'sensor.chores': { state: '2', attributes: { points: 10 } },
+    },
+    widget_css: '.chore-card { padding: 8px; }',
+  };
+
+  const { socket } = connected(widgetWelcome);
+  const doc = window.document;
+
+  // widget_css injected into #widget-css via textContent
+  const widgetCssEl = doc.getElementById('widget-css');
+  assert.ok(widgetCssEl);
+  assert.equal(widgetCssEl.textContent, '.chore-card { padding: 8px; }');
+
+  // Bottom nav shows both Home and Chores tabs
+  const navBtns = doc.querySelectorAll('.view-nav-btn');
+  assert.equal(navBtns.length, 2);
+  assert.equal(navBtns[0].textContent, 'Home');
+  assert.equal(navBtns[1].textContent, 'Chores');
+
+  // Script tag injected once for /flyscreen/widgets/chore_board.js
+  const scriptsBefore = doc.querySelectorAll('script[src="/flyscreen/widgets/chore_board.js"]');
+  assert.equal(scriptsBefore.length, 1);
+
+  // Switch to Chores widget tab
+  navBtns[1].click();
+  const widgetPage = doc.querySelector('.view-page.is-widget-view[data-widget="chore_board"]');
+  assert.ok(widgetPage);
+  assert.equal(widgetPage.hidden, false);
+
+  const events = [];
+  let labelEl = null;
+  let capturedApi = null;
+  window.Flyscreen.registerWidget('chore_board', {
+    mount(container, config, api) {
+      capturedApi = api;
+      events.push({ kind: 'mount', header: config.header, initial: api.getState('sensor.chores') });
+      labelEl = doc.createElement('div');
+      labelEl.className = 'chore-label';
+      container.appendChild(labelEl);
+    },
+    update(states, config, api) {
+      events.push({ kind: 'update', state: states['sensor.chores'], fromApi: api.getState('sensor.chores') });
+      if (labelEl) {
+        const s = states['sensor.chores'];
+        labelEl.textContent = config.header + ': ' + (s ? s.state + ' (' + s.attributes.points + ')' : 'none');
+      }
+    },
+    unmount(container) {
+      events.push({ kind: 'unmount', hasChild: !!container.firstChild });
+    },
+  });
+
+  assert.equal(events.length, 2);
+  assert.equal(events[0].kind, 'mount');
+  assert.equal(events[0].header, 'Daily Chores');
+  assert.equal(events[0].initial.state, '2');
+  assert.equal(events[1].kind, 'update');
+  assert.equal(labelEl.textContent, 'Daily Chores: 2 (10)');
+  assert.equal(capturedApi.readOnly, false);
+
+  // Live widget_state updates mounted DOM in place without rebuilding container
+  const originalLabelEl = labelEl;
+  socket.receive({
+    type: 'widget_state',
+    entity: 'sensor.chores',
+    state: { state: '3', attributes: { points: 25 } },
+  });
+  assert.equal(doc.querySelector('.chore-label'), originalLabelEl);
+  assert.equal(labelEl.textContent, 'Daily Chores: 3 (25)');
+  assert.equal(capturedApi.getState('sensor.chores').attributes.points, 25);
+
+  // api.call sends widget_call over WebSocket and delivers result to callback + onResult listener
+  const results = [];
+  const cbResults = [];
+  const unsub = capturedApi.onResult((res) => results.push(res));
+  const callId = capturedApi.call('input_boolean', 'turn_on', { entity_id: 'input_boolean.chore_1' }, (ok, id) => {
+    cbResults.push({ ok, id });
+  });
+  assert.equal(typeof callId, 'number');
+  const sentCall = socket.last('widget_call');
+  assert.deepEqual(sentCall, {
+    type: 'widget_call',
+    id: callId,
+    widget: 'chore_board',
+    domain: 'input_boolean',
+    service: 'turn_on',
+    data: { entity_id: 'input_boolean.chore_1' },
+  });
+
+  socket.receive({ type: 'result', id: callId, ok: true });
+  assert.deepEqual(cbResults, [{ ok: true, id: callId }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(results)), [{ id: callId, ok: true }]);
+
+  // Unsubscribing stops onResult notifications
+  unsub();
+  const callId2 = capturedApi.call('input_boolean', 'turn_off', { entity_id: 'input_boolean.chore_1' });
+  socket.receive({ type: 'result', id: callId2, ok: false });
+  assert.equal(results.length, 1);
+
+  // Subsequent welcome calls unmount cleanly before rebuilding, clears widget_css when omitted,
+  // and does not load a duplicate <script> tag
+  socket.receive({
+    ...widgetWelcome,
+    widget_css: undefined,
+  });
+  assert.equal(widgetCssEl.textContent, '');
+  assert.equal(events.filter((e) => e.kind === 'unmount').length, 1);
+  assert.equal(events.filter((e) => e.kind === 'mount').length, 2);
+  assert.equal(doc.querySelectorAll('script[src="/flyscreen/widgets/chore_board.js"]').length, 1);
+});
+
+test('widget api.call is a safe no-op in read-only preview mode and bridges flyscreen-widget-call in interactive mode', () => {
+  boot('http://192.0.2.10:8123/flyscreen/?preview=1');
+  const posted = [];
+  const fakeParent = {
+    postMessage(data, origin) {
+      posted.push({ data, origin });
+    },
+  };
+  Object.defineProperty(window, 'parent', { value: fakeParent, configurable: true });
+
+  let widgetApi = null;
+  window.Flyscreen.registerWidget('chores', {
+    mount(_container, _config, api) {
+      widgetApi = api;
+    },
+  });
+
+  const baseMsg = {
+    type: 'flyscreen-preview',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [],
+      views: [{ path: 'chores', title: 'Chores', widget: 'chores', config: {} }],
+    },
+    theme: WELCOME.theme,
+    settings: { theme: 'minimal' },
+    page_version: '0.3.0',
+    states: {},
+    widget_states: { 'sensor.chores': { state: '1', attributes: {} } },
+    widget_css: '.chore { color: #fff; }',
+  };
+
+  // 1. Read-only preview mode blocks api.call cleanly
+  window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    data: { ...baseMsg, interactive: false },
+  }));
+  assert.ok(widgetApi);
+  assert.equal(widgetApi.readOnly, true);
+  assert.equal(widgetApi.getState('sensor.chores').state, '1');
+  assert.equal(widgetApi.call('input_boolean', 'turn_on', { entity_id: 'input_boolean.chore_1' }), null);
+  assert.equal(posted.length, 0);
+
+  // 2. Interactive mode forwards flyscreen-widget-call to parent and delivers flyscreen-result back
+  window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    data: { ...baseMsg, interactive: true },
+  }));
+  assert.equal(widgetApi.readOnly, false);
+  const outcomes = [];
+  widgetApi.onResult((res) => outcomes.push(res));
+  const id = widgetApi.call('input_boolean', 'turn_on', { entity_id: 'input_boolean.chore_1' });
+  assert.equal(typeof id, 'number');
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].origin, 'http://192.0.2.10:8123');
+  assert.equal(posted[0].data.type, 'flyscreen-widget-call');
+  assert.deepEqual(JSON.parse(JSON.stringify(posted[0].data.payload)), {
+    type: 'widget_call',
+    id,
+    widget: 'chores',
+    domain: 'input_boolean',
+    service: 'turn_on',
+    data: { entity_id: 'input_boolean.chore_1' },
+  });
+
+  window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123',
+    source: fakeParent,
+    data: { type: 'flyscreen-result', id, ok: true },
+  }));
+  assert.deepEqual(JSON.parse(JSON.stringify(outcomes)), [{ id, ok: true }]);
+});
+
+test('widget load error and throwing lifecycle callbacks degrade gracefully without breaking panel.js', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [{ entity: LIGHT, type: 'light', name: 'Sofa' }],
+      views: [
+        { path: 'broken', title: 'Broken', widget: 'missing_script' },
+        { path: 'crashy', title: 'Crashy', widget: 'crash_widget' },
+      ],
+    },
+    theme: WELCOME.theme,
+    states: { [LIGHT]: { state: 'off' } },
+    widget_states: { 'sensor.x': { state: '1', attributes: {} } },
+  });
+
+  const doc = window.document;
+  const missingScriptEl = doc.querySelector('script[src="/flyscreen/widgets/missing_script.js"]');
+  assert.ok(missingScriptEl);
+  missingScriptEl.onerror();
+  const brokenStatus = doc.querySelector('[data-widget="missing_script"] .widget-status');
+  assert.ok(brokenStatus);
+  assert.match(brokenStatus.textContent, /Could not load widget/);
+
+  window.Flyscreen.registerWidget('crash_widget', {
+    mount() { throw new Error('mount boom'); },
+    update() { throw new Error('update boom'); },
+    unmount() { throw new Error('unmount boom'); },
+  });
+
+  // Live widget_state and subsequent welcome must still succeed cleanly
+  socket.receive({ type: 'widget_state', entity: 'sensor.x', state: { state: '2', attributes: {} } });
+  socket.receive(WELCOME);
+  assert.equal(doc.querySelector('.tile .name').textContent, 'Sofa');
+});

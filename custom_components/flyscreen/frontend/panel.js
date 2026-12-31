@@ -15,10 +15,13 @@
   var ALLOWED_SEASONS = { off: true, xmas: true, easter: true, halloween: true };
   var ALLOWED_EFFECTS = { on: true, off: true };
   var ALLOWED_SPARKLINES = { hourly_line: true, daily_bars: true };
+  var WIDGET_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+  var WIDGET_CALL_TIMEOUT_MS = 10000;
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
   var app = window.FlyscreenApp;
   var customCssEl = document.getElementById('custom-css');
+  var widgetCssEl = document.getElementById('widget-css');
   var list = document.getElementById('tiles');
   var message = document.getElementById('message');
   var viewNav = document.getElementById('view-nav');
@@ -35,6 +38,11 @@
   var pullIndicator = document.getElementById('pull-indicator');
   var tiles = {};
   var pending = {};
+  var widgetRegistry = {};
+  var widgetScripts = {};
+  var widgetStates = {};
+  var mountedWidgets = [];
+  var pendingWidgetCalls = {};
   var armed = null;
   var activePopup = null;
   var timerInterval = null;
@@ -294,9 +302,16 @@
    */
   function send(data) {
     if (previewMode && previewInteractive) {
-      if (data.type !== 'set' || !window.parent || window.parent === window) return false;
-      window.parent.postMessage({ type: 'flyscreen-command', payload: data }, location.origin);
-      return true;
+      if (!window.parent || window.parent === window) return false;
+      if (data.type === 'set') {
+        window.parent.postMessage({ type: 'flyscreen-command', payload: data }, location.origin);
+        return true;
+      }
+      if (data.type === 'widget_call') {
+        window.parent.postMessage({ type: 'flyscreen-widget-call', payload: data }, location.origin);
+        return true;
+      }
+      return false;
     }
     if (!socket || socket.readyState !== 1) return false;
     socket.send(JSON.stringify(data));
@@ -1612,7 +1627,242 @@
   }
 
   /**
-   * Renders grouped views, sections, headings, tile slots, and bottom view navigation.
+   * Resolves a pending widget_call by id, invoking its callback and any onResult listeners.
+   * @param {number} id
+   * @param {boolean} ok
+   * @returns {boolean} True if the id belonged to a pending widget call.
+   */
+  function resolveWidgetCall(id, ok) {
+    var entry = pendingWidgetCalls[id];
+    if (!entry) return false;
+    delete pendingWidgetCalls[id];
+    clearTimeout(entry.timer);
+    var res = { id: id, ok: !!ok };
+    if (entry.callback) {
+      try {
+        entry.callback(!!ok, id);
+      } catch (err) {
+        void err;
+      }
+    }
+    var listeners = entry.inst && entry.inst.mounted ? entry.inst.onResultListeners.slice() : [];
+    for (var i = 0; i < listeners.length; i += 1) {
+      try {
+        listeners[i](res);
+      } catch (err2) {
+        void err2;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Fails all pending widget calls (e.g. on disconnect or welcome rebuild).
+   */
+  function clearPendingWidgetCalls() {
+    var ids = Object.keys(pendingWidgetCalls);
+    for (var i = 0; i < ids.length; i += 1) {
+      var id = Number(ids[i]);
+      resolveWidgetCall(isNaN(id) ? ids[i] : id, false);
+    }
+    pendingWidgetCalls = {};
+  }
+
+  /**
+   * Creates the widget API handle bound to one mounted widget view instance.
+   * @param {Object} inst
+   * @returns {Object}
+   */
+  function createWidgetApi(inst) {
+    return {
+      readOnly: previewMode && !previewInteractive,
+      getState: function (entityId) {
+        if (typeof entityId !== 'string') return null;
+        return Object.prototype.hasOwnProperty.call(widgetStates, entityId) ? widgetStates[entityId] : null;
+      },
+      call: function (domain, service, data, callback) {
+        if (previewMode && !previewInteractive) return null;
+        if (!isOnline()) return null;
+        if (typeof domain !== 'string' || !domain || typeof service !== 'string' || !service) return null;
+        var id = ++lastId;
+        var payload = {
+          type: 'widget_call',
+          id: id,
+          widget: inst.name,
+          domain: domain,
+          service: service,
+          data: (data && typeof data === 'object' && !Array.isArray(data)) ? data : {}
+        };
+        if (!send(payload)) return null;
+        pendingWidgetCalls[id] = {
+          inst: inst,
+          callback: typeof callback === 'function' ? callback : null,
+          timer: setTimeout(function () { resolveWidgetCall(id, false); }, WIDGET_CALL_TIMEOUT_MS)
+        };
+        return id;
+      },
+      onResult: function (fn) {
+        if (typeof fn !== 'function') {
+          return function () {};
+        }
+        inst.onResultListeners.push(fn);
+        return function () {
+          var idx = inst.onResultListeners.indexOf(fn);
+          if (idx !== -1) inst.onResultListeners.splice(idx, 1);
+        };
+      }
+    };
+  }
+
+  /**
+   * Sets a plain text status placeholder inside an unmounted widget container.
+   * @param {HTMLElement} container
+   * @param {string} text
+   */
+  function setWidgetStatus(container, text) {
+    while (container.firstChild) container.removeChild(container.firstChild);
+    var statusEl = document.createElement('div');
+    statusEl.className = 'widget-status';
+    statusEl.textContent = text;
+    container.appendChild(statusEl);
+  }
+
+  /**
+   * Returns a shallow copy of widgetStates so one widget cannot mutate shared map keys.
+   * @returns {Object}
+   */
+  function snapshotWidgetStates() {
+    var out = {};
+    var keys = Object.keys(widgetStates);
+    for (var i = 0; i < keys.length; i += 1) {
+      out[keys[i]] = widgetStates[keys[i]];
+    }
+    return out;
+  }
+
+  /**
+   * Mounts one widget instance using its registered definition and delivers initial states.
+   * @param {Object} inst
+   * @param {Object} def
+   */
+  function mountWidgetInstance(inst, def) {
+    if (inst.mounted || !def) return;
+    inst.def = def;
+    inst.mounted = true;
+    while (inst.container.firstChild) inst.container.removeChild(inst.container.firstChild);
+    if (typeof def.mount === 'function') {
+      try {
+        def.mount(inst.container, inst.config, inst.api);
+      } catch (err) {
+        void err;
+      }
+    }
+    if (typeof def.update === 'function') {
+      try {
+        def.update(snapshotWidgetStates(), inst.config, inst.api);
+      } catch (err2) {
+        void err2;
+      }
+    }
+  }
+
+  /**
+   * Mounts any waiting widget view instances matching name once registered.
+   * @param {string} name
+   */
+  function mountRegisteredWidgets(name) {
+    var def = widgetRegistry[name];
+    if (!def) return;
+    for (var i = 0; i < mountedWidgets.length; i += 1) {
+      var inst = mountedWidgets[i];
+      if (inst.name === name && !inst.mounted) {
+        mountWidgetInstance(inst, def);
+      }
+    }
+  }
+
+  /**
+   * Loads /flyscreen/widgets/<name>.js at most once via a classic script tag.
+   * @param {string} name
+   */
+  function loadWidgetScript(name) {
+    if (!WIDGET_NAME_RE.test(name)) return;
+    if (widgetScripts[name]) return;
+    widgetScripts[name] = 'loading';
+    var script = document.createElement('script');
+    script.src = '/flyscreen/widgets/' + name + '.js';
+    script.async = false;
+    script.onload = function () {
+      widgetScripts[name] = 'loaded';
+      if (widgetRegistry[name]) {
+        mountRegisteredWidgets(name);
+      } else {
+        for (var i = 0; i < mountedWidgets.length; i += 1) {
+          if (mountedWidgets[i].name === name && !mountedWidgets[i].mounted) {
+            setWidgetStatus(mountedWidgets[i].container, 'Widget "' + name + '" did not register.');
+          }
+        }
+      }
+    };
+    script.onerror = function () {
+      widgetScripts[name] = 'error';
+      for (var i = 0; i < mountedWidgets.length; i += 1) {
+        if (mountedWidgets[i].name === name && !mountedWidgets[i].mounted) {
+          setWidgetStatus(mountedWidgets[i].container, 'Could not load widget "' + name + '".');
+        }
+      }
+    };
+    var parent = document.head || document.body;
+    if (parent) parent.appendChild(script);
+  }
+
+  /**
+   * Calls unmount on all mounted widget instances cleanly before rebuilding views.
+   */
+  function unmountWidgets() {
+    clearPendingWidgetCalls();
+    for (var i = 0; i < mountedWidgets.length; i += 1) {
+      var inst = mountedWidgets[i];
+      if (inst.mounted && inst.def && typeof inst.def.unmount === 'function') {
+        try {
+          inst.def.unmount(inst.container);
+        } catch (err) {
+          void err;
+        }
+      }
+      inst.mounted = false;
+      inst.onResultListeners = [];
+    }
+    mountedWidgets = [];
+  }
+
+  /**
+   * Pushes updated widget_states in place to all currently mounted widgets.
+   */
+  function updateMountedWidgets() {
+    for (var i = 0; i < mountedWidgets.length; i += 1) {
+      var inst = mountedWidgets[i];
+      if (inst.mounted && inst.def && typeof inst.def.update === 'function') {
+        try {
+          inst.def.update(snapshotWidgetStates(), inst.config, inst.api);
+        } catch (err) {
+          void err;
+        }
+      }
+    }
+  }
+
+  window.Flyscreen = {
+    registerWidget: function (name, def) {
+      if (typeof name !== 'string' || !WIDGET_NAME_RE.test(name)) return;
+      if (!def || typeof def !== 'object') return;
+      widgetRegistry[name] = def;
+      mountRegisteredWidgets(name);
+    }
+  };
+
+  /**
+   * Renders grouped views, sections, headings, tile slots, widget views, and bottom view navigation.
    * @param {Array} views
    */
   function renderViews(views) {
@@ -1623,8 +1873,43 @@
     for (i = 0; i < views.length; i += 1) {
       var view = views[i] || {};
       var page = document.createElement('div');
-      page.className = 'view-page cols-' + clampColumns(view.max_columns);
       page.hidden = i !== activeViewIndex;
+
+      if (typeof view.widget === 'string' && WIDGET_NAME_RE.test(view.widget)) {
+        page.className = 'view-page is-widget-view';
+        page.setAttribute('data-widget', view.widget);
+        if (view.path) page.setAttribute('data-view-path', view.path);
+        var container = document.createElement('div');
+        container.className = 'widget-container';
+        page.appendChild(container);
+        list.appendChild(page);
+        viewPages.push(page);
+        viewSpecs.push(view);
+
+        var inst = {
+          name: view.widget,
+          container: container,
+          config: (view.config && typeof view.config === 'object') ? view.config : {},
+          api: null,
+          def: null,
+          mounted: false,
+          onResultListeners: []
+        };
+        inst.api = createWidgetApi(inst);
+        mountedWidgets.push(inst);
+
+        if (widgetRegistry[view.widget]) {
+          mountWidgetInstance(inst, widgetRegistry[view.widget]);
+        } else if (widgetScripts[view.widget] === 'error') {
+          setWidgetStatus(container, 'Could not load widget "' + view.widget + '".');
+        } else {
+          setWidgetStatus(container, 'Loading widget\u2026');
+          loadWidgetScript(view.widget);
+        }
+        continue;
+      }
+
+      page.className = 'view-page cols-' + clampColumns(view.max_columns);
 
       var sections = view.sections || [];
       for (s = 0; s < sections.length; s += 1) {
@@ -1786,11 +2071,26 @@
   function renderWelcome(data) {
     disarm();
     stopTimerInterval();
+    unmountWidgets();
     if (previewMode && !previewInteractive) closePopup();
     activeLayoutVersion = data.layout.version || 1;
     activePageVersion = data.page_version || '';
     if (customCssEl) {
       customCssEl.textContent = (typeof data.custom_css === 'string') ? data.custom_css : '';
+    }
+    if (!widgetCssEl && document.head) {
+      widgetCssEl = document.createElement('style');
+      widgetCssEl.id = 'widget-css';
+      document.head.appendChild(widgetCssEl);
+    }
+    if (widgetCssEl) {
+      widgetCssEl.textContent = (typeof data.widget_css === 'string') ? data.widget_css : '';
+    }
+    widgetStates = {};
+    if (data.widget_states && typeof data.widget_states === 'object') {
+      Object.keys(data.widget_states).forEach(function (eid) {
+        widgetStates[eid] = data.widget_states[eid];
+      });
     }
     if (data.settings) applyAppearance(data.settings);
     applyTheme(data.settings && data.settings.theme ? data.settings.theme : (data.theme ? data.theme.id : data.layout.theme));
@@ -1878,9 +2178,17 @@
       if (app && app.wake) app.wake();
     } else if (data.type === 'state') {
       confirm(data.entity, data.state);
+    } else if (data.type === 'widget_state') {
+      if (typeof data.entity === 'string' && data.state && typeof data.state === 'object') {
+        widgetStates[data.entity] = data.state;
+        updateMountedWidgets();
+      }
     } else if (data.type === 'trends') {
       drawTrends(data.trends || {});
     } else if (data.type === 'result') {
+      if (resolveWidgetCall(data.id, !!data.ok)) {
+        return;
+      }
       if (!data.ok) {
         giveUp(data.id);
       } else if (pending[data.id] && pending[data.id].match && pending[data.id].match.onResult) {
@@ -1917,6 +2225,7 @@
       stopTimerInterval();
       disarm();
       closePopup();
+      clearPendingWidgetCalls();
       if (stopped) return;
       if (loaded && disconnectedAt === 0) disconnectedAt = performance.now();
       setStatus('connecting');

@@ -306,7 +306,16 @@ class FlyscreenSidebarPanel extends HTMLElement {
         const condEntities = Array.isArray(this._data.condition_entities)
           ? this._data.condition_entities
           : [];
-        if (!tiles.some((t) => t.entity === entityId) && !condEntities.includes(entityId)) return;
+        const widgetEntities = Array.isArray(this._data.widget_entities)
+          ? this._data.widget_entities
+          : [];
+        if (
+          !tiles.some((t) => t.entity === entityId) &&
+          !condEntities.includes(entityId) &&
+          !widgetEntities.includes(entityId)
+        ) {
+          return;
+        }
         this._scheduleRefresh();
       }, 'state_changed');
     } catch {
@@ -358,6 +367,8 @@ class FlyscreenSidebarPanel extends HTMLElement {
         states: data.states || {},
         trends: data.trends || {},
         custom_css: data.custom_css || '',
+        widget_states: data.widget_states || {},
+        widget_css: data.widget_css || '',
       },
       window.location.origin,
     );
@@ -367,9 +378,35 @@ class FlyscreenSidebarPanel extends HTMLElement {
     const frame = this.shadowRoot.getElementById('frame');
     if (event.origin !== window.location.origin) return;
     if (!frame || event.source !== frame.contentWindow) return;
-    if (!event.data || event.data.type !== 'flyscreen-command') return;
+    if (!event.data || !this._hass || !this._entryId) return;
+
+    if (event.data.type === 'flyscreen-widget-call') {
+      const cmd = event.data.payload;
+      if (!cmd || cmd.type !== 'widget_call') return;
+      let ok = false;
+      try {
+        const res = await this._hass.callWS({
+          type: 'flyscreen/sidebar_widget_call',
+          entry_id: this._entryId,
+          widget: cmd.widget,
+          domain: cmd.domain,
+          service: cmd.service,
+          data: cmd.data && typeof cmd.data === 'object' && !Array.isArray(cmd.data) ? cmd.data : {},
+        });
+        ok = !!res.ok;
+      } catch {
+        ok = false;
+      }
+      frame.contentWindow?.postMessage(
+        { type: 'flyscreen-result', id: cmd.id, ok },
+        window.location.origin,
+      );
+      return;
+    }
+
+    if (event.data.type !== 'flyscreen-command') return;
     const cmd = event.data.payload;
-    if (!this._hass || !this._entryId || !cmd || cmd.type !== 'set') return;
+    if (!cmd || cmd.type !== 'set') return;
 
     const wsCmd = {
       type: 'flyscreen/sidebar_command',
