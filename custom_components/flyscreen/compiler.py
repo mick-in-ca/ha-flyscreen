@@ -1,8 +1,10 @@
 """Pure Home Assistant Lovelace Sections compiler and visibility evaluator."""
 
 import copy
+import json
 import logging
 import math
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -21,6 +23,27 @@ _LOGGER = logging.getLogger(__name__)
 _TILE_TYPE_SET = frozenset(TILE_TYPES)
 _CONTAINER_TYPES = frozenset({"vertical-stack", "horizontal-stack", "grid", "conditional", "heading"})
 _ALLOWED_ACTIONS = frozenset({"toggle", "perform-action", "call-service", "more-info", "none"})
+_SERVICE_NAME_RE = re.compile(r"^[a-z0-9_]{1,64}\.[a-z0-9_]{1,64}$")
+_FORBIDDEN_TARGET_KEYS = frozenset({"area_id", "device_id", "floor_id", "label_id", "target"})
+_TAP_ACTION_ALLOWED_SERVICES: dict[str, frozenset[str]] = {
+    "scene": frozenset({"turn_on"}),
+    "light": frozenset({"turn_on", "turn_off", "toggle"}),
+    "switch": frozenset({"turn_on", "turn_off", "toggle"}),
+    "input_boolean": frozenset({"turn_on", "turn_off", "toggle"}),
+    "cover": frozenset({"open_cover", "close_cover", "stop_cover", "toggle"}),
+    "climate": frozenset({"turn_on", "turn_off", "set_hvac_mode", "set_temperature"}),
+    "timer": frozenset({"start", "cancel"}),
+    "homeassistant": frozenset({"toggle", "turn_on", "turn_off"}),
+}
+_TAP_ACTION_HA_TARGET_DOMAINS = frozenset(
+    {"light", "switch", "input_boolean", "cover", "climate", "scene", "script", "timer"}
+)
+_SCRIPT_GENERIC_SERVICES = frozenset({"turn_on", "turn_off", "toggle"})
+_SCRIPT_BLOCKED_SERVICES = frozenset({"reload"})
+_MAX_TAP_ACTION_TARGETS = 32
+_MAX_TAP_ACTION_DATA_BYTES = 2048
+_MAX_TAP_ACTION_DATA_DEPTH = 4
+_MAX_TAP_ACTION_DATA_ITEMS = 64
 
 MAX_CARD_DEPTH = 16
 MAX_CONDITION_DEPTH = 16
@@ -50,7 +73,13 @@ def _clean_text(value: Any, *, max_len: int = 80) -> str | None:
     return None
 
 
-def _clean_span(raw_grid_options: Any, domain: str, *, include_default: bool = True) -> int | None:
+def _clean_span(
+    raw_grid_options: Any,
+    domain: str,
+    *,
+    include_default: bool = True,
+    has_executable_tap_action: bool = False,
+) -> int | None:
     """Derive tile span (1 or 2) from HA grid_options.columns."""
     if isinstance(raw_grid_options, dict) and "columns" in raw_grid_options:
         columns = raw_grid_options.get("columns")
@@ -58,12 +87,175 @@ def _clean_span(raw_grid_options: Any, domain: str, *, include_default: bool = T
             return 2
         if type(columns) is int and columns >= 1:
             return 1 if columns <= 6 else 2
-    if include_default and domain == "climate":
+    if include_default and domain == "climate" and not has_executable_tap_action:
         return 2
     return None
 
 
-def _sanitize_action(raw: Any) -> dict[str, Any] | None:
+def _sanitize_tap_value(value: Any, *, depth: int = 0) -> tuple[bool, Any]:
+    """Validate and copy a JSON-safe tap_action data value, rejecting forbidden target keys."""
+    if depth > _MAX_TAP_ACTION_DATA_DEPTH:
+        return False, None
+    if value is None or type(value) is bool or isinstance(value, (int, str)):
+        return True, value
+    if isinstance(value, float):
+        return (True, value) if math.isfinite(value) else (False, None)
+    if isinstance(value, list):
+        if len(value) > _MAX_TAP_ACTION_DATA_ITEMS:
+            return False, None
+        out_list: list[Any] = []
+        for item in value:
+            ok, clean_item = _sanitize_tap_value(item, depth=depth + 1)
+            if not ok:
+                return False, None
+            out_list.append(clean_item)
+        return True, out_list
+    if isinstance(value, dict):
+        if len(value) > _MAX_TAP_ACTION_DATA_ITEMS:
+            return False, None
+        out_dict: dict[str, Any] = {}
+        for raw_key, raw_val in value.items():
+            if not isinstance(raw_key, str) or raw_key in _FORBIDDEN_TARGET_KEYS:
+                return False, None
+            ok, clean_val = _sanitize_tap_value(raw_val, depth=depth + 1)
+            if not ok:
+                return False, None
+            out_dict[raw_key] = clean_val
+        return True, out_dict
+    return False, None
+
+
+def _parse_explicit_entity_ids(raw: Any) -> list[str] | None:
+    """Validate explicit entity_id string or list, rejecting wildcards."""
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if not cleaned or cleaned.lower() in ("all", "none"):
+            return None
+        entity_id = _valid_entity_id(cleaned)
+        return [entity_id] if entity_id is not None else None
+    if isinstance(raw, list):
+        if not raw or len(raw) > _MAX_TAP_ACTION_TARGETS:
+            return None
+        entities: list[str] = []
+        for item in raw:
+            if not isinstance(item, str):
+                return None
+            cleaned = item.strip()
+            if not cleaned or cleaned.lower() in ("all", "none"):
+                return None
+            entity_id = _valid_entity_id(cleaned)
+            if entity_id is None:
+                return None
+            entities.append(entity_id)
+        return entities
+    return None
+
+
+def resolve_compiled_tap_action(
+    tap_action: dict[str, Any] | None,
+) -> tuple[str, str, dict[str, Any], list[str]] | None:
+    """Return (domain, service, clean_data, target_entities) for a safe compiled tap_action."""
+    if not isinstance(tap_action, dict):
+        return None
+    action = tap_action.get("action")
+    if action not in ("perform-action", "call-service"):
+        return None
+    raw_service = tap_action.get("perform_action") or tap_action.get("service")
+    if not isinstance(raw_service, str):
+        return None
+    service_name = raw_service.strip().lower()
+    if not _SERVICE_NAME_RE.fullmatch(service_name):
+        return None
+    domain, _, service = service_name.partition(".")
+
+    raw_data = tap_action.get("data")
+    if raw_data is None:
+        clean_data: dict[str, Any] = {}
+    elif isinstance(raw_data, dict):
+        ok, sanitized_data = _sanitize_tap_value(raw_data)
+        if not ok or not isinstance(sanitized_data, dict):
+            return None
+        try:
+            encoded = json.dumps(sanitized_data, separators=(",", ":")).encode("utf-8")
+        except TypeError, ValueError:
+            return None
+        if len(encoded) > _MAX_TAP_ACTION_DATA_BYTES:
+            return None
+        clean_data = sanitized_data
+    else:
+        return None
+
+    has_entity_id = "entity_id" in clean_data
+    explicit_targets: list[str] = []
+    if has_entity_id:
+        parsed_targets = _parse_explicit_entity_ids(clean_data["entity_id"])
+        if parsed_targets is None:
+            return None
+        explicit_targets = parsed_targets
+        clean_data["entity_id"] = parsed_targets[0] if len(parsed_targets) == 1 else parsed_targets
+
+    if domain == "script":
+        if service in _SCRIPT_BLOCKED_SERVICES:
+            return None
+        if service in _SCRIPT_GENERIC_SERVICES:
+            if not explicit_targets or not all(e.partition(".")[0] == "script" for e in explicit_targets):
+                return None
+            return (domain, service, clean_data, explicit_targets)
+        if has_entity_id:
+            return None
+        return (domain, service, clean_data, [f"script.{service}"])
+
+    allowed_services = _TAP_ACTION_ALLOWED_SERVICES.get(domain)
+    if allowed_services is None or service not in allowed_services:
+        return None
+    if not explicit_targets:
+        return None
+    if domain == "homeassistant":
+        if not all(e.partition(".")[0] in _TAP_ACTION_HA_TARGET_DOMAINS for e in explicit_targets):
+            return None
+    elif not all(e.partition(".")[0] == domain for e in explicit_targets):
+        return None
+    return (domain, service, clean_data, explicit_targets)
+
+
+def _merge_raw_action_data(raw: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    """Merge HA tap_action target and data/service_data, rejecting duplicate entity_id sources."""
+    merged: dict[str, Any] = {}
+    for source_key in ("service_data", "data"):
+        raw_source = raw.get(source_key)
+        if raw_source is None:
+            continue
+        if not isinstance(raw_source, dict):
+            return False, {}
+        ok, clean_source = _sanitize_tap_value(raw_source)
+        if not ok or not isinstance(clean_source, dict):
+            return False, {}
+        if "entity_id" in clean_source and "entity_id" in merged:
+            return False, {}
+        merged.update(clean_source)
+
+    raw_target = raw.get("target")
+    if raw_target is not None:
+        if not isinstance(raw_target, dict):
+            return False, {}
+        for key, val in raw_target.items():
+            if not isinstance(key, str) or key != "entity_id":
+                return False, {}
+            if "entity_id" in merged:
+                return False, {}
+            ok, clean_val = _sanitize_tap_value(val)
+            if not ok:
+                return False, {}
+            merged["entity_id"] = clean_val
+    return True, merged
+
+
+def _sanitize_action(
+    raw: Any,
+    *,
+    warnings: list[str] | None = None,
+    seen_warnings: set[str] | None = None,
+) -> dict[str, Any] | None:
     """Extract safe action fields from an HA tap_action or icon_tap_action dict."""
     if not isinstance(raw, dict):
         return None
@@ -82,6 +274,25 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         sanitized["confirmation"] = True
     elif "confirmation" in raw:
         sanitized["confirmation"] = False
+
+    if action in ("perform-action", "call-service"):
+        ok_data, merged_data = _merge_raw_action_data(raw)
+        candidate = dict(sanitized)
+        if ok_data and merged_data:
+            candidate["data"] = merged_data
+        resolved = resolve_compiled_tap_action(candidate) if ok_data else None
+        if resolved is not None:
+            _domain, _service, clean_data, _targets = resolved
+            sanitized["executable"] = True
+            if clean_data:
+                sanitized["data"] = clean_data
+        elif warnings is not None and seen_warnings is not None:
+            svc_label = sanitized.get("perform_action") or sanitized.get("service") or "unknown"
+            _add_warning(
+                warnings,
+                seen_warnings,
+                f"Ignored unsupported or unsafe tap_action service {svc_label!r}",
+            )
     return sanitized
 
 
@@ -440,8 +651,10 @@ def _compile_view_groups(
         added_any = False
         saw_unsupported_entity = False
         card_grid_options = card.get("grid_options")
-        card_tap_action = _sanitize_action(card.get("tap_action"))
-        card_icon_tap_action = _sanitize_action(card.get("icon_tap_action"))
+        card_tap_action = _sanitize_action(card.get("tap_action"), warnings=warnings, seen_warnings=seen_warnings)
+        card_icon_tap_action = _sanitize_action(
+            card.get("icon_tap_action"), warnings=warnings, seen_warnings=seen_warnings
+        )
         card_icon = _clean_text(card.get("icon"), max_len=64)
         card_sparkline = _card_sparkline(card)
 
@@ -468,11 +681,18 @@ def _compile_view_groups(
             name = _clean_text(raw_name, max_len=80)
             icon = _clean_text(raw_icon, max_len=64) if raw_icon is not None else card_icon
             grid_options = raw_grid_options if raw_grid_options is not None else card_grid_options
-            span = _clean_span(grid_options, domain)
-            tap_action = _sanitize_action(raw_tap_action) if raw_tap_action is not None else card_tap_action
-            icon_tap_action = (
-                _sanitize_action(raw_icon_tap_action) if raw_icon_tap_action is not None else card_icon_tap_action
+            tap_action = (
+                _sanitize_action(raw_tap_action, warnings=warnings, seen_warnings=seen_warnings)
+                if raw_tap_action is not None
+                else card_tap_action
             )
+            icon_tap_action = (
+                _sanitize_action(raw_icon_tap_action, warnings=warnings, seen_warnings=seen_warnings)
+                if raw_icon_tap_action is not None
+                else card_icon_tap_action
+            )
+            has_executable_tap = bool(tap_action is not None and tap_action.get("executable") is True)
+            span = _clean_span(grid_options, domain, has_executable_tap_action=has_executable_tap)
             confirm = bool(tap_action is not None and tap_action.get("confirmation") is True)
             sparkline = card_sparkline if domain == "sensor" else None
 
@@ -491,14 +711,18 @@ def _compile_view_groups(
                     flat_tile["confirm"] = True
                 if sparkline is not None:
                     flat_tile["sparkline"] = sparkline
+                if has_executable_tap and tap_action is not None:
+                    flat_tile["tap_action"] = copy.deepcopy(tap_action)
                 kept_flat_tiles.append(flat_tile)
-            elif confirm or sparkline is not None:
+            elif confirm or sparkline is not None or has_executable_tap:
                 for existing in kept_flat_tiles:
                     if existing["entity"] == entity_id:
                         if confirm:
                             existing["confirm"] = True
                         if sparkline is not None and "sparkline" not in existing:
                             existing["sparkline"] = sparkline
+                        if has_executable_tap and "tap_action" not in existing and tap_action is not None:
+                            existing["tap_action"] = copy.deepcopy(tap_action)
                         break
 
             if state_counters["view_items"] < MAX_VIEW_ITEMS:

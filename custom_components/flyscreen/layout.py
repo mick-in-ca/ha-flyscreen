@@ -70,6 +70,7 @@ TILE_SCHEMA = vol.All(
             vol.Optional("confirm"): bool,
             vol.Optional("sparkline"): vol.In(SPARKLINE_TYPES),
             vol.Optional("style"): vol.In(TILE_STYLES),
+            vol.Optional("tap_action"): dict,
         }
     ),
     _validate_tile_domain,

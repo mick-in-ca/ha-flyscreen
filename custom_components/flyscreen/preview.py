@@ -375,6 +375,7 @@ async def ws_command(
         temperature=msg.get("temperature"),
         hvac_mode=msg.get("hvac_mode"),
         value=msg.get("value"),
+        context=connection.context(msg),
     )
     connection.send_result(msg["id"], {"ok": ok})
 
@@ -565,9 +566,23 @@ async def ws_sidebar_command(
     if user is None or (cfg["admin_only"] and not user.is_admin):
         connection.send_error(msg["id"], "unauthorized", "Unauthorized")
         return
-    if not (user.is_admin or user.permissions.check_entity(msg["entity"], POLICY_CONTROL)):
-        connection.send_error(msg["id"], "unauthorized", "Unauthorized to control entity")
-        return
+    if not user.is_admin:
+        if msg.get("action") == "tap_action":
+            if not user.permissions.check_entity(msg["entity"], POLICY_READ):
+                connection.send_error(msg["id"], "unauthorized", "Unauthorized to access entity")
+                return
+            resolved = panel.compiled_tap_action(msg["entity"])
+            if resolved is None:
+                connection.send_result(msg["id"], {"ok": False})
+                return
+            _target_domain, _target_service, _target_data, target_entities = resolved
+            for target_entity in target_entities:
+                if not user.permissions.check_entity(target_entity, POLICY_CONTROL):
+                    connection.send_error(msg["id"], "unauthorized", "Unauthorized to control target entity")
+                    return
+        elif not user.permissions.check_entity(msg["entity"], POLICY_CONTROL):
+            connection.send_error(msg["id"], "unauthorized", "Unauthorized to control entity")
+            return
 
     ok = await panel.async_set(
         msg["entity"],

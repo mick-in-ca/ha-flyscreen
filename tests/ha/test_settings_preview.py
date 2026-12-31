@@ -300,7 +300,7 @@ async def test_bind_dashboard_and_inspect_ws_commands(
                                 "entity": "switch.alert",
                                 "visibility": [{"condition": "state", "entity": "binary_sensor.door", "state": "on"}],
                             },
-                            {"type": "tile", "entity": "camera.front"},
+                            {"type": "tile", "entity": "media_player.tv"},
                             {"type": "markdown", "content": "note"},
                         ],
                     }
@@ -355,7 +355,7 @@ async def test_bind_dashboard_and_inspect_ws_commands(
     assert inspect["dashboard"] == "wall"
     assert inspect["allowed_entities"] == ["light.sofa"]
     assert inspect["condition_entities"] == ["binary_sensor.door"]
-    assert inspect["diagnostics"]["skipped_entities"] == ["camera.front"]
+    assert inspect["diagnostics"]["skipped_entities"] == ["media_player.tv"]
     assert inspect["diagnostics"]["skipped_cards"] == ["markdown"]
     assert inspect["yaml"].startswith("# Compiled from: wall\n")
     parsed = yaml.safe_load(inspect["yaml"])
