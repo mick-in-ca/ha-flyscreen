@@ -183,7 +183,16 @@ class FlyscreenPreviewPanel extends HTMLElement {
         const condEntities = Array.isArray(panel.condition_entities)
           ? panel.condition_entities
           : this._inspectData?.condition_entities || [];
-        if (!tiles.some((t) => t.entity === entityId) && !condEntities.includes(entityId)) return;
+        const widgetEntities = Array.isArray(panel.widget_entities)
+          ? panel.widget_entities
+          : this._inspectData?.widget_entities || [];
+        if (
+          !tiles.some((t) => t.entity === entityId) &&
+          !condEntities.includes(entityId) &&
+          !widgetEntities.includes(entityId)
+        ) {
+          return;
+        }
         this._scheduleRefresh();
       }, 'state_changed');
     } catch {
@@ -317,11 +326,38 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const frame = this.shadowRoot.getElementById('frame');
     if (event.origin !== window.location.origin) return;
     if (!frame || event.source !== frame.contentWindow) return;
-    if (!event.data || event.data.type !== 'flyscreen-command') return;
+    if (!event.data) return;
     if (this._mode !== 'dashboard') return;
     const panel = this._selectedPanel();
+    if (!panel) return;
+
+    if (event.data.type === 'flyscreen-widget-call') {
+      const cmd = event.data.payload;
+      if (!cmd || cmd.type !== 'widget_call') return;
+      let ok = false;
+      try {
+        const res = await this._hass.callWS({
+          type: 'flyscreen/widget_call',
+          entry_id: panel.entry_id,
+          widget: cmd.widget,
+          domain: cmd.domain,
+          service: cmd.service,
+          data: cmd.data && typeof cmd.data === 'object' && !Array.isArray(cmd.data) ? cmd.data : {},
+        });
+        ok = !!res.ok;
+      } catch {
+        ok = false;
+      }
+      frame.contentWindow?.postMessage(
+        { type: 'flyscreen-result', id: cmd.id, ok },
+        window.location.origin,
+      );
+      return;
+    }
+
+    if (event.data.type !== 'flyscreen-command') return;
     const cmd = event.data.payload;
-    if (!panel || !cmd || cmd.type !== 'set') return;
+    if (!cmd || cmd.type !== 'set') return;
     const wsCmd = {
       type: 'flyscreen/command',
       entry_id: panel.entry_id,
@@ -378,6 +414,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
           states: this._mergedStates(),
           trends: panel.trends || {},
           custom_css: panel.custom_css || '',
+          widget_states: panel.widget_states || {},
+          widget_css: panel.widget_css || '',
         },
         window.location.origin,
       );
@@ -651,6 +689,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
       parts.push(`Truncated: ${diag.truncated_count}`);
     }
     parts.push(data.has_custom_css ? 'Custom CSS: Active' : 'Custom CSS: None');
+    if (Array.isArray(data.widgets) && data.widgets.length > 0) {
+      parts.push(`Widgets: ${data.widgets.length}`);
+    }
     parts.forEach((text) => {
       const chip = document.createElement('span');
       chip.className = 'stat-chip';

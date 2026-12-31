@@ -21,6 +21,18 @@ body.has-view-nav { padding-bottom: 76px; }
   align-items: flex-start;
   width: 100%;
 }
+.view-page.is-widget-view {
+  display: block;
+}
+.widget-container {
+  width: 100%;
+  padding: 6px;
+}
+.widget-status {
+  padding: 16px;
+  font-size: 16px;
+  opacity: 0.78;
+}
 .section-col {
   width: 50%;
   padding: 6px;
