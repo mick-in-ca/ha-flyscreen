@@ -263,7 +263,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
         out[tile.entity] = { state: 'unavailable' };
         return;
       }
-      const unavailable = st.state === 'unavailable' || st.state === 'unknown';
+      const unavailable = tile.type === 'scene' || tile.type === 'script'
+        ? st.state === 'unavailable'
+        : (st.state === 'unavailable' || st.state === 'unknown');
       const drawn = {
         state: (tile.type === 'scene' || tile.type === 'script') && !unavailable ? 'ready' : st.state,
       };
@@ -740,6 +742,23 @@ class FlyscreenPreviewPanel extends HTMLElement {
       if (this._disconnected || seq !== this._widgetSeq) return;
       this._widgetsList = Array.isArray(res.widgets) ? res.widgets : [];
       this._widgetsLoaded = true;
+      if (this._widgetSelected && !this._widgetDirty) {
+        const stillExists = this._widgetsList.some((w) => w.name === this._widgetSelected);
+        if (stillExists) {
+          this._renderWidgetsEditor();
+          await this._selectWidget(this._widgetSelected);
+          return;
+        }
+        this._widgetSelected = '';
+        const nameEl = this.shadowRoot.getElementById('widget-name-input');
+        const jsEl = this.shadowRoot.getElementById('widget-js-input');
+        const cssEl = this.shadowRoot.getElementById('widget-css-input');
+        const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+        if (nameEl) nameEl.value = '';
+        if (jsEl) jsEl.value = '';
+        if (cssEl) cssEl.value = '';
+        if (manifestEl) manifestEl.value = '';
+      }
       this._renderWidgetsEditor();
     } catch (err) {
       if (this._disconnected || seq !== this._widgetSeq) return;
@@ -801,18 +820,70 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._renderWidgetsEditor();
   }
 
+  _widgetAllowFromManifest(slug) {
+    const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+    let parsed = null;
+    if (manifestEl) {
+      const rawText = manifestEl.value.trim();
+      if (rawText) {
+        try {
+          const candidate = JSON.parse(rawText);
+          if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+            parsed = candidate;
+          }
+        } catch {
+          parsed = null;
+        }
+      }
+    } else if (slug) {
+      const listed = this._widgetsList.find((w) => w.name === slug);
+      if (listed && listed.manifest && typeof listed.manifest === 'object') {
+        parsed = listed.manifest;
+      }
+    }
+    const cleanList = (val) => (
+      Array.isArray(val)
+        ? val
+          .filter((item) => typeof item === 'string' && /^[a-z0-9_]+\.[a-z0-9_]+$/i.test(item.trim()))
+          .map((item) => item.trim())
+        : []
+    );
+    return {
+      entities: cleanList(parsed?.entities),
+      services: cleanList(parsed?.services),
+    };
+  }
+
   _widgetSnippetText(name) {
     const slug = (name || 'my-widget').trim() || 'my-widget';
-    return [
+    const allow = this._widgetAllowFromManifest(slug);
+    const lines = [
       'widget_views:',
       `  - path: ${slug}`,
       `    title: ${slug}`,
       `    widget: ${slug}`,
       '    config: {}',
       '    allow:',
-      '      entities: []',
-      '      services: []',
-    ].join('\n');
+    ];
+    if (allow.entities.length) {
+      lines.push('      entities:');
+      allow.entities.forEach((eid) => lines.push(`        - ${eid}`));
+    } else {
+      lines.push('      entities: []');
+    }
+    if (allow.services.length) {
+      lines.push('      services:');
+      allow.services.forEach((svc) => lines.push(`        - ${svc}`));
+    } else {
+      lines.push('      services: []');
+    }
+    return lines.join('\n');
+  }
+
+  _updateWidgetSnippet() {
+    const nameEl = this.shadowRoot.getElementById('widget-name-input');
+    const snippetEl = this.shadowRoot.getElementById('widget-snippet');
+    if (snippetEl) snippetEl.textContent = this._widgetSnippetText(nameEl?.value || this._widgetSelected);
   }
 
   _renderWidgetsEditor() {
@@ -1881,7 +1952,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this.shadowRoot.getElementById('widget-delete-btn').addEventListener('click', () => this._deleteWidget());
     this.shadowRoot.getElementById('widget-name-input').addEventListener('input', () => {
       this._widgetDirty = true;
-      this._renderWidgetsEditor();
+      this._updateWidgetSnippet();
     });
     this.shadowRoot.getElementById('widget-js-input').addEventListener('input', () => {
       this._widgetDirty = true;
@@ -1891,6 +1962,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById('widget-manifest-input').addEventListener('input', () => {
       this._widgetDirty = true;
+      this._updateWidgetSnippet();
     });
     this.shadowRoot.getElementById('widget-copy-snippet-btn').addEventListener('click', () => {
       const nameEl = this.shadowRoot.getElementById('widget-name-input');

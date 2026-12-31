@@ -315,11 +315,11 @@ def test_describe_light_dimmable_and_new_domains():
     assert describe(State("binary_sensor.plain", "off", {"device_class": ""})) == {"state": "off"}
     assert describe(State("binary_sensor.plain", "off")) == {"state": "off"}
 
-    # script: ready unless unavailable or unknown
+    # script: ready unless unavailable (never-run scripts/scenes report unknown)
     assert describe(State("script.goodnight", "off")) == {"state": "ready"}
     assert describe(State("script.goodnight", "on")) == {"state": "ready"}
     assert describe(State("script.goodnight", "unavailable")) == {"state": "unavailable"}
-    assert describe(State("script.goodnight", "unknown")) == {"state": "unknown"}
+    assert describe(State("script.goodnight", "unknown")) == {"state": "ready"}
 
     # input_number: value, min, max, step (defaulting to 1.0), and unit
     assert describe(
@@ -675,3 +675,19 @@ async def test_widget_state_cap_supports_large_taskmate_payload(hass, entry):
     assert bundled["sensor.big_widget_0"]["attributes"]["blob"] == "x" * (50 * 1024)
     assert bundled["sensor.big_widget_7"] == {"state": "ok", "attributes": {}, "truncated": True}
     assert len(json.dumps(bundled, separators=(",", ":")).encode("utf-8")) <= MAX_WIDGET_STATES_TOTAL_BYTES + 2048
+
+
+def test_describe_scene_and_script_unknown_stays_ready(hass):
+    """Never-run scenes and scripts report 'unknown' in HA and must stay ready (only unavailable disables)."""
+    from custom_components.flyscreen.panel import describe
+
+    hass.states.async_set("scene.movie_night", "unknown")
+    hass.states.async_set("script.bedtime", "unknown")
+    hass.states.async_set("scene.broken", "unavailable")
+    hass.states.async_set("script.offline", "unavailable")
+
+    assert describe(hass.states.get("scene.movie_night")) == {"state": "ready"}
+    assert describe(hass.states.get("script.bedtime")) == {"state": "ready"}
+    assert describe(hass.states.get("scene.broken")) == {"state": "unavailable"}
+    assert describe(hass.states.get("script.offline")) == {"state": "unavailable"}
+    assert describe(None) == {"state": "unavailable"}

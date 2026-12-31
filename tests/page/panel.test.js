@@ -1877,3 +1877,40 @@ test('camera and alarm_control_panel render read-only status states', () => {
   assert.equal(cam.classList.contains('is-on'), true);
   assert.equal(alarm.classList.contains('is-on'), false);
 });
+
+test('scene and script stay tappable when unknown and only disable on unavailable', () => {
+  const { socket } = connected({
+    type: 'welcome',
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [
+        { entity: 'scene.movie_night', type: 'scene', name: 'Movie night' },
+        { entity: 'script.goodnight', type: 'script', name: 'Goodnight' },
+        { entity: 'scene.broken', type: 'scene', name: 'Broken' },
+      ],
+    },
+    theme: WELCOME.theme,
+    states: {
+      'scene.movie_night': { state: 'unknown' },
+      'script.goodnight': { state: 'unknown' },
+      'scene.broken': { state: 'unavailable' },
+    },
+  });
+
+  const doc = window.document;
+  const movie = doc.querySelector('[data-entity="scene.movie_night"]');
+  const script = doc.querySelector('[data-entity="script.goodnight"]');
+  const broken = doc.querySelector('[data-entity="scene.broken"]');
+
+  assert.equal(movie.disabled, false);
+  assert.equal(movie.querySelector('.state').textContent, 'Tap');
+  assert.equal(script.disabled, false);
+  assert.equal(broken.disabled, true);
+  assert.equal(broken.querySelector('.state').textContent, 'unavailable');
+
+  movie.click();
+  const cmd = socket.last('set');
+  assert.equal(cmd.entity, 'scene.movie_night');
+  assert.equal(cmd.action, 'turn_on');
+});
