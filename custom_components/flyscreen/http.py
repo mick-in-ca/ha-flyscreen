@@ -223,11 +223,12 @@ class ArtView(HomeAssistantView):
         image = await hass.async_add_executor_job(read_art, Path(hass.config.path(DOMAIN)), pack, filename)
         if image is None:
             return web.Response(status=404, text="Not found")
-        # The page asks with ?v=<content hash>, so a cached copy never goes stale.
+        # Only a URL carrying the content hash is safe to cache; a pasted bare one must revalidate.
+        cache = "public, max-age=31536000" if "v" in request.query else "no-cache"
         return web.Response(
             body=image[0],
             content_type=image[1],
-            headers={"Cache-Control": "public, max-age=31536000", "X-Content-Type-Options": "nosniff"},
+            headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff"},
         )
 
 

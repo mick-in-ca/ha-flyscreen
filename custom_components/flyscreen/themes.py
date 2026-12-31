@@ -158,7 +158,7 @@ def _load_one_custom_theme_sync(themes_dir: Path, resolved_themes: Path, theme_i
         if css_text is None:
             _LOGGER.warning("Ignoring Flyscreen theme %s: unreadable or oversized %s.css", theme_id, theme_id)
             return None
-        checked_css, css_warnings = validate_custom_css(css_text)
+        checked_css, css_warnings = validate_custom_css(css_text, allow_art=True)
         if checked_css is None:
             _LOGGER.warning("Ignoring Flyscreen theme %s: invalid CSS (%s)", theme_id, "; ".join(css_warnings))
             return None
@@ -294,7 +294,7 @@ def save_theme_sync(
 
     validated_css = ""
     if css.strip():
-        checked_css, css_warnings = validate_custom_css(css)
+        checked_css, css_warnings = validate_custom_css(css, allow_art=True)
         if checked_css is None:
             raise vol.Invalid("; ".join(css_warnings))
         validated_css = checked_css

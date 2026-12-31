@@ -88,6 +88,9 @@ def scan_art(base_dir: Path) -> dict[str, dict[str, str]]:
 def save_art(base_dir: Path, pack: str, slot: str, data: str) -> dict[str, Any]:
     """Store one base64 PNG, JPEG or WebP image, replacing the slot's old one. Raises vol.Invalid."""
     _check_names(pack, slot)
+    # Base64 is 4/3 the size; refuse before decoding allocates it all.
+    if len(data) > MAX_ART_BYTES * 4 // 3 + 1024:
+        raise vol.Invalid(f"image exceeds maximum size of {MAX_ART_BYTES} bytes")
     try:
         raw = base64.b64decode(data.split(",", 1)[-1] if data.startswith("data:") else data, validate=True)
     except (binascii.Error, ValueError) as err:
@@ -149,6 +152,8 @@ def apply_art(css: str, urls: dict[str, str]) -> str:
     out: list[str] = []
     declaration = ""
     for piece in [*_CSS_PIECE_RE.findall(css), ""]:
+        if piece.startswith("/*"):
+            continue  # A comment mentioning art: must not decide the fate of the next declaration.
         if piece not in ("{", "}", ";", ""):
             declaration += piece
             continue

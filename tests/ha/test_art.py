@@ -10,6 +10,7 @@ from homeassistant.core import Context
 from custom_components.flyscreen.art import apply_art, delete_art, list_art, read_art, save_art, scan_art
 from custom_components.flyscreen.const import DOMAIN, MAX_ART_BYTES
 from custom_components.flyscreen.http import async_serve_page
+from custom_components.flyscreen.overlay import validate_custom_css
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 16
 JPG = b"\xff\xd8\xff" + b"0" * 16
@@ -59,6 +60,9 @@ def test_css_art_references_are_rewritten_or_dropped():
     assert "art:" not in empty
     assert 'url("data:image/png;base64,AA")' in empty
     assert "color: red" in empty
+    commented = 'a { /* url("art:scene") */ color: red }'
+    assert "color: red" in apply_art(commented, {})
+    assert validate_custom_css('a { background: url("art:x") }')[0] is None
 
 
 def test_list_art_names_every_declared_slot(tmp_path):
@@ -93,6 +97,8 @@ async def test_uploaded_art_reaches_panel_and_is_served(hass, entry, tmp_path, h
     response = await client.get(url)
     assert response.status == 200
     assert await response.read() == PNG
+    assert "max-age" in response.headers["Cache-Control"]
+    assert (await client.get(url.split("?")[0])).headers["Cache-Control"] == "no-cache"
     assert (await client.get("/flyscreen/art/occasion-xmas/missing.png")).status == 404
 
     await hass.services.async_call(

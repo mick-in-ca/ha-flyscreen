@@ -337,8 +337,7 @@ def _is_safe_css_url(target: str) -> bool:
     """Allow only safe local /flyscreen/... paths or inline PNG/WebP/SVG data URIs."""
     if not target:
         return False
-    # art:<slot> is rewritten to an uploaded image before serving, and fetches nothing otherwise.
-    if _SAFE_DATA_IMAGE_RE.match(target) or re.fullmatch(r"art:[a-z0-9_-]+", target):
+    if _SAFE_DATA_IMAGE_RE.match(target):
         return True
     if not target.startswith("/flyscreen/") or len(target) <= len("/flyscreen/"):
         return False
@@ -398,8 +397,11 @@ def _extract_css_urls(normalized_css: str) -> tuple[list[str], bool]:
     return targets, False
 
 
-def validate_custom_css(raw_css: str) -> tuple[str | None, list[str]]:
-    """Validate untrusted custom CSS against local-only and XSS/injection rules."""
+def validate_custom_css(raw_css: str, *, allow_art: bool = False) -> tuple[str | None, list[str]]:
+    """Validate untrusted custom CSS against local-only and XSS/injection rules.
+
+    allow_art accepts url("art:<slot>"), only for pack CSS that apply_art rewrites before serving.
+    """
     if not isinstance(raw_css, str):
         return None, ["Custom CSS must be a string"]
 
@@ -437,6 +439,8 @@ def validate_custom_css(raw_css: str) -> tuple[str | None, list[str]]:
     if malformed:
         warnings.append("Custom CSS contains malformed 'url(...)' expression")
     for target in urls:
+        if allow_art and re.fullmatch(r"art:[a-z0-9_-]+", target):
+            continue
         if not _is_safe_css_url(target):
             warnings.append(f"Custom CSS contains disallowed url({target!r})")
 
