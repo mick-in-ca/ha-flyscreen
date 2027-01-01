@@ -698,7 +698,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       '  "Energy":',
       '    sparkline: hourly_line',
       '# entities:',
-      '#   sensor.electricity_cost_this_month:',
+      '#   sensor.energy_cost_this_month:',
       '#     sparkline: daily_bars',
       '',
     ].join('\n');

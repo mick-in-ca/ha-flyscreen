@@ -47,7 +47,7 @@ def _sample_compiled() -> dict:
                         "cards": [
                             {
                                 "type": "sensor",
-                                "entity": "sensor.electricity_cost_this_month",
+                                "entity": "sensor.energy_cost_this_month",
                                 "name": "Grid Cost",
                                 "graph": "line",
                             },
@@ -94,7 +94,7 @@ def test_overlay_schema_accepts_full_valid_document():
             }
         },
         "entities": {
-            "sensor.electricity_cost_this_month": {
+            "sensor.energy_cost_this_month": {
                 "sparkline": "daily_bars",
                 "style": "alert",
                 "confirm": True,
@@ -107,7 +107,7 @@ def test_overlay_schema_accepts_full_valid_document():
     assert validated["version"] == 1
     assert validated["theme"] == "comic"
     assert validated["views"]["home"]["max_columns"] == 2
-    assert validated["entities"]["sensor.electricity_cost_this_month"]["name"] == "Monthly cost"
+    assert validated["entities"]["sensor.energy_cost_this_month"]["name"] == "Monthly cost"
 
 
 @pytest.mark.parametrize(
@@ -361,7 +361,7 @@ def test_apply_overlay_precedence_matching_and_no_allowlist_widening():
                     "span": 2,
                     "name": "Main Sofa",
                 },
-                "sensor.electricity_cost_this_month": {
+                "sensor.energy_cost_this_month": {
                     "sparkline": "none",
                     "style": "alert",
                     "name": "Monthly Cost",
@@ -428,8 +428,8 @@ def test_apply_overlay_precedence_matching_and_no_allowlist_widening():
     assert "confirm" not in tiles_by_id["light.sofa_lamp"]
     assert tiles_by_id["light.sofa_lamp"]["span"] == 2
     assert tiles_by_id["light.sofa_lamp"]["name"] == "Main Sofa"
-    assert "sparkline" not in tiles_by_id["sensor.electricity_cost_this_month"]
-    assert tiles_by_id["sensor.electricity_cost_this_month"]["style"] == "alert"
+    assert "sparkline" not in tiles_by_id["sensor.energy_cost_this_month"]
+    assert tiles_by_id["sensor.energy_cost_this_month"]["style"] == "alert"
     assert tiles_by_id["sensor.solar_power"]["sparkline"] == "hourly_line"
 
     # Matched vs unmatched rules recorded accurately
@@ -439,7 +439,7 @@ def test_apply_overlay_precedence_matching_and_no_allowlist_widening():
     assert "section: blinds" in applied["matched_rules"]
     assert "section: Energy" in applied["matched_rules"]
     assert "entity: light.sofa_lamp" in applied["matched_rules"]
-    assert "entity: sensor.electricity_cost_this_month" in applied["matched_rules"]
+    assert "entity: sensor.energy_cost_this_month" in applied["matched_rules"]
     assert "entity: sensor.solar_power" in applied["matched_rules"]
 
     assert "view: missing_view" in applied["unmatched_rules"]
@@ -477,7 +477,7 @@ def test_export_recipe_scrubs_all_personal_identifiers_consistently():
             "views": {"home": {"max_columns": 2}, "private_office": {"max_columns": 1}},
             "sections": {"Blinds": {"layout": "chips"}, "Doors": {"style": "alert"}},
             "entities": {
-                "sensor.electricity_cost_this_month": {
+                "sensor.energy_cost_this_month": {
                     "sparkline": "daily_bars",
                     "name": "Mike Monthly Bill",
                 },
@@ -501,7 +501,7 @@ def test_export_recipe_scrubs_all_personal_identifiers_consistently():
     for leaked in (
         "living_blinds",
         "sofa_lamp",
-        "electricity_cost_this_month",
+        "energy_cost_this_month",
         "solar_power",
         "front_door",
         "Family Room",

@@ -1206,27 +1206,27 @@ def test_compile_executable_tap_actions_and_reject_unsafe():
                                 "name": "Living",
                                 "tap_action": {
                                     "action": "perform-action",
-                                    "perform_action": "script.aircon_living",
+                                    "perform_action": "script.living_heating",
                                 },
                             },
                             {
                                 "type": "tile",
-                                "entity": "binary_sensor.aircon_bedrooms",
-                                "name": "Bedrooms",
+                                "entity": "binary_sensor.upstairs_heating",
+                                "name": "Upstairs",
                                 "tap_action": {
                                     "action": "perform-action",
                                     "perform_action": "script.turn_on",
-                                    "target": {"entity_id": "script.aircon_bedrooms_on"},
+                                    "target": {"entity_id": "script.upstairs_heating_on"},
                                 },
                             },
                             {
                                 "type": "tile",
-                                "entity": "climate.panasonic",
+                                "entity": "climate.heat_pump",
                                 "name": "All off",
                                 "tap_action": {
                                     "action": "perform-action",
                                     "perform_action": "climate.turn_off",
-                                    "target": {"entity_id": ["climate.panasonic", "climate.living"]},
+                                    "target": {"entity_id": ["climate.heat_pump", "climate.living"]},
                                     "confirmation": True,
                                 },
                             },
@@ -1305,17 +1305,17 @@ def test_compile_executable_tap_actions_and_reject_unsafe():
     # Climate with executable tap_action defaults to compact 1-col (no forced span=2)
     assert "span" not in by_entity["climate.living"]
     assert by_entity["climate.living"]["tap_action"]["executable"] is True
-    assert by_entity["climate.living"]["tap_action"]["perform_action"] == "script.aircon_living"
+    assert by_entity["climate.living"]["tap_action"]["perform_action"] == "script.living_heating"
 
-    assert by_entity["binary_sensor.aircon_bedrooms"]["tap_action"]["executable"] is True
-    assert by_entity["binary_sensor.aircon_bedrooms"]["tap_action"]["data"] == {
-        "entity_id": "script.aircon_bedrooms_on"
+    assert by_entity["binary_sensor.upstairs_heating"]["tap_action"]["executable"] is True
+    assert by_entity["binary_sensor.upstairs_heating"]["tap_action"]["data"] == {
+        "entity_id": "script.upstairs_heating_on"
     }
 
-    assert by_entity["climate.panasonic"]["confirm"] is True
-    assert by_entity["climate.panasonic"]["tap_action"]["executable"] is True
-    assert by_entity["climate.panasonic"]["tap_action"]["data"] == {
-        "entity_id": ["climate.panasonic", "climate.living"]
+    assert by_entity["climate.heat_pump"]["confirm"] is True
+    assert by_entity["climate.heat_pump"]["tap_action"]["executable"] is True
+    assert by_entity["climate.heat_pump"]["tap_action"]["data"] == {
+        "entity_id": ["climate.heat_pump", "climate.living"]
     }
 
     assert by_entity["switch.legacy"]["tap_action"]["executable"] is True
