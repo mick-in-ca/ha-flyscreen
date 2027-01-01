@@ -538,6 +538,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const modeSel = this.shadowRoot.getElementById('color-mode-select');
     const seasonSel = this.shadowRoot.getElementById('season-select');
     const effectsSel = this.shadowRoot.getElementById('effects-select');
+    const characterSel = this.shadowRoot.getElementById('character-select');
 
     if (select) {
       select.replaceChildren();
@@ -602,6 +603,17 @@ class FlyscreenPreviewPanel extends HTMLElement {
       seasonSel.value = panel.settings.season || 'auto';
     }
     if (panel && effectsSel) effectsSel.value = panel.settings.effects || 'on';
+    if (panel && characterSel) {
+      // The first option (none) is fixed; the rest are the installed characters.
+      while (characterSel.options.length > 1) characterSel.remove(1);
+      (panel.available_characters || []).forEach((item) => {
+        const opt = document.createElement('option');
+        opt.value = item.id;
+        opt.textContent = `Character: ${item.name}`;
+        characterSel.appendChild(opt);
+      });
+      characterSel.value = panel.settings.character || 'none';
+    }
 
     this._renderSidebarControls(panel);
     this._renderDashboardSelect();
@@ -2096,6 +2108,11 @@ class FlyscreenPreviewPanel extends HTMLElement {
                 <option value="off">Effects: Off</option>
               </select>
             </div>
+            <div class="row">
+              <select id="character-select" aria-label="Character">
+                <option value="none">Character: None</option>
+              </select>
+            </div>
           </div>
           <div class="section">
             <span class="label">HA Sidebar</span>
@@ -2434,6 +2451,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById('effects-select').addEventListener('change', (e) => {
       this._setAppearance({ effects: e.target.value });
+    });
+    this.shadowRoot.getElementById('character-select').addEventListener('change', (e) => {
+      this._setAppearance({ character: e.target.value });
     });
     this.shadowRoot.getElementById('sidebar-enabled').addEventListener('change', () => {
       this._sidebarDirty = true;

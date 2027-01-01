@@ -6,7 +6,9 @@ body .character-dollhouse {
   background-size: 160px 80px;
   padding-bottom: 86px;
 }
-body .character-dollhouse .fs-title { color: #d63f7a; }
+body .character-dollhouse .fs-title,
+body .character-dollhouse .section-heading { color: #d63f7a; }
+body .character-dollhouse .tile.is-on { border-color: #d63f7a; }
 body .character-dollhouse .fs-bar-fill { background: #d63f7a; }
 body .character-dollhouse .fs-card,
 body .character-dollhouse .fs-btn { border-radius: 16px; }

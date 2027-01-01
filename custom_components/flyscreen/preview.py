@@ -17,6 +17,7 @@ from homeassistant.util.hass_dict import HassKey
 from .art import delete_art, list_art, save_art
 from .const import (
     COLOR_MODES,
+    CONF_CHARACTER,
     CONF_COLOR_MODE,
     CONF_EFFECTS,
     CONF_SEASON,
@@ -136,6 +137,7 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "art": welcome.get("art", {}),
         "available_themes": welcome.get("available_themes", []),
         "available_occasions": panel.available_occasions(),
+        "available_characters": panel.available_characters(),
         "settings": welcome["settings"],
         "page_version": welcome["page_version"],
         "states": welcome["states"],
@@ -261,6 +263,7 @@ def ws_set_theme(
         vol.Optional(CONF_COLOR_MODE): vol.In(COLOR_MODES),
         vol.Optional(CONF_SEASON): vol.All(str, vol.Length(max=64)),
         vol.Optional(CONF_EFFECTS): vol.In(EFFECT_MODES),
+        vol.Optional(CONF_CHARACTER): vol.All(str, vol.Length(max=64)),
     }
 )
 @websocket_api.callback
@@ -269,7 +272,7 @@ def ws_set_appearance(
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Update theme, color mode, season or effects and push live to connected panels."""
+    """Update theme, color mode, season, effects or character and push live to connected panels."""
     entry = hass.config_entries.async_get_entry(msg["entry_id"])
     if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
         connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
@@ -281,7 +284,11 @@ def ws_set_appearance(
     if CONF_SEASON in msg and not panel.has_season(msg[CONF_SEASON]):
         connection.send_error(msg["id"], "unknown_season", f"Occasion {msg[CONF_SEASON]!r} is not installed")
         return
-    changes = {key: msg[key] for key in (CONF_THEME, CONF_COLOR_MODE, CONF_SEASON, CONF_EFFECTS) if key in msg}
+    if CONF_CHARACTER in msg and msg[CONF_CHARACTER] not in panel.character_options:
+        connection.send_error(msg["id"], "unknown_character", f"Character {msg[CONF_CHARACTER]!r} is not installed")
+        return
+    keys = (CONF_THEME, CONF_COLOR_MODE, CONF_SEASON, CONF_EFFECTS, CONF_CHARACTER)
+    changes = {key: msg[key] for key in keys if key in msg}
     if changes:
         panel.async_update_settings(**changes)
     connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
@@ -541,7 +548,7 @@ def ws_sidebar_panel(
             filtered_views = _filter_views_for_read(layout["views"], can_read, panel=panel)
             filtered_layout["views"] = filtered_views
             if not any(isinstance(v, dict) and isinstance(v.get("widget"), str) for v in filtered_views):
-                widget_css = ""
+                widget_css = panel.default_character_css()
                 widget_urls = {}
         layout = filtered_layout
         condition_entities = [entity_id for entity_id in condition_entities if can_read(entity_id)]

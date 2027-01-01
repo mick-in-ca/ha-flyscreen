@@ -60,6 +60,7 @@ from .const import (
     BUILTIN_THEMES,
     COLOR_MODES,
     CONF_BRIGHTNESS,
+    CONF_CHARACTER,
     CONF_COLOR_MODE,
     CONF_DASHBOARD,
     CONF_EFFECTS,
@@ -93,6 +94,7 @@ from .const import (
     MAX_WIDGET_ENTITIES,
     MAX_WIDGET_STATE_BYTES,
     MAX_WIDGET_STATES_TOTAL_BYTES,
+    NO_CHARACTER,
     SEASON_MODES,
     SPARKLINE_TYPES,
     TIMING_KINDS,
@@ -859,6 +861,9 @@ class Panel:
         season = opts.get(CONF_SEASON, DEFAULT_SEASON)
         if not self.has_season(season):
             season = DEFAULT_SEASON
+        character = opts.get(CONF_CHARACTER, NO_CHARACTER)
+        if character not in self._characters:
+            character = NO_CHARACTER
         effects = opts.get(CONF_EFFECTS, DEFAULT_EFFECTS)
         if effects not in EFFECT_MODES:
             effects = DEFAULT_EFFECTS
@@ -869,6 +874,7 @@ class Panel:
             CONF_SEASON: season,
             "effective_season": self._effective_season(season),
             CONF_EFFECTS: effects,
+            CONF_CHARACTER: character,
             CONF_BRIGHTNESS: _safe_int(opts.get(CONF_BRIGHTNESS), DEFAULT_BRIGHTNESS),
             CONF_IDLE_TIMEOUT: _safe_int(opts.get(CONF_IDLE_TIMEOUT), DEFAULT_IDLE_TIMEOUT),
             CONF_WAKE_SENSOR: str(opts.get(CONF_WAKE_SENSOR, "")),
@@ -1257,7 +1263,10 @@ class Panel:
             key: {**pack, "css": self._with_art(pack["css"], f"character-{key}")}
             for key, pack in self._characters.items()
         }
-        merged_views, character_css = apply_characters(merged_views, characters)
+        merged_views, character_css = apply_characters(merged_views, characters, effective_settings[CONF_CHARACTER])
+        if effective_settings[CONF_CHARACTER] != NO_CHARACTER:
+            # In the layout, not only the settings, so that previews redraw when it changes.
+            layout_payload["character"] = effective_settings[CONF_CHARACTER]
         if merged_views:
             layout_payload["views"] = merged_views
         payload: dict[str, Any] = {
@@ -1347,8 +1356,21 @@ class Panel:
             self._subscribe_sun()
         if CONF_SEASON in effective_changes:
             self._subscribe_season()
-        self._broadcast(self._settings_message())
+        # A settings message cannot redraw screens or carry character CSS.
+        redraw = CONF_CHARACTER in effective_changes
+        self._broadcast(self.welcome_payload() if redraw else self._settings_message())
         self._async_notify()
+
+    @property
+    def character_options(self) -> list[str]:
+        """Return "none" and the ID of every installed character."""
+        return [NO_CHARACTER, *sorted(self._characters)]
+
+    def default_character_css(self) -> str:
+        """Return the CSS of the panel's own character, or "" when it has none."""
+        character = self.settings[CONF_CHARACTER]
+        pack = self._characters.get(character)
+        return self._with_art(pack["css"], f"character-{character}") if pack else ""
 
     def has_season(self, season: Any) -> bool:
         """Return True for "auto", "off" or the ID of an installed occasion."""
@@ -1362,6 +1384,10 @@ class Panel:
     def available_occasions(self) -> list[dict[str, str]]:
         """Return the ID and name of every installed occasion."""
         return [{"id": key, "name": pack["name"]} for key, pack in sorted(self._occasions.items())]
+
+    def available_characters(self) -> list[dict[str, str]]:
+        """Return the ID and name of every installed character."""
+        return [{"id": key, "name": pack["name"]} for key, pack in sorted(self._characters.items())]
 
     def _effective_season(self, setting: str) -> str:
         """Return the occasion to show: the setting itself, or for "auto" the one scheduled now."""

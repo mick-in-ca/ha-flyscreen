@@ -90,6 +90,45 @@ def test_apply_characters_only_touches_widget_views_that_name_one(tmp_path):
     assert "dollhouse" not in css
 
 
+def test_apply_characters_gives_the_panel_character_to_views_that_name_none(tmp_path):
+    """A view's own character wins, and the panel's CSS is returned even with no widget view."""
+    catalog = load_catalog(tmp_path, CHARACTER)
+    views = [{"widget": "w", "config": {}}, {"widget": "w", "config": {"character": "ninja"}}]
+    result, css = apply_characters(views, catalog, "dollhouse")
+    assert [view["character"]["id"] for view in result] == ["dollhouse", "ninja"]
+    assert "/* dollhouse:" in css and "/* ninja:" in css
+    assert "/* dollhouse:" in apply_characters([], catalog, "dollhouse")[1]
+    empty = [{"widget": "w", "config": {"character": None}}]
+    assert apply_characters(empty, catalog, "dollhouse")[0][0]["character"]["id"] == "dollhouse"
+
+
+async def test_panel_character_setting(hass, entry):
+    """Choosing a character sends it, and its CSS, to the panel's screens."""
+    panel = entry.runtime_data
+    assert panel.settings["character"] == "none"
+    assert "character" not in panel.welcome_payload()["layout"]
+    assert panel.character_options == ["none", "dollhouse", "ninja"]
+
+    panel.async_update_settings(character="ninja")
+    welcome = panel.welcome_payload()
+    assert welcome["layout"]["character"] == "ninja"
+    assert ".character-ninja" in welcome["widget_css"]
+    assert ".character-ninja" in panel.default_character_css()
+
+
+async def test_preview_sets_and_lists_characters(hass, entry, hass_ws_client):
+    """The preview page's picker sets an installed character and refuses any other."""
+    client = await hass_ws_client(hass)
+    message = {"type": "flyscreen/set_appearance", "entry_id": entry.entry_id}
+    await client.send_json_auto_id({**message, "character": "ninja"})
+    result = (await client.receive_json())["result"]
+    assert result["settings"]["character"] == "ninja"
+    assert [item["id"] for item in result["available_characters"]] == ["dollhouse", "ninja"]
+
+    await client.send_json_auto_id({**message, "character": "nobody"})
+    assert (await client.receive_json())["error"]["code"] == "unknown_character"
+
+
 async def test_character_services_and_ws(hass, entry, tmp_path, hass_ws_client, hass_admin_user):
     """An admin can save, list and delete characters by service and WebSocket."""
     hass.config.config_dir = str(tmp_path)
