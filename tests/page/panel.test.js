@@ -179,6 +179,19 @@ test('long sensor readings are shortened without hiding small ones', () => {
   assert.equal(window.document.querySelector('.tile-sensor .state').textContent, '0.004 kWh');
 });
 
+test('a cover chip leaves out the position to stay narrow', () => {
+  connected({
+    ...WELCOME,
+    layout: {
+      tiles: [{ entity: 'cover.study', type: 'cover', name: 'Study' }],
+      views: [{ sections: [{ groups: [{ layout: 'chips', items: [{ entity: 'cover.study', type: 'cover', name: 'Study' }] }] }] }],
+    },
+    states: { 'cover.study': { state: 'open', position: 100 } },
+  });
+
+  assert.equal(window.document.querySelector('.chip-state').textContent, 'open');
+});
+
 test('climate confirms tap_result only when target temperature matches', async () => {
   const { socket } = connected({
     type: 'welcome',
