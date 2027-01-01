@@ -689,3 +689,57 @@ test('widget page form keeps missing values, clears colours and recovers from fa
   await el._loadWidgetPages();
   assert.match(byId('pages-error').textContent, /bad yaml/);
 });
+
+test('make-your-own forms save a theme and a character and put them to use', async () => {
+  const win = bootPreview();
+  const el = win.document.createElement('flyscreen-preview-panel');
+  const sent = [];
+  const panel = {
+    entry_id: 'entry-1',
+    title: 'Hall panel',
+    viewport: { width: 1280, height: 800 },
+    layout: { version: 1, theme: 'minimal', tiles: [] },
+    settings: {},
+    states: {},
+    available_themes: [{ id: 'sea', name: 'Sea' }],
+    available_characters: [],
+    sidebar: { enabled: false },
+  };
+  el.hass = {
+    connection: { subscribeEvents: async () => () => {} },
+    states: {},
+    callWS: async (msg) => {
+      sent.push(msg);
+      if (msg.type === 'flyscreen/panels') return { panels: [panel] };
+      if (msg.type === 'flyscreen/dashboards') return { dashboards: [] };
+      return panel;
+    },
+  };
+  win.document.body.appendChild(el);
+  const tick = () => new Promise((resolve) => { setTimeout(resolve, 10); });
+  await tick();
+  const byId = (id) => el.shadowRoot.getElementById(id);
+  const last = (type) => sent.filter((m) => m.type === type).pop();
+
+  byId('make-theme').click();
+  byId('make-theme-save').click();
+  assert.equal(last('flyscreen/save_theme'), undefined, 'a name is required');
+  byId('make-theme-name').value = 'Sea';
+  byId('make-theme-accent').value = '#ffffff';
+  byId('make-theme-save').click();
+  await tick();
+  assert.equal(last('flyscreen/save_theme').theme_id, 'sea-2', 'an existing theme is not overwritten');
+  assert.match(last('flyscreen/save_theme').css, /body\.theme-sea-2\[class\] \.tile\.is-on.*color: #111111/);
+  assert.equal(last('flyscreen/set_appearance').theme, 'sea-2');
+  assert.equal(byId('theme-maker').firstChild, null);
+
+  byId('make-character').click();
+  byId('make-character-name').value = 'Space Cadet';
+  byId('make-character-ranks').value = 'Cadet, , Captain';
+  byId('make-character-save').click();
+  await tick();
+  const saved = last('flyscreen/save_pack');
+  assert.equal(saved.pack_id, 'space-cadet');
+  assert.deepEqual(JSON.parse(saved.data).ranks, ['Cadet', 'Captain']);
+  assert.equal(last('flyscreen/set_appearance').character, 'space-cadet');
+});

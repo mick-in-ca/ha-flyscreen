@@ -875,9 +875,14 @@ class FlyscreenPreviewPanel extends HTMLElement {
         root.append(clear);
       }
       if (setting.type === 'character') {
-        const own = el('button', { type: 'button', className: 'link' }, '+ Your own character');
-        own.addEventListener('click', () => this._openMode('character'));
-        root.append(own);
+        const own = el('button', { type: 'button', className: 'link', id: `${id}-own` }, '+ Your own character');
+        const maker = el('div', { className: 'field' });
+        own.addEventListener('click', () => this._toggleMaker(maker, 'character', (made, name) => {
+          input.append(new Option(name, made));
+          input.value = made;
+          return save();
+        }));
+        root.append(own, maker);
       }
     });
     if (!widget.settings.length) {
@@ -983,6 +988,111 @@ class FlyscreenPreviewPanel extends HTMLElement {
       }
     });
     return this._pageSave;
+  }
+
+  /**
+   * Opens or closes a "Make your own" form under the control it belongs to.
+   * @param {HTMLElement} host Container the form is drawn in.
+   * @param {string} kind 'theme' or 'character'.
+   * @param {Function} use Called with the new ID and name to put it into use.
+   */
+  _toggleMaker(host, kind, use) {
+    if (host.firstChild) {
+      host.replaceChildren();
+      return;
+    }
+    const inputs = {};
+    MAKERS[kind].fields.forEach((field) => {
+      const label = Object.assign(document.createElement('label'), { className: 'field' });
+      const input = document.createElement(field.options ? 'select' : 'input');
+      (field.options || []).forEach(([value, text]) => input.append(new Option(text, value)));
+      if (!field.options) input.type = field.type || 'text';
+      input.id = `make-${kind}-${field.key}`;
+      input.value = field.value;
+      inputs[field.key] = input;
+      label.append(Object.assign(document.createElement('span'), { className: 'hint', textContent: field.label }), input);
+      host.append(label);
+    });
+    const create = Object.assign(document.createElement('button'), {
+      type: 'button', id: `make-${kind}-save`, textContent: `Create ${kind}`,
+    });
+    create.addEventListener('click', async () => {
+      const values = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
+      if (!values.name) {
+        this._setNotice('Give it a name first.', true);
+        inputs.name.focus();
+        return;
+      }
+      create.disabled = true;
+      try {
+        const id = await this._createPack(kind, values);
+        host.replaceChildren();
+        await use(id, values.name);
+      } catch (err) {
+        create.disabled = false;
+        this._setNotice(err.message || `Could not create the ${kind}.`, true);
+      }
+    });
+    const full = Object.assign(document.createElement('button'), {
+      type: 'button', className: 'link', textContent: 'More control: open the editor',
+    });
+    full.addEventListener('click', () => this._openMode(kind === 'theme' ? 'themes' : 'character'));
+    host.append(create, full);
+    inputs.name.focus();
+  }
+
+  /**
+   * Saves a theme or character built from the short form.
+   * @param {string} kind 'theme' or 'character'.
+   * @param {Object<string, string>} v Form values by field key.
+   * @returns {Promise<string>} The new ID.
+   */
+  async _createPack(kind, v) {
+    const panel = this._selectedPanel();
+    const known = kind === 'theme' ? panel.available_themes : panel.available_characters;
+    const id = freeId(v.name, (known || []).map((item) => item.id));
+    if (kind === 'theme') {
+      // [class] outranks the base theme's light-mode rules without needing !important.
+      const at = `body.theme-${id}[class]`;
+      await this._hass.callWS({
+        type: 'flyscreen/save_theme',
+        theme_id: id,
+        name: v.name,
+        base: v.base,
+        css: [
+          `${at} { background: ${v.background}; color: ${v.text}; }`,
+          `${at} .tile, ${at} .chip, ${at} .fs-card, ${at} .view-nav-btn, ${at} .pop-btn, ${at} .pop-close, `
+            + `${at} .drawer-btn { background: ${v.card}; color: ${v.text}; }`,
+          `${at} .tile .state { color: ${v.text}; }`,
+          `${at} .section, ${at} .view-nav, ${at} .pop, ${at} .drawer { background: ${v.background}; color: ${v.text}; }`,
+          `${at} .tile-icon { background: transparent; color: inherit; }`,
+          `${at} .tile.is-on, ${at} .chip.is-on, ${at} .view-nav-btn.is-active { background: ${v.accent}; `
+            + `border-color: ${v.accent}; color: ${readableOn(v.accent)}; }`,
+          `${at} .tile.is-on .state { color: ${readableOn(v.accent)}; }`,
+        ].join('\n'),
+      });
+      return id;
+    }
+    const list = (text) => text.split(',').map((item) => item.trim()).filter(Boolean);
+    const at = `body .character-${id}`;
+    await this._hass.callWS({
+      type: 'flyscreen/save_pack',
+      kind: 'character',
+      pack_id: id,
+      name: v.name,
+      css: [
+        `${at} .fs-title, ${at} .section-heading { color: ${v.accent}; }`,
+        `${at} .tile.is-on { border-color: ${v.accent}; }`,
+        `${at} .fs-bar-fill { background: ${v.accent}; }`,
+      ].join('\n'),
+      data: JSON.stringify({
+        accent: v.accent,
+        words: { title: v.title, empty: v.empty },
+        ranks: list(v.ranks),
+        celebrations: list(v.cheers),
+      }),
+    });
+    return id;
   }
 
   _closeMenu() {
@@ -2504,6 +2614,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
               <span class="label">Theme</span>
               <div id="theme-buttons" class="choices"></div>
               <button id="make-theme" type="button" class="link">+ Make your own theme</button>
+              <div id="theme-maker" class="field"></div>
             </div>
             <div class="field">
               <span class="label">Light or dark</span>
@@ -2512,6 +2623,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
             <div class="field">
               <span class="label">Decoration</span>
               <div id="decor-choices" class="choices"></div>
+              <button id="make-character" type="button" class="link">+ Make your own character</button>
+              <div id="character-maker" class="field"></div>
             </div>
             <label class="field"><span class="label">Holiday decorations</span><select id="season-select"></select></label>
             <label class="check-row"><span>Animations</span><input id="effects-toggle" type="checkbox"></label>
@@ -2723,6 +2836,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._viewPath = '';
       this._adding = false;
       this._widgetPages = { widgets: [], pages: [], error: '' };
+      ['theme-maker', 'character-maker'].forEach((id) => this.shadowRoot.getElementById(id).replaceChildren());
       this._loadWidgetPages();
       this._inspectData = null;
       this._inspectError = '';
@@ -2744,7 +2858,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const on = (id, type, handler) => this.shadowRoot.getElementById(id).addEventListener(type, handler);
     on('mode-preview', 'click', () => this._openMode('preview'));
     Object.keys(ADVANCED_TITLES).forEach((mode) => on(`mode-${mode}`, 'click', () => this._openMode(mode)));
-    on('make-theme', 'click', () => this._openMode('themes'));
+    on('make-theme', 'click', () => this._toggleMaker(
+      this.shadowRoot.getElementById('theme-maker'), 'theme', (id) => this._setAppearance({ theme: id }),
+    ));
+    on('make-character', 'click', () => this._toggleMaker(
+      this.shadowRoot.getElementById('character-maker'), 'character', (id) => this._setAppearance({ character: id }),
+    ));
     on('pictures-btn', 'click', () => this._openMode('art'));
     on('share-btn', 'click', async () => {
       await this._openMode('inspect');
@@ -2898,6 +3017,49 @@ function formatDuration(seconds) {
   if (seconds < 60) return `${seconds} seconds`;
   const minutes = seconds / 60;
   return minutes === 1 ? '1 minute' : `${Math.round(minutes * 10) / 10} minutes`;
+}
+
+/* The short forms behind "Make your own"; the full editors remain for anything finer. */
+const MAKERS = {
+  theme: {
+    fields: [
+      { key: 'name', label: 'Name', value: '' },
+      { key: 'base', label: 'Start from', value: 'minimal', options: [['minimal', 'Minimal'], ['comic', 'Comic']] },
+      { key: 'background', label: 'Background', type: 'color', value: '#101522' },
+      { key: 'card', label: 'Buttons', type: 'color', value: '#1d2436' },
+      { key: 'text', label: 'Text', type: 'color', value: '#f4f1ea' },
+      { key: 'accent', label: 'Switched on', type: 'color', value: '#ffb81c' },
+    ],
+  },
+  character: {
+    fields: [
+      { key: 'name', label: 'Name', value: '' },
+      { key: 'accent', label: 'Colour', type: 'color', value: '#2f7fd1' },
+      { key: 'title', label: 'Heading ({name} is the child\'s name)', value: "{name}'s corner" },
+      { key: 'empty', label: 'When everything is done', value: 'All done!' },
+      { key: 'ranks', label: 'Ranks, lowest first, separated by commas', value: 'Beginner, Helper, Expert' },
+      { key: 'cheers', label: 'Cheers, separated by commas', value: 'Well done!, Great job!' },
+    ],
+  },
+};
+
+/** Picks black or white, whichever reads better on a #rrggbb colour. */
+function readableOn(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return r * 299 + g * 587 + b * 114 > 128000 ? '#111111' : '#ffffff';
+}
+
+/**
+ * Makes a pack ID from a display name, numbered if it is already taken.
+ * @param {string} name Name the user typed.
+ * @param {string[]} taken IDs in use.
+ * @returns {string} A lowercase slug.
+ */
+function freeId(name, taken) {
+  const stem = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 56) || 'custom';
+  let id = stem;
+  for (let n = 2; taken.includes(id) || id === 'none'; n += 1) id = `${stem}-${n}`;
+  return id;
 }
 
 /* Kinds of user-editable pack. cssScope is the body or container class their CSS targets. */
