@@ -27,6 +27,7 @@ from .panel import (
 from .preview import async_remove_sidebar_panel, async_setup_preview, async_sync_sidebar_panel
 from .services import async_setup_services
 from .themes import async_load_theme_catalog
+from .widget_pages import subentry_widget_views
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -153,6 +154,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
     await panel.async_load_packs()
     entry.runtime_data = panel
     entry.async_on_unload(panel.async_start())
+    pages = subentry_widget_views(entry)
+
+    async def _async_entry_updated(hass: HomeAssistant, entry: FlyscreenConfigEntry) -> None:
+        """Redraw the panel when a widget page is added, changed or removed."""
+        nonlocal pages
+        # Settings changes update the entry too, and the panel already pushes those itself.
+        if (now := subentry_widget_views(entry)) != pages:
+            pages = now
+            await panel.async_reload_overlay()
+
+    entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await async_sync_sidebar_panel(hass, entry)
     return True

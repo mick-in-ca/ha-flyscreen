@@ -28,9 +28,11 @@ from .const import (
     MAX_WIDGET_JS_BYTES,
     MAX_WIDGET_MANIFEST_BYTES,
     MAX_WIDGET_SERVICES,
+    MAX_WIDGET_SETTINGS,
     MAX_WIDGET_VIEWS,
     SPARKLINE_TYPES,
     TILE_STYLES,
+    WIDGET_SETTING_TYPES,
     WIDGETS_DIR,
 )
 from .layout import LAYOUT_DIR, LAYOUT_SCHEMA, VIEW_SCHEMA
@@ -258,16 +260,66 @@ def _art_slots(value: Any) -> list[dict[str, Any]]:
     return unique_art_slots(value)
 
 
-WIDGET_MANIFEST_SCHEMA = vol.Schema(
+def _widget_setting(value: Any) -> dict[str, Any]:
+    """Validate one form field a widget declares; only `select` takes options, and it needs them."""
+    setting = _WIDGET_SETTING_SCHEMA(value)
+    if (setting["type"] == "select") != bool(setting.get("options")):
+        raise vol.Invalid("options are required for select settings and not allowed otherwise")
+    values = [option["value"] for option in setting.get("options", [])]
+    if len(set(values)) != len(values):
+        raise vol.Invalid("select option values must be unique")
+    return setting
+
+
+def _widget_settings(value: Any) -> list[dict[str, Any]]:
+    """Validate the form fields, whose keys must differ because each writes one config key."""
+    if not isinstance(value, list) or len(value) > MAX_WIDGET_SETTINGS:
+        raise vol.Invalid(f"settings must be a list of at most {MAX_WIDGET_SETTINGS}")
+    settings = [_widget_setting(item) for item in value]
+    for field in ("key", "label"):
+        # Labels name the fields of Home Assistant's form, so they must differ too.
+        if len({setting[field] for setting in settings}) != len(settings):
+            raise vol.Invalid(f"setting {field}s must be unique")
+    if any(setting["label"] == "title" for setting in settings):
+        raise vol.Invalid("the label 'title' is taken by the page name field")
+    return settings
+
+
+_WIDGET_SETTING_SCHEMA = vol.Schema(
     {
-        vol.Optional("version"): vol.All(_strict_int, vol.In((1,))),
-        vol.Optional("name"): _clean_text(80),
-        vol.Optional("description"): _clean_text(256),
-        vol.Optional("art_slots"): _art_slots,
-        vol.Optional("entities"): vol.All([cv.entity_id], vol.Length(max=MAX_WIDGET_ENTITIES)),
-        vol.Optional("services"): vol.All([_valid_service_name], vol.Length(max=MAX_WIDGET_SERVICES)),
+        vol.Required("key"): vol.Match(r"^[a-z][a-z0-9_]{0,31}$"),
+        vol.Required("type"): vol.In(WIDGET_SETTING_TYPES),
+        vol.Required("label"): _clean_text(80),
+        vol.Optional("options"): vol.All(
+            [{vol.Required("value"): _clean_text(64), vol.Required("label"): _clean_text(80)}],
+            vol.Length(max=32),
+        ),
     },
     extra=vol.PREVENT_EXTRA,
+)
+
+
+def _entities_or_toggles(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Reject a manifest whose entity list would strip what its own toggle picker grants."""
+    if "entities" in manifest and any(item["type"] == "toggles" for item in manifest.get("settings", [])):
+        raise vol.Invalid("a widget with a toggles setting must not also limit entities")
+    return manifest
+
+
+WIDGET_MANIFEST_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Optional("settings"): _widget_settings,
+            vol.Optional("version"): vol.All(_strict_int, vol.In((1,))),
+            vol.Optional("name"): _clean_text(80),
+            vol.Optional("description"): _clean_text(256),
+            vol.Optional("art_slots"): _art_slots,
+            vol.Optional("entities"): vol.All([cv.entity_id], vol.Length(max=MAX_WIDGET_ENTITIES)),
+            vol.Optional("services"): vol.All([_valid_service_name], vol.Length(max=MAX_WIDGET_SERVICES)),
+        },
+        extra=vol.PREVENT_EXTRA,
+    ),
+    _entities_or_toggles,
 )
 
 
@@ -765,11 +817,33 @@ def load_widgets_sync(widget_views: list[dict[str, Any]] | None, base_dir: Path)
     }
 
 
-def _load_overlay_and_widgets_sync(paths: list[Path], base_dir: Path) -> dict[str, Any]:
+def _load_overlay_and_widgets_sync(
+    paths: list[Path], base_dir: Path, added_views: list[dict[str, Any]]
+) -> dict[str, Any]:
     """Load overlay YAML, custom CSS, and any configured drop-in widgets in one executor call."""
     result = load_overlay_sync(paths, base_dir)
     overlay = result["overlay"]
-    widget_views = overlay.get("widget_views") if isinstance(overlay, dict) else None
+    widget_views = list(overlay.get("widget_views", [])) if isinstance(overlay, dict) else []
+    # Pages made in Home Assistant's dialogs join the ones written in YAML, and share their limits.
+    taken = {view["path"].lower() for view in widget_views}
+    for view in added_views:
+        path, number = view["path"], 2
+        while path.lower() in taken:
+            path, number = f"{view['path']}-{number}", number + 1
+        if len(widget_views) >= MAX_WIDGET_VIEWS:
+            result["warnings"] = [*result["warnings"], f"Too many widget pages; {view['title']!r} is not shown"]
+            continue
+        if path != view["path"]:
+            result["warnings"] = [
+                *result["warnings"],
+                f"Widget page {view['title']!r} is at {path!r} because {view['path']!r} is already used",
+            ]
+        taken.add(path.lower())
+        widget_views.append({**view, "path": path})
+    if added_views:
+        # Kept on the overlay so recipe export and Troubleshooting see these pages too.
+        overlay = {**(overlay or {"version": 1}), "widget_views": widget_views}
+        result = {**result, "overlay": overlay}
     widget_result = load_widgets_sync(widget_views, base_dir)
     return {
         **result,
@@ -784,7 +858,10 @@ async def async_load_overlay(hass: HomeAssistant, entry: ConfigEntry) -> dict[st
     """Load this panel's optional overlay YAML, custom CSS, and drop-in widgets from <config>/flyscreen/."""
     base_dir = Path(hass.config.path(LAYOUT_DIR))
     paths = overlay_candidate_paths(base_dir.parent, entry.unique_id)
-    return await hass.async_add_executor_job(_load_overlay_and_widgets_sync, paths, base_dir)
+    from .widget_pages import subentry_widget_views  # widget_pages imports this module
+
+    views = subentry_widget_views(entry)
+    return await hass.async_add_executor_job(_load_overlay_and_widgets_sync, paths, base_dir, views)
 
 
 def _apply_item_overrides(target: dict[str, Any], rule: dict[str, Any]) -> None:
