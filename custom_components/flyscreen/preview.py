@@ -45,6 +45,7 @@ from .overlay import (
 from .packs import KINDS, PackSourceError, delete_pack, list_packs, read_pack, save_pack
 from .panel import SIDEBAR_ICON_RE, extract_widget_call_entities, sidebar_url_path
 from .services import async_reload_all_panel_overlays, async_reload_all_panel_packs, async_reload_all_panel_themes
+from .signing import sign_slots
 from .themes import (
     ThemeSourceError,
     async_delete_theme,
@@ -142,6 +143,7 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "custom_css": welcome.get("custom_css", ""),
         "widget_states": welcome.get("widget_states", {}),
         "widget_css": welcome.get("widget_css", ""),
+        "widget_urls": welcome.get("widget_urls", {}),
     }
 
 
@@ -519,6 +521,7 @@ def ws_sidebar_panel(
     widget_entities = list(panel.widget_entities)
     widget_states = welcome.get("widget_states", {})
     widget_css = welcome.get("widget_css", "")
+    widget_urls = welcome.get("widget_urls", {})
 
     if not user.is_admin:
         perms = user.permissions
@@ -539,6 +542,7 @@ def ws_sidebar_panel(
             filtered_layout["views"] = filtered_views
             if not any(isinstance(v, dict) and isinstance(v.get("widget"), str) for v in filtered_views):
                 widget_css = ""
+                widget_urls = {}
         layout = filtered_layout
         condition_entities = [entity_id for entity_id in condition_entities if can_read(entity_id)]
 
@@ -565,6 +569,7 @@ def ws_sidebar_panel(
             "custom_css": welcome.get("custom_css", ""),
             "widget_states": widget_states,
             "widget_css": widget_css,
+            "widget_urls": widget_urls,
         },
     )
 
@@ -1000,6 +1005,7 @@ async def ws_list_art(hass: HomeAssistant, connection: websocket_api.ActiveConne
     """Send every declared art slot with its prompt and current image."""
     ok, slots = await _async_art_call(hass, connection, msg, list_art)
     if ok:
+        slots = sign_slots(hass, slots)
         connection.send_result(msg["id"], {"slots": slots})
 
 

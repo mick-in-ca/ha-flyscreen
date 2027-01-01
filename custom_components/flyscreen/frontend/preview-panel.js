@@ -469,6 +469,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           custom_css: panel.custom_css || '',
           widget_states: panel.widget_states || {},
           widget_css: panel.widget_css || '',
+          widget_urls: panel.widget_urls || {},
         },
         window.location.origin,
       );

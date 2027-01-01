@@ -375,7 +375,7 @@ def test_extract_widget_call_entities_blocks_bypasses():
 
 
 async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
-    hass, tmp_path, hass_client_no_auth, hass_ws_client
+    hass, tmp_path, hass_client_no_auth, hass_client, hass_ws_client
 ):
     """Enabled widgets serve JS with headers, receive isolated widget_states/widget_state, and enforce allowlists."""
     hass.config.config_dir = str(tmp_path)
@@ -497,7 +497,9 @@ async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
     # 3. HTTP widget script endpoint serves ONLY enabled widget JS with strict headers
     client, socket, welcome = await _connect_tablet(hass_client_no_auth)
 
-    resp_ok = await client.get("/flyscreen/widgets/chores.js")
+    signed = welcome["widget_urls"]["chores"]
+    assert (await client.get("/flyscreen/widgets/chores.js")).status == 401
+    resp_ok = await client.get(signed)
     assert resp_ok.status == 200
     assert resp_ok.content_type == "application/javascript"
     assert resp_ok.headers["Cache-Control"] == "no-cache"
@@ -510,14 +512,14 @@ async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
         "/flyscreen/widgets/chores.css",
         "/flyscreen/widgets/MISSING.js",
     ):
-        resp = await client.get(blocked_url)
+        resp = await (await hass_client()).get(blocked_url)
         assert resp.status == 404, f"expected 404 for {blocked_url}"
 
     for traversal_url in (
         "/flyscreen/widgets/..%2Fpanel-w1.yaml",
         "/flyscreen/widgets/..%2Fchores.js",
     ):
-        resp = await client.get(traversal_url)
+        resp = await (await hass_client()).get(traversal_url)
         assert resp.status in (400, 404), f"expected 400/404 for {traversal_url}"
 
     # 4. Tablet welcome includes merged views (Home + Chores widget), widget_states, and widget_css
@@ -599,7 +601,7 @@ async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
     await socket.close()
     assert await hass.config_entries.async_unload(cfg.entry_id)
     await hass.async_block_till_done()
-    resp_after_unload = await client.get("/flyscreen/widgets/chores.js")
+    resp_after_unload = await client.get(signed)
     assert resp_after_unload.status == 404
 
 
@@ -1081,7 +1083,7 @@ async def test_widget_view_merges_with_bound_dashboard_and_reloads_cleanly(hass,
     assert updated["type"] == "welcome"
     assert [v["path"] for v in updated["layout"]["views"]] == ["home"]
     assert "widget_states" not in updated
-    assert (await client.get("/flyscreen/widgets/board.js")).status == 404
+    assert (await client.get(welcome["widget_urls"]["board"])).status == 404
     await socket.close()
 
 

@@ -2121,3 +2121,15 @@ test('a widget view with a character gets its class and api.character', () => {
   assert.equal(seen.api.art.sticker, '/s');
   assert.equal(seen.api.character.words.title, 'Hall');
 });
+
+test('a widget script loads from the signed address the server sends', () => {
+  const url = '/flyscreen/widgets/signed_probe.js?authSig=abc';
+  connected({
+    type: 'welcome',
+    theme: { id: 'minimal', name: 'Minimal', version: 1 },
+    layout: { version: 1, theme: 'minimal', tiles: [], views: [{ path: 'kid', title: 'Kid', widget: 'signed_probe' }] },
+    states: {},
+    widget_urls: { signed_probe: url },
+  });
+  assert.ok(window.document.querySelector(`script[src="${url}"]`));
+});

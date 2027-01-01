@@ -70,6 +70,7 @@
   var activeColorMode = 'dark';
   var activeSeason = 'off';
   var artMap = {};
+  var widgetUrls = {};
   var activeEffects = 'on';
   var activeLayoutVersion = 1;
   var activePageVersion = '';
@@ -157,8 +158,9 @@
       return;
     }
     var seq = ++themeFetchSeq;
+    var meta = findThemeMeta(themeId);
     var xhr = new XMLHttpRequest();
-    xhr.open('GET', '/flyscreen/themes/' + encodeURIComponent(themeId) + '.css', true);
+    xhr.open('GET', (meta && meta.url) || '/flyscreen/themes/' + encodeURIComponent(themeId) + '.css', true);
     xhr.onreadystatechange = function () {
       if (xhr.readyState !== 4) return;
       if (seq !== themeFetchSeq || activeTheme !== themeId) return;
@@ -222,7 +224,8 @@
         id: item.id,
         name: typeof item.name === 'string' && item.name ? item.name : item.id,
         base: (item.base === 'comic' || item.base === 'minimal') ? item.base : 'none',
-        builtin: !!item.builtin
+        builtin: !!item.builtin,
+        url: typeof item.url === 'string' ? item.url : ''
       });
     }
     if (next.length) {
@@ -2036,7 +2039,7 @@
     if (widgetScripts[name]) return;
     widgetScripts[name] = 'loading';
     var script = document.createElement('script');
-    script.src = '/flyscreen/widgets/' + name + '.js';
+    script.src = widgetUrls[name] || '/flyscreen/widgets/' + name + '.js';
     script.async = false;
     script.onload = function () {
       widgetScripts[name] = 'loaded';
@@ -2313,12 +2316,19 @@
     if (hasData) send(payload);
   }
 
+  /** @param {Object} data A welcome or preview payload carrying the current file addresses. */
+  function takeSignedUrls(data) {
+    artMap = (data.art && typeof data.art === 'object') ? data.art : {};
+    widgetUrls = (data.widget_urls && typeof data.widget_urls === 'object') ? data.widget_urls : {};
+  }
+
   /**
    * Applies CSS, appearance, states, widget_states, and trends in place without rebuilding DOM.
    * Used by preview/sidebar refreshes when the layout structure has not changed.
    * @param {Object} data
    */
   function updatePreviewInPlace(data) {
+    takeSignedUrls(data);
     if (Array.isArray(data.available_themes)) {
       updateAvailableThemes(data.available_themes);
     }
@@ -2366,7 +2376,7 @@
    * @param {Object} data
    */
   function renderWelcome(data) {
-    artMap = (data.art && typeof data.art === 'object') ? data.art : {};
+    takeSignedUrls(data);
     disarm();
     stopTimerInterval();
     unmountWidgets();

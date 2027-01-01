@@ -176,7 +176,7 @@ class WidgetScriptView(HomeAssistantView):
 
     url = "/flyscreen/widgets/{name}.js"
     name = "flyscreen:widget_script"
-    requires_auth = False
+    requires_auth = True  # Tablets have no login; they use a signed address from their welcome.
 
     async def get(self, request: web.Request, name: str) -> web.Response:
         """Return enabled widget JS (newest loaded revision across panels), or 404."""
@@ -207,15 +207,11 @@ class WidgetScriptView(HomeAssistantView):
 
 
 class ArtView(HomeAssistantView):
-    """Serve uploaded artwork.
-
-    Unauthenticated on purpose: the kiosk page has no Home Assistant login. Anyone who can reach
-    Home Assistant and guess a pack and slot can see that image, so art must not be private.
-    """
+    """Serve uploaded artwork to logged-in users and signed addresses."""
 
     url = "/flyscreen/art/{pack}/{filename}"
     name = "flyscreen:art"
-    requires_auth = False
+    requires_auth = True
 
     async def get(self, request: web.Request, pack: str, filename: str) -> web.Response:
         """Return one stored PNG, JPEG or WebP image, or 404."""
@@ -233,15 +229,11 @@ class ArtView(HomeAssistantView):
 
 
 class ThemeCssView(HomeAssistantView):
-    """Serve validated CSS strictly for user-installed custom themes in a loaded panel catalog.
-
-    Unauthenticated on purpose: the kiosk page has no Home Assistant login. Anyone who can reach
-    Home Assistant and guess a slug can read that theme, so theme CSS must not hold secrets.
-    """
+    """Serve validated CSS strictly for user-installed custom themes in a loaded panel catalog."""
 
     url = "/flyscreen/themes/{name}.css"
     name = "flyscreen:theme_css"
-    requires_auth = False
+    requires_auth = True
 
     async def get(self, request: web.Request, name: str) -> web.Response:
         """Return validated custom theme CSS for local drawer switching, or 404."""
