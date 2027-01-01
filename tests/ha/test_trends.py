@@ -360,9 +360,11 @@ def test_aggregate_trends_daily_bars_counts_a_counter_reset_as_new_spend():
     noon = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
     rows = [
         {"start": noon.timestamp(), "change": -378.0, "state": 0.5},
-        {"start": (noon + timedelta(days=1)).timestamp(), "change": -10.0, "state": 490.0},
+        {"start": (noon + timedelta(days=1)).timestamp(), "change": -10.0, "state": 5.0},
+        {"start": (noon + timedelta(days=2)).timestamp(), "change": -9.0, "state": 1.0},
+        {"start": (noon + timedelta(days=3)).timestamp(), "change": -8.0},
     ]
 
     result = aggregate_trends({"sensor.cost": rows}, {"sensor.cost": "daily_bars"})
 
-    assert result["sensor.cost"]["values"] == [0.5, -10.0]
+    assert result["sensor.cost"]["values"] == [0.5, -10.0, -9.0, -8.0]

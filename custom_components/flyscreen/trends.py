@@ -71,8 +71,9 @@ def aggregate_trends(
                     continue
                 state = _finite_float(row.get("state"))
                 # A `total` sensor's periodic reset is recorded as a huge negative change; the spend since is the state.
-                # ponytail: a real fall that lands below its own size reads the same; use last_reset if that bites.
-                if change < 0 and state is not None and 0 <= state < -change:
+                # Spend earlier in the reset hour is lost, which is small enough to leave.
+                # ponytail: a real fall of over 90% reads as a reset too; check state_class if that bites.
+                if change < 0 and state is not None and 0 <= state < (state - change) / 10:
                     change = state
                 daily_totals[day] = daily_totals.get(day, 0.0) + change
             if daily_totals:
