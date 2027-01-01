@@ -24,6 +24,7 @@
   var customCssEl = document.getElementById('custom-css');
   var widgetCssEl = document.getElementById('widget-css');
   var list = document.getElementById('tiles');
+  var characterClass = '';
   var message = document.getElementById('message');
   var viewNav = document.getElementById('view-nav');
   var drawer = document.getElementById('drawer');
@@ -2175,7 +2176,7 @@
         continue;
       }
 
-      page.className = 'view-page cols-' + clampColumns(view.max_columns);
+      page.className = 'view-page cols-' + clampColumns(view.max_columns) + characterClass;
 
       var sections = view.sections || [];
       for (s = 0; s < sections.length; s += 1) {
@@ -2441,6 +2442,9 @@
     trackedSections = [];
 
     var views = data.layout && data.layout.views;
+    characterClass = data.layout && isValidThemeId(data.layout.character) ? ' character-' + data.layout.character : '';
+    // Only a layout without views draws straight into the list; views carry the class themselves.
+    list.className = views && views.length ? '' : characterClass.slice(1);
     if (!views || !views.length) {
       hasViewNav = false;
       activeViewIndex = 0;

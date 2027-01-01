@@ -541,7 +541,7 @@ def ws_sidebar_panel(
             filtered_views = _filter_views_for_read(layout["views"], can_read, panel=panel)
             filtered_layout["views"] = filtered_views
             if not any(isinstance(v, dict) and isinstance(v.get("widget"), str) for v in filtered_views):
-                widget_css = ""
+                widget_css = panel.default_character_css()
                 widget_urls = {}
         layout = filtered_layout
         condition_entities = [entity_id for entity_id in condition_entities if can_read(entity_id)]

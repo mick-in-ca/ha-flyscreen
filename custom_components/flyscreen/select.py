@@ -9,11 +9,13 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
     COLOR_MODES,
+    CONF_CHARACTER,
     CONF_COLOR_MODE,
     CONF_EFFECTS,
     CONF_SEASON,
     CONF_THEME,
     EFFECT_MODES,
+    NO_CHARACTER,
     SEASON_MODES,
     THEMES,
 )
@@ -29,7 +31,7 @@ async def async_setup_entry(
     entry: FlyscreenConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add theme, color mode, season and effects selectors for a panel."""
+    """Add theme, color mode, season, effects and character selectors for a panel."""
     panel = entry.runtime_data
     async_add_entities(
         [
@@ -37,6 +39,7 @@ async def async_setup_entry(
             PanelSettingSelect(panel, CONF_COLOR_MODE, COLOR_MODES),
             PanelSeasonSelect(panel),
             PanelSettingSelect(panel, CONF_EFFECTS, EFFECT_MODES),
+            PanelCharacterSelect(panel),
         ]
     )
 
@@ -91,3 +94,16 @@ class PanelSeasonSelect(PanelSettingSelect):
     def options(self) -> list[str]:
         """Return auto, off and every occasion ID."""
         return self.panel.season_options
+
+
+class PanelCharacterSelect(PanelSettingSelect):
+    """Character selector listing every installed character."""
+
+    def __init__(self, panel: Panel) -> None:
+        """Attach the dynamic character selector to a panel."""
+        super().__init__(panel, CONF_CHARACTER, (NO_CHARACTER,))
+
+    @property
+    def options(self) -> list[str]:
+        """Return none and every character ID."""
+        return self.panel.character_options

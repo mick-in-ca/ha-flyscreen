@@ -2186,3 +2186,13 @@ test('a widget script loads from the signed address the server sends', () => {
   });
   assert.ok(window.document.querySelector(`script[src="${url}"]`));
 });
+
+test('puts the panel character on every dashboard screen, with or without views', () => {
+  const layout = { ...WELCOME.layout, character: 'ninja' };
+  connected({ ...WELCOME, layout });
+  assert.equal(window.document.getElementById('tiles').className, 'character-ninja');
+
+  sockets[sockets.length - 1].receive({ ...WELCOME, layout: { ...layout, views: [{ path: 'a', sections: [] }] } });
+  assert.ok(window.document.querySelector('.view-page.character-ninja'));
+  assert.equal(window.document.getElementById('tiles').className, '');
+});

@@ -70,6 +70,10 @@
           "halloween": "Halloween"
         }
       },
+      "character": {
+        "name": "Character",
+        "state": { "none": "None", "dollhouse": "Dollhouse", "ninja": "Ninja" }
+      },
       "effects": {
         "name": "Seasonal effects",
         "state": { "on": "On", "off": "Off" }

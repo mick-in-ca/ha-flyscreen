@@ -24,6 +24,7 @@ from .const import (
     MAX_ART_SLOTS,
     MAX_THEME_CSS_BYTES,
     MAX_THEME_META_BYTES,
+    NO_CHARACTER,
     SEASON_MODES,
 )
 from .overlay import (
@@ -432,6 +433,7 @@ CHARACTER = PackKind(
     },
     builtins=BUILTIN_CHARACTERS,
     scoped=True,
+    reserved=(NO_CHARACTER,),
 )
 
 OCCASION = PackKind(
@@ -486,17 +488,21 @@ _CHARACTER_KEYS = ("id", "name", "accent", "words", "ranks", "celebrations")
 
 
 def apply_characters(
-    views: list[dict[str, Any]], catalog: dict[str, dict[str, Any]]
+    views: list[dict[str, Any]], catalog: dict[str, dict[str, Any]], default: str = NO_CHARACTER
 ) -> tuple[list[dict[str, Any]], str]:
-    """Attach each widget view's configured character, and return the CSS of the characters in use.
+    """Attach each widget view's character, and return the CSS of the characters in use.
 
-    A view naming an unknown character is left as it is. The input list is not modified.
+    A widget view that names no character gets `default`, the panel's own, whose CSS is also
+    returned for the other screens. A view naming an unknown character is left as it is.
+    The input list is not modified.
     """
     result: list[dict[str, Any]] = []
     used: dict[str, str] = {}
+    if default in catalog:
+        used[default] = catalog[default]["css"]
     for view in views:
         config = view.get("config") if view.get("widget") else None
-        wanted = config.get("character") if isinstance(config, dict) else None
+        wanted = config.get("character", default) if isinstance(config, dict) else None
         pack = catalog.get(wanted) if isinstance(wanted, str) else None
         if pack is not None:
             used[pack["id"]] = pack["css"]
