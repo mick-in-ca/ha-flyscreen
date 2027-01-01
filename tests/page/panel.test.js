@@ -1782,21 +1782,21 @@ test('compiled tap_action tiles render compact buttons, send action=tap_action, 
           entity: 'climate.living',
           type: 'climate',
           name: 'Living',
-          tap_action: { action: 'perform-action', perform_action: 'script.aircon_living', executable: true },
+          tap_action: { action: 'perform-action', perform_action: 'script.living_heating', executable: true },
         },
         {
-          entity: 'binary_sensor.aircon_bedrooms',
+          entity: 'binary_sensor.upstairs_heating',
           type: 'binary_sensor',
-          name: 'Bedrooms',
+          name: 'Upstairs',
           tap_action: {
             action: 'perform-action',
             perform_action: 'script.turn_on',
             executable: true,
-            data: { entity_id: 'script.aircon_bedrooms_on' },
+            data: { entity_id: 'script.upstairs_heating_on' },
           },
         },
         {
-          entity: 'climate.panasonic',
+          entity: 'climate.heat_pump',
           type: 'climate',
           name: 'All off',
           confirm: true,
@@ -1805,7 +1805,7 @@ test('compiled tap_action tiles render compact buttons, send action=tap_action, 
             perform_action: 'climate.turn_off',
             executable: true,
             confirmation: true,
-            data: { entity_id: ['climate.panasonic', 'climate.living'] },
+            data: { entity_id: ['climate.heat_pump', 'climate.living'] },
           },
         },
       ],
@@ -1813,15 +1813,15 @@ test('compiled tap_action tiles render compact buttons, send action=tap_action, 
     theme: { id: 'comic', name: 'Comic', version: 1 },
     states: {
       'climate.living': { state: 'cool', current_temperature: 22.5 },
-      'binary_sensor.aircon_bedrooms': { state: 'on' },
-      'climate.panasonic': { state: 'cool' },
+      'binary_sensor.upstairs_heating': { state: 'on' },
+      'climate.heat_pump': { state: 'cool' },
     },
   });
 
   const doc = window.document;
   const living = doc.querySelector('[data-entity="climate.living"]');
-  const bedrooms = doc.querySelector('[data-entity="binary_sensor.aircon_bedrooms"]');
-  const allOff = doc.querySelector('[data-entity="climate.panasonic"]');
+  const upstairs = doc.querySelector('[data-entity="binary_sensor.upstairs_heating"]');
+  const allOff = doc.querySelector('[data-entity="climate.heat_pump"]');
 
   // All three are compact 1-tap <button>s with no thermostat +/- controls
   assert.equal(living.tagName, 'BUTTON');
@@ -1830,18 +1830,18 @@ test('compiled tap_action tiles render compact buttons, send action=tap_action, 
   assert.equal(living.querySelector('.sub').textContent, '22.5°');
   assert.equal(living.classList.contains('is-on'), true);
 
-  assert.equal(bedrooms.tagName, 'BUTTON');
-  assert.equal(bedrooms.classList.contains('is-on'), true);
+  assert.equal(upstairs.tagName, 'BUTTON');
+  assert.equal(upstairs.classList.contains('is-on'), true);
 
   // Tapping Living sends action: 'tap_action' with no client-supplied service/target
   living.click();
   const cmd1 = socket.last('set');
   assert.deepEqual(cmd1, { type: 'set', id: cmd1.id, entity: 'climate.living', action: 'tap_action' });
 
-  // Tapping Bedrooms sends action: 'tap_action'
-  bedrooms.click();
+  // Tapping Upstairs sends action: 'tap_action'
+  upstairs.click();
   const cmd2 = socket.last('set');
-  assert.deepEqual(cmd2, { type: 'set', id: cmd2.id, entity: 'binary_sensor.aircon_bedrooms', action: 'tap_action' });
+  assert.deepEqual(cmd2, { type: 'set', id: cmd2.id, entity: 'binary_sensor.upstairs_heating', action: 'tap_action' });
 
   // All off requires double-tap confirmation
   const beforeCount = socket.sent.filter((m) => m.type === 'set').length;
@@ -1852,7 +1852,7 @@ test('compiled tap_action tiles render compact buttons, send action=tap_action, 
   allOff.click();
   assert.equal(allOff.classList.contains('is-armed'), false);
   const cmd3 = socket.last('set');
-  assert.deepEqual(cmd3, { type: 'set', id: cmd3.id, entity: 'climate.panasonic', action: 'tap_action' });
+  assert.deepEqual(cmd3, { type: 'set', id: cmd3.id, entity: 'climate.heat_pump', action: 'tap_action' });
 });
 
 test('camera and alarm_control_panel render read-only status states', () => {

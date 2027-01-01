@@ -2,7 +2,32 @@
 
 A fast Home Assistant wall panel for old tablets, set up from your phone or desktop.
 
-Early work: step 1 pairs an Android 6+ tablet with Home Assistant and shows one light. See the [design](docs/design.md) and the [protocol](docs/protocol.md) between panels and Home Assistant.
+The tablet only displays and gets tapped. After installing the app once, everything is set up in Home Assistant.
+
+- Shows a Home Assistant dashboard you build with HA's own editor, restyled for a wall tablet.
+- Runs on Android 6 and later.
+- Themes, characters for kids' screens, seasonal decorations and your own artwork.
+- Optional custom widgets for screens a dashboard cannot express (see the [example](examples/README.md)).
+
+Early work: there are no releases yet, and the Android app is a test-only debug build.
+
+## Install
+
+You need Home Assistant 2026.10.0 or newer.
+
+1. In HACS, open **⋮ → Custom repositories** and add `https://github.com/mick-in-ca/ha-flyscreen` as an **Integration**.
+2. Download **Flyscreen**, then restart Home Assistant.
+
+Without HACS, copy `custom_components/flyscreen` into your `config/custom_components/` folder and restart.
+
+## Set up a tablet
+
+1. Get the app: download `flyscreen-debug-apk` from the latest [Android run](https://github.com/mick-in-ca/ha-flyscreen/actions/workflows/android.yml) (needs a GitHub login, kept for 14 days), or from a checkout run `just serve-apk` and open the printed address on the tablet.
+2. Install it. On Android 6, turn on **Settings → Security → Unknown sources** first. Each debug build is signed with a new key, so uninstall the old one before a newer one.
+3. Open the app. It shows an IP address and a 6-digit code.
+4. In Home Assistant, go to **Settings → Devices & services → Add integration → Flyscreen** and enter them.
+
+The tablet and Home Assistant must reach each other on your local network (Home Assistant's port, usually 8123, and port 8126 on the tablet). To unpair, delete the panel's entry in Home Assistant.
 
 ## Develop
 
@@ -15,14 +40,10 @@ just lint
 just dev            # throwaway Home Assistant with fake lights at http://localhost:8123
 just test-android   # Android unit tests (needs Android SDK)
 just build-android  # debug APK in apps/android/app/build/outputs/apk/debug/
-just serve-apk      # download latest CI debug APK and serve it over Wi-Fi
 ```
 
-## Try on a tablet
+See the [design](docs/design.md) and the [protocol](docs/protocol.md) between panels and Home Assistant.
 
-You don't need the Android SDK or a USB cable:
+## Licence
 
-1. On a trusted Wi-Fi network, run `just serve-apk` (needs `gh` signed in; defaults to the latest `main` build, or pass a run ID) and open the printed `http://<ip>:8000/app-debug.apk` URL on your tablet.
-2. Tap the download to install (on Android 6, turn on **Settings → Security → Unknown sources**). Stop the server with `Ctrl-C`.
-   - This is a test-only debug APK signed with a different key on each CI run, so uninstall the old copy before installing a newer one.
-3. Run `just dev`, then on your computer or phone open `http://localhost:8123`, add **Flyscreen**, and enter the IP and 6-digit code shown on the tablet. Make sure your computer's firewall allows the tablet to reach port `8123`; if Home Assistant asks for its address, use `http://<ip>:8123`.
+[GPL-3.0](LICENSE). Bundled icons are from [Lucide](https://lucide.dev) (ISC and MIT).

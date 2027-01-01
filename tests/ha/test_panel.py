@@ -556,9 +556,9 @@ async def test_tablet_ws_supports_value_and_new_domain_actions(hass, entry, open
 
 async def test_compiled_tap_action_and_readonly_status_domains(hass, entry, hass_ws_client, open_socket):
     """Compiled tap_actions execute server-side without client targets; camera/alarm are read-only."""
-    hass.states.async_set("binary_sensor.aircon_bedrooms", "off", {"friendly_name": "Bedrooms"})
+    hass.states.async_set("binary_sensor.upstairs_heating", "off", {"friendly_name": "Upstairs"})
     hass.states.async_set("climate.living", "cool", {"friendly_name": "Living", "current_temperature": 23.0})
-    hass.states.async_set("climate.panasonic", "cool", {"friendly_name": "All off"})
+    hass.states.async_set("climate.heat_pump", "cool", {"friendly_name": "All off"})
     hass.states.async_set("camera.front_door", "idle", {"friendly_name": "Front door"})
     hass.states.async_set("alarm_control_panel.nvr", "armed_away", {"friendly_name": "NVR"})
 
@@ -566,7 +566,7 @@ async def test_compiled_tap_action_and_readonly_status_domains(hass, entry, hass
     zone_calls = []
     climate_off_calls = []
     hass.services.async_register("script", "turn_on", lambda call: script_calls.append(dict(call.data)))
-    hass.services.async_register("script", "aircon_living", lambda call: zone_calls.append(dict(call.data)))
+    hass.services.async_register("script", "living_heating", lambda call: zone_calls.append(dict(call.data)))
     hass.services.async_register("climate", "turn_off", lambda call: climate_off_calls.append(dict(call.data)))
 
     panel = entry.runtime_data
@@ -576,13 +576,13 @@ async def test_compiled_tap_action_and_readonly_status_domains(hass, entry, hass
             "theme": "minimal",
             "tiles": [
                 {
-                    "entity": "binary_sensor.aircon_bedrooms",
+                    "entity": "binary_sensor.upstairs_heating",
                     "type": "binary_sensor",
                     "tap_action": {
                         "action": "perform-action",
                         "perform_action": "script.turn_on",
                         "executable": True,
-                        "data": {"entity_id": "script.aircon_bedrooms_on"},
+                        "data": {"entity_id": "script.upstairs_heating_on"},
                     },
                 },
                 {
@@ -590,19 +590,19 @@ async def test_compiled_tap_action_and_readonly_status_domains(hass, entry, hass
                     "type": "climate",
                     "tap_action": {
                         "action": "perform-action",
-                        "perform_action": "script.aircon_living",
+                        "perform_action": "script.living_heating",
                         "executable": True,
                     },
                 },
                 {
-                    "entity": "climate.panasonic",
+                    "entity": "climate.heat_pump",
                     "type": "climate",
                     "confirm": True,
                     "tap_action": {
                         "action": "perform-action",
                         "perform_action": "climate.turn_off",
                         "executable": True,
-                        "data": {"entity_id": ["climate.panasonic", "climate.living"]},
+                        "data": {"entity_id": ["climate.heat_pump", "climate.living"]},
                     },
                 },
                 {"entity": "camera.front_door", "type": "camera"},
@@ -618,17 +618,17 @@ async def test_compiled_tap_action_and_readonly_status_domains(hass, entry, hass
     assert welcome["states"]["alarm_control_panel.nvr"] == {"state": "armed_away"}
 
     # Execute compiled tap_actions via wire action='tap_action'
-    await socket.send_json({"type": "set", "id": 1, "entity": "binary_sensor.aircon_bedrooms", "action": "tap_action"})
+    await socket.send_json({"type": "set", "id": 1, "entity": "binary_sensor.upstairs_heating", "action": "tap_action"})
     assert await socket.receive_json() == {"type": "result", "id": 1, "ok": True}
-    assert script_calls == [{"entity_id": "script.aircon_bedrooms_on"}]
+    assert script_calls == [{"entity_id": "script.upstairs_heating_on"}]
 
     await socket.send_json({"type": "set", "id": 2, "entity": "climate.living", "action": "tap_action"})
     assert await socket.receive_json() == {"type": "result", "id": 2, "ok": True}
     assert zone_calls == [{}]
 
-    await socket.send_json({"type": "set", "id": 3, "entity": "climate.panasonic", "action": "tap_action"})
+    await socket.send_json({"type": "set", "id": 3, "entity": "climate.heat_pump", "action": "tap_action"})
     assert await socket.receive_json() == {"type": "result", "id": 3, "ok": True}
-    assert climate_off_calls == [{"entity_id": ["climate.panasonic", "climate.living"]}]
+    assert climate_off_calls == [{"entity_id": ["climate.heat_pump", "climate.living"]}]
 
     # Extra params alongside action='tap_action' are rejected
     await socket.send_json({"type": "set", "id": 4, "entity": "climate.living", "action": "tap_action", "state": "on"})

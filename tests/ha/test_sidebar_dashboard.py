@@ -810,8 +810,8 @@ async def test_sidebar_command_tap_action_enforces_target_permissions(hass, entr
     """Non-admin sidebar tap_action requires POLICY_READ on tile and POLICY_CONTROL on all target entities."""
     _enable_fake_frontend(hass)
 
-    hass.states.async_set("binary_sensor.aircon_bedrooms", "off", {"friendly_name": "Bedrooms"})
-    hass.states.async_set("climate.panasonic", "cool", {"friendly_name": "All off"})
+    hass.states.async_set("binary_sensor.upstairs_heating", "off", {"friendly_name": "Upstairs"})
+    hass.states.async_set("climate.heat_pump", "cool", {"friendly_name": "All off"})
 
     calls: list[tuple[str, str, dict, str | None]] = []
     hass.services.async_register(
@@ -830,23 +830,23 @@ async def test_sidebar_command_tap_action_enforces_target_permissions(hass, entr
             "theme": "minimal",
             "tiles": [
                 {
-                    "entity": "binary_sensor.aircon_bedrooms",
+                    "entity": "binary_sensor.upstairs_heating",
                     "type": "binary_sensor",
                     "tap_action": {
                         "action": "perform-action",
                         "perform_action": "script.turn_on",
                         "executable": True,
-                        "data": {"entity_id": "script.aircon_bedrooms_on"},
+                        "data": {"entity_id": "script.upstairs_heating_on"},
                     },
                 },
                 {
-                    "entity": "climate.panasonic",
+                    "entity": "climate.heat_pump",
                     "type": "climate",
                     "tap_action": {
                         "action": "perform-action",
                         "perform_action": "climate.turn_off",
                         "executable": True,
-                        "data": {"entity_id": ["climate.panasonic", "climate.master"]},
+                        "data": {"entity_id": ["climate.heat_pump", "climate.master"]},
                     },
                 },
             ],
@@ -873,9 +873,9 @@ async def test_sidebar_command_tap_action_enforces_target_permissions(hass, entr
         {
             "entities": {
                 "entity_ids": {
-                    "binary_sensor.aircon_bedrooms": {POLICY_READ: True},
-                    "script.aircon_bedrooms_on": {POLICY_CONTROL: True},
-                    "climate.panasonic": {POLICY_READ: True, POLICY_CONTROL: True},
+                    "binary_sensor.upstairs_heating": {POLICY_READ: True},
+                    "script.upstairs_heating_on": {POLICY_CONTROL: True},
+                    "climate.heat_pump": {POLICY_READ: True, POLICY_CONTROL: True},
                 }
             }
         },
@@ -885,14 +885,14 @@ async def test_sidebar_command_tap_action_enforces_target_permissions(hass, entr
             "id": 2,
             "type": "flyscreen/sidebar_command",
             "entry_id": entry.entry_id,
-            "entity": "binary_sensor.aircon_bedrooms",
+            "entity": "binary_sensor.upstairs_heating",
             "action": "tap_action",
         }
     )
     res_ok = await allowed_ws.receive_json()
     assert res_ok["success"] is True
     assert res_ok["result"] == {"ok": True}
-    assert calls == [("script", "turn_on", {"entity_id": "script.aircon_bedrooms_on"}, allowed_user.id)]
+    assert calls == [("script", "turn_on", {"entity_id": "script.upstairs_heating_on"}, allowed_user.id)]
 
     # Multi-target tap_action is rejected if ANY target entity (climate.master) lacks POLICY_CONTROL
     await allowed_ws.send_json(
@@ -900,7 +900,7 @@ async def test_sidebar_command_tap_action_enforces_target_permissions(hass, entr
             "id": 3,
             "type": "flyscreen/sidebar_command",
             "entry_id": entry.entry_id,
-            "entity": "climate.panasonic",
+            "entity": "climate.heat_pump",
             "action": "tap_action",
         }
     )
@@ -908,14 +908,14 @@ async def test_sidebar_command_tap_action_enforces_target_permissions(hass, entr
     assert res_partial["success"] is False
     assert res_partial["error"]["code"] == "unauthorized"
 
-    # Non-admin with read on binary_sensor but NO control on script.aircon_bedrooms_on is rejected
+    # Non-admin with read on binary_sensor but NO control on script.upstairs_heating_on is rejected
     _, readonly_ws = await _create_non_admin_ws(
         hass,
         hass_ws_client,
         {
             "entities": {
                 "entity_ids": {
-                    "binary_sensor.aircon_bedrooms": {POLICY_READ: True},
+                    "binary_sensor.upstairs_heating": {POLICY_READ: True},
                 }
             }
         },
@@ -925,7 +925,7 @@ async def test_sidebar_command_tap_action_enforces_target_permissions(hass, entr
             "id": 4,
             "type": "flyscreen/sidebar_command",
             "entry_id": entry.entry_id,
-            "entity": "binary_sensor.aircon_bedrooms",
+            "entity": "binary_sensor.upstairs_heating",
             "action": "tap_action",
         }
     )
