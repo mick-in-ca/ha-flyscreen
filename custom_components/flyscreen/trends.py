@@ -69,6 +69,11 @@ def aggregate_trends(
                 change = _finite_float(row.get("change"))
                 if day is None or change is None:
                     continue
+                state = _finite_float(row.get("state"))
+                # A `total` sensor's periodic reset is recorded as a huge negative change; the spend since is the state.
+                # ponytail: a real fall that lands below its own size reads the same; use last_reset if that bites.
+                if change < 0 and state is not None and 0 <= state < -change:
+                    change = state
                 daily_totals[day] = daily_totals.get(day, 0.0) + change
             if daily_totals:
                 ordered_days = sorted(daily_totals)[-MAX_DAILY_BARS:]
@@ -108,7 +113,7 @@ async def async_fetch_trends(
             set(sparkline_specs),
             "hour",
             None,
-            {"mean", "change"},
+            {"mean", "change", "state"},
         )
     except Exception as err:
         _LOGGER.debug("Could not fetch Flyscreen recorder trends: %s", err)
