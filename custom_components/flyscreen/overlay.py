@@ -280,6 +280,8 @@ def _widget_settings(value: Any) -> list[dict[str, Any]]:
         # Labels name the fields of Home Assistant's form, so they must differ too.
         if len({setting[field] for setting in settings}) != len(settings):
             raise vol.Invalid(f"setting {field}s must be unique")
+    if any(setting["label"] == "title" for setting in settings):
+        raise vol.Invalid("the label 'title' is taken by the page name field")
     return settings
 
 
@@ -297,17 +299,27 @@ _WIDGET_SETTING_SCHEMA = vol.Schema(
 )
 
 
-WIDGET_MANIFEST_SCHEMA = vol.Schema(
-    {
-        vol.Optional("settings"): _widget_settings,
-        vol.Optional("version"): vol.All(_strict_int, vol.In((1,))),
-        vol.Optional("name"): _clean_text(80),
-        vol.Optional("description"): _clean_text(256),
-        vol.Optional("art_slots"): _art_slots,
-        vol.Optional("entities"): vol.All([cv.entity_id], vol.Length(max=MAX_WIDGET_ENTITIES)),
-        vol.Optional("services"): vol.All([_valid_service_name], vol.Length(max=MAX_WIDGET_SERVICES)),
-    },
-    extra=vol.PREVENT_EXTRA,
+def _entities_or_toggles(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Reject a manifest whose entity list would strip what its own toggle picker grants."""
+    if "entities" in manifest and any(item["type"] == "toggles" for item in manifest.get("settings", [])):
+        raise vol.Invalid("a widget with a toggles setting must not also limit entities")
+    return manifest
+
+
+WIDGET_MANIFEST_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Optional("settings"): _widget_settings,
+            vol.Optional("version"): vol.All(_strict_int, vol.In((1,))),
+            vol.Optional("name"): _clean_text(80),
+            vol.Optional("description"): _clean_text(256),
+            vol.Optional("art_slots"): _art_slots,
+            vol.Optional("entities"): vol.All([cv.entity_id], vol.Length(max=MAX_WIDGET_ENTITIES)),
+            vol.Optional("services"): vol.All([_valid_service_name], vol.Length(max=MAX_WIDGET_SERVICES)),
+        },
+        extra=vol.PREVENT_EXTRA,
+    ),
+    _entities_or_toggles,
 )
 
 
@@ -821,6 +833,11 @@ def _load_overlay_and_widgets_sync(
         if len(widget_views) >= MAX_WIDGET_VIEWS:
             result["warnings"] = [*result["warnings"], f"Too many widget pages; {view['title']!r} is not shown"]
             continue
+        if path != view["path"]:
+            result["warnings"] = [
+                *result["warnings"],
+                f"Widget page {view['title']!r} is at {path!r} because {view['path']!r} is already used",
+            ]
         taken.add(path.lower())
         widget_views.append({**view, "path": path})
     if added_views:

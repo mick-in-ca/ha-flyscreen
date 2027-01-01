@@ -62,6 +62,9 @@
           }
         }
       },
+      "error": {
+        "invalid_page": "That page is too big: use a name of at most 80 characters and fewer entities."
+      },
       "abort": {
         "no_widgets": "No widgets are installed. Add one under Custom widgets on the Flyscreen page first.",
         "too_many_pages": "This panel already has the most widget pages it can show.",
