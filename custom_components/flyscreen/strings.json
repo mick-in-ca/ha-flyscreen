@@ -70,6 +70,50 @@
       }
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Make your own",
+        "menu_options": {
+          "theme": "A theme",
+          "character": "A character"
+        }
+      },
+      "theme": {
+        "title": "Make a theme",
+        "data": {
+          "name": "Name",
+          "base": "Start from",
+          "background": "Background",
+          "card": "Buttons",
+          "text": "Text",
+          "accent": "Switched on"
+        }
+      },
+      "character": {
+        "title": "Make a character",
+        "data": {
+          "name": "Name",
+          "accent": "Colour",
+          "title": "Heading",
+          "empty": "When everything is done",
+          "ranks": "Ranks, lowest first",
+          "cheers": "Cheers"
+        },
+        "data_description": {
+          "title": "{placeholder} is replaced with the child's name.",
+          "ranks": "Separate with commas.",
+          "cheers": "Separate with commas."
+        }
+      }
+    },
+    "error": {
+      "save_failed": "That could not be saved. Try a different name."
+    },
+    "abort": {
+      "not_loaded": "The panel is not loaded."
+    }
+  },
   "entity": {
     "sensor": {
       "load": { "name": "Load time" },

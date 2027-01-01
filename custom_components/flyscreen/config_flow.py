@@ -6,7 +6,7 @@ import secrets
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, ConfigSubentryFlow
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, ConfigSubentryFlow, OptionsFlow
 from homeassistant.const import CONF_CODE, CONF_HOST, CONF_URL
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
@@ -20,6 +20,7 @@ from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .const import CONF_KEY_HASH, CONF_LIGHT, DATA_PAIRING, DOMAIN, SUBENTRY_WIDGET_PAGE
 from .http import async_serve_page
+from .makers import MakerFlow
 from .pairing import PairingError, async_pair, hash_key
 from .widget_pages import WidgetPageFlow
 
@@ -52,6 +53,12 @@ class FlyscreenConfigFlow(ConfigFlow, domain=DOMAIN):
         self._discovered_host: str | None = None
         self._discovered_name: str = "Flyscreen panel"
         self._discovered_id: str | None = None
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Open the theme and character maker from the panel's Configure button."""
+        return MakerFlow()
 
     @classmethod
     @callback
