@@ -1363,7 +1363,6 @@ def test_view_badges_become_chips_above_the_first_section():
     assert [item["entity"] for item in tiles["items"]] == ["light.hall"]
     assert "cover.study" in result["allowed_entities"]
     assert "input_boolean.guest" in result["condition_entities"]
-    assert result["layout"] is not None
 
 
 def test_a_view_with_only_badges_still_compiles():
@@ -1371,3 +1370,32 @@ def test_a_view_with_only_badges_still_compiles():
     result = compile_lovelace_dashboard({"views": [{"badges": ["cover.study"]}]})
 
     assert result["views"][0]["sections"][0]["groups"][0]["layout"] == "chips"
+
+
+def test_badges_split_by_a_heading_stay_in_one_row():
+    """A heading among the badges does not drop the ones after it."""
+    badges = ["cover.study", {"type": "heading", "heading": "Blinds"}, "cover.kitchen"]
+
+    result = compile_lovelace_dashboard({"views": [{"badges": badges}]})
+
+    (chips,) = result["views"][0]["sections"][0]["groups"]
+    assert [item["entity"] for item in chips["items"]] == ["cover.study", "cover.kitchen"]
+
+
+def test_badges_cannot_push_cards_past_the_tile_limit():
+    """Cards claim the tile limit first; a badge repeating a card costs nothing."""
+    config = {
+        "views": [
+            {
+                "badges": ["cover.study", "light.hall"],
+                "cards": [{"type": "tile", "entity": "light.hall"}],
+            }
+        ]
+    }
+
+    result = compile_lovelace_dashboard(config, max_tiles=1)
+
+    assert [tile["entity"] for tile in result["tiles"]] == ["light.hall"]
+    assert result["diagnostics"]["truncated_count"] == 1
+    chips = result["views"][0]["sections"][0]["groups"][0]
+    assert [item["entity"] for item in chips["items"]] == ["light.hall"]

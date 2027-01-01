@@ -830,7 +830,9 @@ def _compile_view_groups(
             walk_card({"type": "entity", "entity": badge} if isinstance(badge, str) else badge, accumulator, [])
         accumulator.flush()
         if accumulator.groups:
-            chips = {**accumulator.groups[0], "layout": "chips"}
+            # A heading badge splits the accumulator, but the badges are still one row.
+            items = [item for group in accumulator.groups for item in group["items"]]
+            chips = {"heading": "", "items": items, "layout": "chips"}
             if compiled_sections:
                 compiled_sections[0]["groups"].insert(0, chips)
             else:
