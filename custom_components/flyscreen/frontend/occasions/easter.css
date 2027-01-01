@@ -17,3 +17,4 @@ body.season-easter::before {
 /* Headings in widgets and dashboard sections pick up the occasion colour. */
 body.season-easter .fs-heading,
 body.season-easter .section-heading { box-shadow: 0 3px 0 #b79ce0; }
+body.season-easter::before { background-image: url("art:banner"); }

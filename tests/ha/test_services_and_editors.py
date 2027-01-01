@@ -399,6 +399,9 @@ def test_services_yaml_matches_registered_services():
         SERVICE_DELETE_THEME,
         SERVICE_INSPECT,
         SERVICE_EXPORT_RECIPE,
+        "list_art",
+        "save_art",
+        "delete_art",
         *(f"{verb}_{kind.name}" for kind in KINDS.values() for verb in ("get", "save", "delete")),
         *(f"list_{kind.plural}" for kind in KINDS.values()),
     }

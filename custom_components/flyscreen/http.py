@@ -17,6 +17,7 @@ from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
 from homeassistant.loader import async_get_integration
 from homeassistant.util.hass_dict import HassKey
 
+from .art import read_art
 from .const import CONF_KEY_HASH, DATA_PAIRING, DOMAIN, PROTOCOL, TIMING_KINDS
 from .overlay import WIDGET_NAME_RE
 from .pairing import hash_key
@@ -205,6 +206,32 @@ class WidgetScriptView(HomeAssistantView):
         return web.Response(status=404, text="Not found")
 
 
+class ArtView(HomeAssistantView):
+    """Serve uploaded artwork.
+
+    Unauthenticated on purpose: the kiosk page has no Home Assistant login. Anyone who can reach
+    Home Assistant and guess a pack and slot can see that image, so art must not be private.
+    """
+
+    url = "/flyscreen/art/{pack}/{filename}"
+    name = "flyscreen:art"
+    requires_auth = False
+
+    async def get(self, request: web.Request, pack: str, filename: str) -> web.Response:
+        """Return one stored PNG, JPEG or WebP image, or 404."""
+        hass = request.app[KEY_HASS]
+        image = await hass.async_add_executor_job(read_art, Path(hass.config.path(DOMAIN)), pack, filename)
+        if image is None:
+            return web.Response(status=404, text="Not found")
+        # Only a URL carrying the content hash is safe to cache; a pasted bare one must revalidate.
+        cache = "public, max-age=31536000" if "v" in request.query else "no-cache"
+        return web.Response(
+            body=image[0],
+            content_type=image[1],
+            headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff"},
+        )
+
+
 class ThemeCssView(HomeAssistantView):
     """Serve validated CSS strictly for user-installed custom themes in a loaded panel catalog.
 
@@ -270,6 +297,7 @@ async def async_serve_page(hass: HomeAssistant) -> None:
         hass.http.register_view(PageView(rendered))
         hass.http.register_view(WidgetScriptView())
         hass.http.register_view(ThemeCssView())
+        hass.http.register_view(ArtView())
         hass.http.register_view(PanelSocketView())
         hass.data[DATA_PAIRING] = set()
 

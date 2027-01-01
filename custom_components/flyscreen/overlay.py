@@ -251,11 +251,19 @@ WIDGET_VIEW_SCHEMA = vol.Schema(
     extra=vol.PREVENT_EXTRA,
 )
 
+
+def _art_slots(value: Any) -> list[dict[str, Any]]:
+    from .packs import unique_art_slots  # packs imports this module
+
+    return unique_art_slots(value)
+
+
 WIDGET_MANIFEST_SCHEMA = vol.Schema(
     {
         vol.Optional("version"): vol.All(_strict_int, vol.In((1,))),
         vol.Optional("name"): _clean_text(80),
         vol.Optional("description"): _clean_text(256),
+        vol.Optional("art_slots"): _art_slots,
         vol.Optional("entities"): vol.All([cv.entity_id], vol.Length(max=MAX_WIDGET_ENTITIES)),
         vol.Optional("services"): vol.All([_valid_service_name], vol.Length(max=MAX_WIDGET_SERVICES)),
     },
@@ -389,8 +397,11 @@ def _extract_css_urls(normalized_css: str) -> tuple[list[str], bool]:
     return targets, False
 
 
-def validate_custom_css(raw_css: str) -> tuple[str | None, list[str]]:
-    """Validate untrusted custom CSS against local-only and XSS/injection rules."""
+def validate_custom_css(raw_css: str, *, allow_art: bool = False) -> tuple[str | None, list[str]]:
+    """Validate untrusted custom CSS against local-only and XSS/injection rules.
+
+    allow_art accepts url("art:<slot>"), only for pack CSS that apply_art rewrites before serving.
+    """
     if not isinstance(raw_css, str):
         return None, ["Custom CSS must be a string"]
 
@@ -428,6 +439,8 @@ def validate_custom_css(raw_css: str) -> tuple[str | None, list[str]]:
     if malformed:
         warnings.append("Custom CSS contains malformed 'url(...)' expression")
     for target in urls:
+        if allow_art and re.fullmatch(r"art:[a-z0-9_-]+", target):
+            continue
         if not _is_safe_css_url(target):
             warnings.append(f"Custom CSS contains disallowed url({target!r})")
 
@@ -1349,8 +1362,8 @@ def _resolve_safe_write_path(target: Path, resolved_base: Path) -> Path:
     return target
 
 
-def _atomic_write_text(target: Path, text: str, resolved_base: Path) -> None:
-    """Atomically write UTF-8 text to target strictly inside resolved_base."""
+def _atomic_write_text(target: Path, text: str | bytes, resolved_base: Path) -> None:
+    """Atomically write UTF-8 text or raw bytes to target strictly inside resolved_base."""
     safe_target = _resolve_safe_write_path(target, resolved_base)
     safe_target.parent.mkdir(parents=True, exist_ok=True)
     # Re-verify parent after creation in case an intermediate component was a symlink.
@@ -1360,8 +1373,8 @@ def _atomic_write_text(target: Path, text: str, resolved_base: Path) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix=f".{safe_target.name}.", suffix=".tmp", dir=str(resolved_parent))
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(text.encode("utf-8") if isinstance(text, str) else text)
         os.replace(tmp_path, safe_target)
     except Exception:
         try:

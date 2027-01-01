@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.loader import async_get_integration
 from homeassistant.util.hass_dict import HassKey
 
+from .art import delete_art, list_art, save_art
 from .const import (
     COLOR_MODES,
     CONF_COLOR_MODE,
@@ -131,6 +132,7 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "theme": welcome["theme"],
         "theme_css": welcome.get("theme_css", ""),
         "season_css": welcome.get("season_css", ""),
+        "art": welcome.get("art", {}),
         "available_themes": welcome.get("available_themes", []),
         "available_occasions": panel.available_occasions(),
         "settings": welcome["settings"],
@@ -554,6 +556,7 @@ def ws_sidebar_panel(
             "theme": welcome["theme"],
             "theme_css": welcome.get("theme_css", ""),
             "season_css": welcome.get("season_css", ""),
+            "art": welcome.get("art", {}),
             "available_themes": welcome.get("available_themes", []),
             "settings": welcome["settings"],
             "page_version": welcome["page_version"],
@@ -971,6 +974,66 @@ async def _async_pack_call(
     return False, None
 
 
+async def _async_art_call(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    func: Any,
+    *args: Any,
+) -> tuple[bool, Any]:
+    """Run one artwork operation in the executor, replying with an error when it fails."""
+    try:
+        result = await hass.async_add_executor_job(func, Path(hass.config.path(DOMAIN)), *args)
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_art", str(err))
+    except OSError as err:
+        connection.send_error(msg["id"], "save_failed", str(err))
+    else:
+        return True, result
+    return False, None
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "flyscreen/list_art"})
+@websocket_api.async_response
+async def ws_list_art(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Send every declared art slot with its prompt and current image."""
+    ok, slots = await _async_art_call(hass, connection, msg, list_art)
+    if ok:
+        connection.send_result(msg["id"], {"slots": slots})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/save_art",
+        vol.Required("pack"): str,
+        vol.Required("slot"): str,
+        vol.Required("data"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_save_art(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Store one uploaded image and push it to every panel."""
+    ok, saved = await _async_art_call(hass, connection, msg, save_art, msg["pack"], msg["slot"], msg["data"])
+    if ok:
+        await async_reload_all_panel_packs(hass)
+        connection.send_result(msg["id"], {"saved": saved})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): "flyscreen/delete_art", vol.Required("pack"): str, vol.Required("slot"): str}
+)
+@websocket_api.async_response
+async def ws_delete_art(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Delete one uploaded image and push the change to every panel."""
+    ok, deleted = await _async_art_call(hass, connection, msg, delete_art, msg["pack"], msg["slot"])
+    if ok:
+        await async_reload_all_panel_packs(hass)
+        connection.send_result(msg["id"], {"deleted": deleted})
+
+
 @websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): "flyscreen/list_packs", vol.Required("kind"): vol.In(KINDS)})
 @websocket_api.async_response
@@ -1153,6 +1216,8 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get_pack)
     websocket_api.async_register_command(hass, ws_save_pack)
     websocket_api.async_register_command(hass, ws_delete_pack)
+    for command in (ws_list_art, ws_save_art, ws_delete_art):
+        websocket_api.async_register_command(hass, command)
 
     if "frontend" in hass.config.components:
         from homeassistant.components import panel_custom

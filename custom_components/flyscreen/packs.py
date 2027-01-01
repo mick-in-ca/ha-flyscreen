@@ -240,7 +240,7 @@ def checked_css(css: Any, label: str) -> str:
         raise vol.Invalid(f"{label} CSS exceeds maximum size of {MAX_THEME_CSS_BYTES} bytes")
     if not css.strip():
         return ""
-    validated, warnings = validate_custom_css(css)
+    validated, warnings = validate_custom_css(css, allow_art=True)
     if validated is None:
         raise vol.Invalid("; ".join(warnings))
     return validated

@@ -460,6 +460,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           theme: { ...panel.theme, id: themeId },
           theme_css: panel.theme_css || '',
           season_css: panel.season_css || '',
+          art: panel.art || {},
           available_themes: Array.isArray(panel.available_themes) ? panel.available_themes : [],
           settings: { ...panel.settings, theme: themeId },
           page_version: panel.page_version,
@@ -564,12 +565,13 @@ class FlyscreenPreviewPanel extends HTMLElement {
       else if (this._mode === 'overlay') modePill.textContent = 'Overlay YAML';
       else if (this._mode === 'themes') modePill.textContent = 'Themes';
       else if (this._mode === 'widgets') modePill.textContent = 'Widgets';
+      else if (this._mode === 'art') modePill.textContent = 'Art';
       else if (PACK_KINDS[this._mode]) modePill.textContent = PACK_KINDS[this._mode].title;
       else modePill.textContent = 'Taps disabled';
       modePill.classList.toggle('is-live', this._mode === 'dashboard');
       modePill.classList.toggle(
         'is-inspect',
-        ['inspect', 'overlay', 'themes', 'widgets', ...Object.keys(PACK_KINDS)].includes(this._mode),
+        ['inspect', 'overlay', 'themes', 'widgets', 'art', ...Object.keys(PACK_KINDS)].includes(this._mode),
       );
     }
     if (previewBtn) previewBtn.classList.toggle('is-active', this._mode === 'preview');
@@ -609,7 +611,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
   }
 
   _showPackPanes(mode) {
-    Object.keys(PACK_KINDS).forEach((kind) => {
+    [...Object.keys(PACK_KINDS), 'art'].forEach((kind) => {
       const pane = this.shadowRoot.getElementById(`${kind}-pane`);
       const button = this.shadowRoot.getElementById(`mode-${kind}`);
       if (pane) pane.hidden = mode !== kind;
@@ -2055,6 +2057,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
         <button id="mode-widgets" type="button">Widgets</button>
         <button id="mode-character" type="button">Characters</button>
         <button id="mode-occasion" type="button">Occasions</button>
+        <button id="mode-art" type="button">Art</button>
         <button id="mode-inspect" type="button">Inspect</button>
         <button id="match-tablet" type="button" hidden>Match tablet</button>
         <button id="reload-btn" type="button">Reload</button>
@@ -2178,6 +2181,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
         </section>
         <section id="occasion-pane" class="editor-pane" hidden>
           <flyscreen-pack-editor id="occasion-editor"></flyscreen-pack-editor>
+        </section>
+        <section id="art-pane" class="editor-pane" hidden>
+          <flyscreen-art-manager id="art-manager"></flyscreen-art-manager>
         </section>
         <section id="character-pane" class="editor-pane" hidden>
           <flyscreen-pack-editor id="character-editor"></flyscreen-pack-editor>
@@ -2328,6 +2334,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
         this._pushPreview();
         this.shadowRoot.getElementById(`${kind}-editor`).open(this._hass, kind);
       });
+    });
+    this.shadowRoot.getElementById('mode-art').addEventListener('click', () => {
+      this._mode = 'art';
+      this._updateUI();
+      this._pushPreview();
+      this.shadowRoot.getElementById('art-manager').open(this._hass);
     });
     this.shadowRoot.getElementById('mode-inspect').addEventListener('click', () => {
       this._mode = 'inspect';
@@ -2685,6 +2697,147 @@ class FlyscreenPackEditor extends HTMLElement {
       this._say(err.message || 'Could not delete.', true);
     }
   }
+}
+
+/** The full prompt to paste into an image generator for one art slot. */
+function artPrompt(slot) {
+  const parts = [slot.style_prefix, slot.prompt];
+  if (slot.size) parts.push(`Image size ${slot.size} pixels.`);
+  if (slot.transparent) parts.push('Transparent background.');
+  return parts.filter(Boolean).join(' ');
+}
+
+/** Scales an image file to fill the slot's size (cropping the overflow) and returns a data URL. */
+async function resizeArt(file, slot) {
+  const image = await createImageBitmap(file);
+  const [width, height] = slot.size ? slot.size.split('x').map(Number) : [image.width, image.height];
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const scale = Math.max(width / image.width, height / image.height);
+  const w = image.width * scale;
+  const h = image.height * scale;
+  canvas.getContext('2d').drawImage(image, (width - w) / 2, (height - h) / 2, w, h);
+  return slot.transparent ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.85);
+}
+
+/** Lists every declared art slot: copy its prompt, upload an image made elsewhere, or remove it. */
+class FlyscreenArtManager extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this._slots = [];
+  }
+
+  /** Show the slots, fetching a fresh list. */
+  async open(hass) {
+    this._hass = hass;
+    if (!this.shadowRoot.firstChild) {
+      this.shadowRoot.innerHTML = `
+        <style>
+          :host { display: block; }
+          .card { background: var(--card-background-color, #fff); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+          .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+          img { max-width: 100%; max-height: 120px; display: block; margin: 8px 0; }
+          button { padding: 6px 12px; font: inherit; cursor: pointer; }
+          #status.is-error { color: var(--error-color, #b00020); }
+        </style>
+        <div class="card">
+          <div class="row"><button id="copy-all" type="button">Copy all prompts</button></div>
+          <div id="status" role="status"></div>
+        </div>
+        <div id="slots"></div>`;
+      this.shadowRoot.getElementById('copy-all').addEventListener('click', () =>
+        this._copy(this._slots.map((slot) => `${slot.owner}, ${slot.label}:\n${artPrompt(slot)}`).join('\n\n')),
+      );
+    }
+    await this._load();
+  }
+
+  _say(text, isError = false) {
+    const status = this.shadowRoot.getElementById('status');
+    status.textContent = text;
+    status.classList.toggle('is-error', isError);
+  }
+
+  async _copy(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      this._say('Copied.');
+    } catch {
+      // Clipboard access needs HTTPS, which many local Home Assistant installs do not have.
+      window.prompt('Copy the prompt', text);
+    }
+  }
+
+  async _load() {
+    try {
+      const res = await this._hass.callWS({ type: 'flyscreen/list_art' });
+      this._slots = Array.isArray(res.slots) ? res.slots : [];
+      this.shadowRoot.getElementById('slots').replaceChildren(...this._slots.map((slot) => this._card(slot)));
+    } catch (err) {
+      this._say(err.message || 'Could not load the art slots.', true);
+    }
+  }
+
+  /** Build one slot's card: prompt, copy, upload and, when filled, preview and remove. */
+  _card(slot) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    const title = document.createElement('strong');
+    title.textContent = `${slot.owner}: ${slot.label}${slot.size ? ` (${slot.size})` : ''}`;
+    const prompt = document.createElement('p');
+    prompt.textContent = artPrompt(slot);
+    const row = document.createElement('div');
+    row.className = 'row';
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.textContent = 'Copy prompt';
+    copy.addEventListener('click', () => this._copy(artPrompt(slot)));
+    const upload = document.createElement('input');
+    upload.type = 'file';
+    upload.accept = 'image/png,image/jpeg,image/webp';
+    upload.setAttribute('aria-label', `Upload ${slot.label} for ${slot.owner}`);
+    upload.addEventListener('change', () => upload.files[0] && this._upload(slot, upload.files[0]));
+    row.append(copy, upload);
+    card.append(title, prompt, row);
+    if (slot.url) {
+      const image = document.createElement('img');
+      image.src = slot.url;
+      image.alt = `${slot.label} for ${slot.owner}`;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove image';
+      remove.addEventListener('click', () => this._change('delete_art', slot, {}, 'Removed.'));
+      row.append(remove);
+      card.append(image);
+    }
+    return card;
+  }
+
+  /** Resize the chosen file for its slot and save it. */
+  async _upload(slot, file) {
+    try {
+      await this._change('save_art', slot, { data: await resizeArt(file, slot) }, 'Saved.');
+    } catch (err) {
+      this._say(err.message || 'Could not read that image.', true);
+    }
+  }
+
+  /** Run one save or delete command for a slot, then refresh and report. */
+  async _change(action, slot, extra, done) {
+    try {
+      await this._hass.callWS({ type: `flyscreen/${action}`, pack: slot.pack, slot: slot.slot, ...extra });
+      await this._load();
+      this._say(done);
+    } catch (err) {
+      this._say(err.message || 'Could not change the image.', true);
+    }
+  }
+}
+
+if (!customElements.get('flyscreen-art-manager')) {
+  customElements.define('flyscreen-art-manager', FlyscreenArtManager);
 }
 
 if (!customElements.get('flyscreen-pack-editor')) {

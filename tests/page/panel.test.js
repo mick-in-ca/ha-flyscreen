@@ -2114,7 +2114,10 @@ test('a widget view with a character gets its class and api.character', () => {
       views: [{ path: 'kid', title: 'Kid', widget: 'probe', character: { id: 'ninja', name: 'Ninja', words: { title: 'Hall' } } }],
     },
     states: {},
+    art: { 'widget-probe': { scene: '/w', sticker: '/s' }, 'character-ninja': { scene: '/c' } },
   });
   assert.ok(seen.container.classList.contains('character-ninja'));
+  assert.equal(seen.api.art.scene, '/c');
+  assert.equal(seen.api.art.sticker, '/s');
   assert.equal(seen.api.character.words.title, 'Hall');
 });

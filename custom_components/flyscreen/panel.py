@@ -11,6 +11,7 @@ from collections import deque
 from collections.abc import Callable, Collection, Mapping
 from datetime import date, datetime, timedelta
 from hashlib import sha256
+from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
@@ -47,6 +48,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
+from .art import apply_art, scan_art
 from .compiler import (
     async_load_lovelace_dashboard,
     compile_lovelace_dashboard,
@@ -85,6 +87,7 @@ from .const import (
     DEFAULT_THEME,
     DEFAULT_VIEWPORT_HEIGHT,
     DEFAULT_VIEWPORT_WIDTH,
+    DOMAIN,
     EFFECT_MODES,
     MAX_WIDGET_CALL_DATA_BYTES,
     MAX_WIDGET_ENTITIES,
@@ -675,6 +678,7 @@ class Panel:
         self._widget_css: str = ""
         self._characters: dict[str, dict[str, Any]] = {}
         self._occasions: dict[str, dict[str, Any]] = {}
+        self._art: dict[str, dict[str, str]] = {}
         self._widget_entities: list[str] = []
         self._widget_entities_set: frozenset[str] = frozenset()
         self._apply_widgets_state(widgets, widget_views, widget_css)
@@ -721,7 +725,10 @@ class Panel:
         item = self._theme_catalog.get(theme_id)
         if item is None or item.get("builtin"):
             return None
-        return (self._theme_catalog_rev, str(item.get("css", "")))
+        return (self._theme_catalog_rev, self._with_art(str(item.get("css", "")), f"theme-{theme_id}"))
+
+    def _with_art(self, css: str, pack: str) -> str:
+        return apply_art(css, self._art.get(pack, {}))
 
     def _active_theme_entry(self) -> dict[str, Any]:
         theme_id = self.settings[CONF_THEME]
@@ -744,7 +751,7 @@ class Panel:
         entry = self._active_theme_entry()
         if entry.get("builtin"):
             return ""
-        return str(entry.get("css", ""))
+        return self._with_art(str(entry.get("css", "")), f"theme-{entry['id']}")
 
     def _settings_message(self) -> dict[str, Any]:
         return {
@@ -1231,6 +1238,8 @@ class Panel:
         }
         if theme_css:
             payload["theme_css"] = theme_css
+        if self._art:
+            payload["art"] = copy.deepcopy(self._art)
         if self._trends:
             payload["trends"] = dict(self._trends)
         if self._custom_css:
@@ -1329,23 +1338,28 @@ class Panel:
 
     def _season_css(self) -> str:
         pack = self._occasions.get(self.settings["effective_season"])
-        return pack["css"] if pack else ""
+        return self._with_art(pack["css"], f"occasion-{pack['id']}") if pack else ""
 
     async def async_load_packs(self) -> bool:
-        """Read characters and occasions from disk. Returns False, keeping the old ones, if that fails."""
+        """Read characters, occasions and uploaded art from disk. Returns False, keeping the old ones, if that fails."""
         try:
             characters = await async_load_catalog(self.hass, CHARACTER)
             occasions = await async_load_catalog(self.hass, OCCASION)
+            art = await self.hass.async_add_executor_job(scan_art, Path(self.hass.config.path(DOMAIN)))
         except Exception as err:
             _LOGGER.warning("Could not load Flyscreen characters and occasions for %s: %s", self.entry.title, err)
             return False
-        self._characters, self._occasions = characters, occasions
+        self._characters = {
+            key: {**pack, "css": apply_art(pack["css"], art.get(f"character-{key}", {}))}
+            for key, pack in characters.items()
+        }
+        self._occasions, self._art = occasions, art
         if self._started:
             self._subscribe_season()
         return True
 
     async def async_reload_packs(self) -> bool:
-        """Reload installed characters and occasions and push the result to connected pages."""
+        """Reload installed characters, occasions and art and push the result to connected pages."""
         if not await self.async_load_packs():
             return False
         self._broadcast(self.welcome_payload())

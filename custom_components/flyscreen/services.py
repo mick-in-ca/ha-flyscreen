@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.util.hass_dict import HassKey
 
+from .art import delete_art, list_art, save_art
 from .const import DOMAIN, THEME_BASES
 from .overlay import (
     WidgetSourceError,
@@ -221,6 +222,42 @@ def _register_pack_services(hass: HomeAssistant, kind: PackKind) -> None:
         (f"delete_{kind.name}", handle_delete, SCHEMA_THEME_ID, SupportsResponse.OPTIONAL),
     ):
         hass.services.async_register(DOMAIN, service, handler, schema=schema, supports_response=response)
+
+
+def _register_art_services(hass: HomeAssistant) -> None:
+    """Register admin-only services to list, save and delete uploaded artwork."""
+
+    async def _run(func: Any, *args: Any) -> Any:
+        try:
+            return await hass.async_add_executor_job(func, Path(hass.config.path(DOMAIN)), *args)
+        except vol.Invalid as err:
+            raise ServiceValidationError(str(err)) from err
+        except OSError as err:
+            raise HomeAssistantError(f"Could not access art: {err}") from err
+
+    async def handle_list(call: ServiceCall) -> ServiceResponse:
+        await _async_require_admin(hass, call)
+        return {"slots": await _run(list_art)}
+
+    async def handle_save(call: ServiceCall) -> ServiceResponse:
+        await _async_require_admin(hass, call)
+        saved = await _run(save_art, call.data["pack"], call.data["slot"], call.data["data"])
+        reloaded, failed = await async_reload_all_panel_packs(hass)
+        return {**saved, "reloaded_panels": reloaded, "failed_panels": failed}
+
+    async def handle_delete(call: ServiceCall) -> ServiceResponse:
+        await _async_require_admin(hass, call)
+        deleted = await _run(delete_art, call.data["pack"], call.data["slot"])
+        reloaded, failed = await async_reload_all_panel_packs(hass)
+        return {"deleted": deleted, "reloaded_panels": reloaded, "failed_panels": failed}
+
+    slot = {vol.Required("pack"): str, vol.Required("slot"): str}
+    for name, handler, schema, response in (
+        ("list_art", handle_list, {}, SupportsResponse.ONLY),
+        ("save_art", handle_save, {**slot, vol.Required("data"): str}, SupportsResponse.OPTIONAL),
+        ("delete_art", handle_delete, slot, SupportsResponse.OPTIONAL),
+    ):
+        hass.services.async_register(DOMAIN, name, handler, schema=vol.Schema(schema), supports_response=response)
 
 
 async def async_setup_services(hass: HomeAssistant) -> None:
@@ -500,5 +537,6 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
     for kind in KINDS.values():
         _register_pack_services(hass, kind)
+    _register_art_services(hass)
 
     hass.data[DATA_SERVICES] = True

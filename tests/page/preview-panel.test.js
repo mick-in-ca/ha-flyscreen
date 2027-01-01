@@ -369,3 +369,28 @@ test('the pack editor lets a built-in occasion be overridden but not deleted', a
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(sent.find((msg) => msg.type === 'flyscreen/save_pack').pack_id, 'xmas');
 });
+
+test('the art tab shows each slot with its prompt and removes an uploaded image', async () => {
+  const win = bootPreview();
+  const sent = [];
+  const slot = {
+    pack: 'character-ninja', slot: 'scene', owner: 'Ninja', label: 'Scene', size: '1200x300',
+    prompt: 'A dojo.', transparent: true, url: '/flyscreen/art/character-ninja/scene.png?v=1',
+  };
+  const hass = {
+    callWS: async (msg) => {
+      sent.push(msg);
+      return msg.type === 'flyscreen/list_art' ? { slots: [slot] } : {};
+    },
+  };
+  const art = win.document.createElement('flyscreen-art-manager');
+  win.document.body.appendChild(art);
+  await art.open(hass);
+  const root = art.shadowRoot;
+  assert.equal(root.querySelector('p').textContent, 'A dojo. Image size 1200x300 pixels. Transparent background.');
+  assert.ok(root.querySelector('img'));
+  [...root.querySelectorAll('button')].find((b) => b.textContent === 'Remove image').click();
+  await new Promise((resolve) => setImmediate(resolve));
+  const removed = sent.find((msg) => msg.type === 'flyscreen/delete_art');
+  assert.deepEqual([removed.pack, removed.slot], ['character-ninja', 'scene']);
+});
