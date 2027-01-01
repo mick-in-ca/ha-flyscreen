@@ -822,6 +822,20 @@ def _compile_view_groups(
         if accumulator.groups:
             compiled_sections.append({"title": "", "groups": accumulator.groups})
 
+    # After the cards, so badges cannot crowd them out of the tile limit.
+    badges = view.get("badges")
+    if isinstance(badges, list):
+        accumulator = _SectionAccumulator("")
+        for badge in badges:
+            walk_card({"type": "entity", "entity": badge} if isinstance(badge, str) else badge, accumulator, [])
+        accumulator.flush()
+        if accumulator.groups:
+            chips = {**accumulator.groups[0], "layout": "chips"}
+            if compiled_sections:
+                compiled_sections[0]["groups"].insert(0, chips)
+            else:
+                compiled_sections.append({"title": "", "groups": [chips]})
+
     return compiled_sections
 
 

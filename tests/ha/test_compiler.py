@@ -1336,3 +1336,38 @@ def test_compile_executable_tap_actions_and_reject_unsafe():
     assert any("script.reload" in w for w in warnings)
     assert any("climate.turn_off" in w for w in warnings)
     assert any("light.turn_off" in w for w in warnings)
+
+
+def test_view_badges_become_chips_above_the_first_section():
+    """Dashboard badges compile to a chip row, honouring visibility."""
+    hidden = {"condition": "state", "entity": "input_boolean.guest", "state": "on"}
+    config = {
+        "views": [
+            {
+                "badges": [
+                    "cover.study",
+                    {"type": "entity", "entity": "cover.kitchen", "name": "Kitchen"},
+                    {"type": "entity", "entity": "cover.guest", "visibility": [hidden]},
+                ],
+                "sections": [{"type": "grid", "cards": [{"type": "tile", "entity": "light.hall"}]}],
+            }
+        ]
+    }
+
+    result = compile_lovelace_dashboard(config, state_getter=_make_state_getter({"input_boolean.guest": "off"}))
+
+    chips, tiles = result["views"][0]["sections"][0]["groups"]
+    assert chips["layout"] == "chips"
+    assert [item["entity"] for item in chips["items"]] == ["cover.study", "cover.kitchen"]
+    assert chips["items"][1]["name"] == "Kitchen"
+    assert [item["entity"] for item in tiles["items"]] == ["light.hall"]
+    assert "cover.study" in result["allowed_entities"]
+    assert "input_boolean.guest" in result["condition_entities"]
+    assert result["layout"] is not None
+
+
+def test_a_view_with_only_badges_still_compiles():
+    """Badges need no sections or cards to be shown."""
+    result = compile_lovelace_dashboard({"views": [{"badges": ["cover.study"]}]})
+
+    assert result["views"][0]["sections"][0]["groups"][0]["layout"] == "chips"
