@@ -31,6 +31,7 @@ One repository, because the integration and the apps share the pairing and data 
 - HA also shows WebView version, memory and live sensor readings.
 
 ## How a screen's look is put together
+A household makes its own theme or character from the panel's **Configure** button in Home Assistant, or writes one by hand.
 What is on screen comes from the HA dashboard, adjusted by the overlay and widgets. How it looks comes from three layers, each on top of the one before:
 
 | Layer | Answers | Examples | Applies to |
