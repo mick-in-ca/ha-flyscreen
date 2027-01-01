@@ -118,6 +118,7 @@ EVENT_LOVELACE_UPDATED = "lovelace_updated"
 SIDEBAR_ICON_RE = re.compile(r"^mdi:[a-z0-9-]+$")
 _WIDGET_DOMAIN_SERVICE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 _FORBIDDEN_WIDGET_TARGET_KEYS = frozenset({"area_id", "device_id", "floor_id", "label_id", "target"})
+# A chore board nests records 7 deep; also bounds widget service-call data.
 _MAX_WIDGET_ATTR_DEPTH = 8
 _MAX_WIDGET_ATTR_KEYS = 100
 _MAX_WIDGET_ATTR_ITEMS = 200

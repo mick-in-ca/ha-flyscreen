@@ -1267,3 +1267,17 @@ def test_widget_state_keeps_records_nested_as_deep_as_a_chore_board():
     described = describe_widget_state(State("sensor.chore_board", "1", attributes))
 
     assert described["attributes"]["chore_board"]["board"]["children"][0]["chores"][0] == chore
+
+
+def test_widget_attributes_past_the_depth_limit_become_text():
+    """The depth limit still bounds what reaches a widget."""
+    nested: object = {"leaf": True}
+    for _ in range(12):
+        nested = {"next": nested}
+
+    described = describe_widget_state(State("sensor.deep", "1", nested))
+
+    value = described["attributes"]
+    while isinstance(value, dict):
+        value = value["next"]
+    assert isinstance(value, str)
