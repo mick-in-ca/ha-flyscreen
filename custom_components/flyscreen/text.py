@@ -9,7 +9,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_SHORTCUT_PACKAGE, CONF_WAKE_SENSOR
+from .const import (
+    CONF_SHORTCUT_PACKAGE,
+    CONF_WAKE_SENSOR,
+    MAX_SETTING_TEXT,
+)
 from .entity import PanelEntity
 from .panel import Panel
 
@@ -29,8 +33,8 @@ async def async_setup_entry(
     panel = entry.runtime_data
     async_add_entities(
         [
-            SettingText(panel, CONF_WAKE_SENSOR, WAKE_SENSOR_RE, 120),
-            SettingText(panel, CONF_SHORTCUT_PACKAGE, PACKAGE_RE, 120),
+            SettingText(panel, CONF_WAKE_SENSOR, WAKE_SENSOR_RE, MAX_SETTING_TEXT),
+            SettingText(panel, CONF_SHORTCUT_PACKAGE, PACKAGE_RE, MAX_SETTING_TEXT),
         ]
     )
 

@@ -539,3 +539,29 @@ async def test_set_device_saves_pushes_and_rejects_bad_values(hass, entry, hass_
     await admin.send_json_auto_id({"type": "flyscreen/wake", "entry_id": entry.entry_id})
     assert (await admin.receive_json())["success"]
     assert (await socket.receive_json())["type"] == "wake"
+
+
+async def test_set_device_limits_clearing_and_access(
+    hass, entry, hass_client_no_auth, hass_ws_client, hass_read_only_access_token
+):
+    """Boundary values and blanks save; unknown panels and non-admins are refused."""
+    admin = await hass_ws_client(hass)
+    viewer = await hass_ws_client(hass, hass_read_only_access_token)
+    await _connect(hass_client_no_auth)
+
+    async def send(client, command, **data):
+        await client.send_json_auto_id({"type": command, "entry_id": entry.entry_id, **data})
+        return await client.receive_json()
+
+    assert (await send(admin, "flyscreen/set_device", brightness=5, return_after=600))["success"]
+    assert (await send(admin, "flyscreen/set_device", brightness=100, return_after=0))["success"]
+    assert entry.options["return_after"] == 0
+    assert not (await send(admin, "flyscreen/set_device", return_after=601))["success"]
+    assert (await send(admin, "flyscreen/set_device", shortcut_package="com.example.app"))["success"]
+    assert (await send(admin, "flyscreen/set_device", shortcut_package=" "))["success"]
+    assert entry.options["shortcut_package"] == ""
+
+    for command in ("flyscreen/set_device", "flyscreen/wake"):
+        assert (await send(viewer, command))["error"]["code"] == "unauthorized"
+        await admin.send_json_auto_id({"type": command, "entry_id": "missing"})
+        assert (await admin.receive_json())["error"]["code"] == "not_found"
