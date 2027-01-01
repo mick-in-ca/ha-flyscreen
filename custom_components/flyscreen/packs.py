@@ -502,7 +502,7 @@ def apply_characters(
         used[default] = catalog[default]["css"]
     for view in views:
         config = view.get("config") if view.get("widget") else None
-        wanted = config.get("character", default) if isinstance(config, dict) else None
+        wanted = config.get("character") or default if isinstance(config, dict) else None
         pack = catalog.get(wanted) if isinstance(wanted, str) else None
         if pack is not None:
             used[pack["id"]] = pack["css"]

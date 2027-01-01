@@ -98,6 +98,8 @@ def test_apply_characters_gives_the_panel_character_to_views_that_name_none(tmp_
     assert [view["character"]["id"] for view in result] == ["dollhouse", "ninja"]
     assert "/* dollhouse:" in css and "/* ninja:" in css
     assert "/* dollhouse:" in apply_characters([], catalog, "dollhouse")[1]
+    empty = [{"widget": "w", "config": {"character": None}}]
+    assert apply_characters(empty, catalog, "dollhouse")[0][0]["character"]["id"] == "dollhouse"
 
 
 async def test_panel_character_setting(hass, entry):
