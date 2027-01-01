@@ -763,6 +763,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       if (panel.entry_id !== this._selectedId) return;
       this._widgetPages = { widgets: res.widgets || [], pages: res.pages || [], error: '' };
     } catch (err) {
+      if (panel.entry_id !== this._selectedId) return;
       this._widgetPages = { widgets: [], pages: [], error: `Widget pages are unavailable: ${err.message || err}` };
     }
     if (!wasOnPage && this._currentPage()) this._tab = 'page';
@@ -846,8 +847,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
         const options = setting.type === 'select'
           ? setting.options
           : (this._selectedPanel().available_characters || []).map((c) => ({ value: c.id, label: c.name }));
+        // A value that is no longer offered stays selectable, so saving another field does not wipe it.
+        const all = !current || options.some((o) => o.value === current)
+          ? options
+          : [...options, { value: current, label: `${current} (missing)` }];
         input = el('select', { id }, el('option', { value: '' }, 'Default'),
-          ...options.map((o) => el('option', { value: o.value }, o.label)));
+          ...all.map((o) => el('option', { value: o.value }, o.label)));
         input.value = current || '';
       } else if (setting.type === 'color') {
         // A colour input cannot be empty, so "not set" is tracked beside it.
@@ -860,6 +865,15 @@ class FlyscreenPreviewPanel extends HTMLElement {
       input.addEventListener('change', save);
       controls.push([setting.key, () => (setting.type === 'color' && !input.dataset.set ? '' : input.value.trim())]);
       root.append(field(setting.label, input));
+      if (setting.type === 'color') {
+        const clear = el('button', { type: 'button', id: `${id}-clear`, className: 'link' }, 'Use the default colour');
+        clear.addEventListener('click', () => {
+          input.dataset.set = '';
+          input.value = '#888888';
+          save();
+        });
+        root.append(clear);
+      }
       if (setting.type === 'character') {
         const own = el('button', { type: 'button', className: 'link' }, '+ Your own character');
         own.addEventListener('click', () => this._openMode('character'));
@@ -949,18 +963,26 @@ class FlyscreenPreviewPanel extends HTMLElement {
     return this._pageSave;
   }
 
-  /** @param {string} path Widget page to remove. */
-  async _removePage(path) {
+  /**
+   * Removes a widget page, after any save still in flight.
+   * @param {string} path Widget page to remove.
+   * @returns {Promise<void>} Settles when done; failures are shown in the notice.
+   */
+  _removePage(path) {
     const panel = this._selectedPanel();
-    try {
-      const res = await this._hass.callWS({ type: 'flyscreen/delete_widget_page', entry_id: panel.entry_id, path });
-      this._viewPath = '';
-      this._tab = 'style';
-      this._replacePanel(res.panel);
-      await this._loadWidgetPages();
-    } catch (err) {
-      this._saveFailed(err, 'Could not remove that page.');
-    }
+    this._pageSave = this._pageSave.then(async () => {
+      try {
+        const res = await this._hass.callWS({ type: 'flyscreen/delete_widget_page', entry_id: panel.entry_id, path });
+        this._viewPath = '';
+        this._tab = 'style';
+        this._replacePanel(res.panel);
+        await this._loadWidgetPages();
+      } catch (err) {
+        this._pageFormKey = '';
+        this._saveFailed(err, 'Could not remove that page.');
+      }
+    });
+    return this._pageSave;
   }
 
   _closeMenu() {

@@ -623,3 +623,69 @@ test('widget pages are added, edited and removed from the This page tab', async 
   assert.equal(last('flyscreen/delete_widget_page').path, 'jobs');
   assert.equal(byId('tab-page').hidden, true);
 });
+
+test('widget page form keeps missing values, clears colours and recovers from failures', async () => {
+  const win = bootPreview();
+  const el = win.document.createElement('flyscreen-preview-panel');
+  const sent = [];
+  const widget = {
+    name: 'w',
+    title: 'W',
+    settings: [
+      { key: 'who', type: 'character', label: 'Character' },
+      { key: 'tint', type: 'color', label: 'Colour' },
+    ],
+  };
+  const page = { path: 'jobs', title: 'Jobs', widget: 'w', config: { who: 'gone', tint: '#112233' } };
+  const panel = {
+    entry_id: 'entry-1',
+    title: 'Hall panel',
+    viewport: { width: 1280, height: 800 },
+    layout: { version: 1, theme: 'minimal', tiles: [] },
+    settings: {},
+    states: {},
+    available_characters: [],
+    sidebar: { enabled: false },
+  };
+  let loadFails = false;
+  el.hass = {
+    connection: { subscribeEvents: async () => () => {} },
+    states: {},
+    callWS: async (msg) => {
+      sent.push(msg);
+      if (msg.type === 'flyscreen/panels') return { panels: [panel] };
+      if (msg.type === 'flyscreen/dashboards') return { dashboards: [] };
+      if (msg.type === 'flyscreen/widget_pages') {
+        if (loadFails) throw new Error('bad yaml');
+        return { widgets: [widget], pages: [page] };
+      }
+      throw new Error('Nope');
+    },
+  };
+  win.document.body.appendChild(el);
+  const tick = () => new Promise((resolve) => { setTimeout(resolve, 10); });
+  await tick();
+  const byId = (id) => el.shadowRoot.getElementById(id);
+
+  el._showView('jobs-widget');
+  assert.equal(byId('page-tab').hidden, false);
+  assert.equal(byId('ws-who').value, 'gone');
+
+  byId('ws-tint-clear').click();
+  await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.filter((m) => m.type === 'flyscreen/save_widget_page')[0].config)), {
+    who: 'gone',
+    tint: '',
+  });
+  assert.equal(byId('notice').textContent, 'Nope');
+  assert.equal(byId('ws-tint').value, '#112233', 'a failed save puts the stored value back');
+
+  byId('page-remove').click();
+  byId('page-remove').click();
+  await tick();
+  assert.equal(byId('page-remove').textContent, 'Remove this page');
+
+  loadFails = true;
+  await el._loadWidgetPages();
+  assert.match(byId('pages-error').textContent, /bad yaml/);
+});

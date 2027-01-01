@@ -1808,28 +1808,36 @@
   }
 
   /**
+   * @param {Array} views
+   * @param {string} path
+   * @returns {number} Index of the view at that path, or -1.
+   */
+  function indexOfViewPath(views, path) {
+    var i;
+    var fallback = -1;
+    if (!path) return -1;
+    for (i = 0; i < views.length; i += 1) {
+      if (!views[i]) continue;
+      if (views[i].path === path) return i;
+      // The server appends -widget when a dashboard view already uses the path.
+      if (views[i].path === path + '-widget') fallback = i;
+    }
+    return fallback;
+  }
+
+  /**
    * Preserves the active view across welcome updates by path, falling back to clamped index.
    * @param {Array} views
    * @returns {number}
    */
   function resolveActiveView(views) {
-    var i;
-    if (activeViewPath) {
-      for (i = 0; i < views.length; i += 1) {
-        if (views[i] && views[i].path === activeViewPath) {
-          return i;
-        }
-      }
-    }
+    var i = indexOfViewPath(views, activeViewPath);
+    if (i >= 0) return i;
     if (activeViewIndex < 0) return 0;
     if (activeViewIndex >= views.length) return views.length - 1;
     return activeViewIndex;
   }
 
-  /**
-   * Switches the visible view page in place without rebuilding DOM.
-   * @param {number} idx
-   */
   /** Tells the settings page which view its preview is showing. */
   function reportView() {
     if (!previewMode || activeViewPath === reportedViewPath) return;
@@ -1839,17 +1847,15 @@
 
   /** @param {string} path View to show now, or on the next render when it does not exist yet. */
   function showViewPath(path) {
-    var i;
+    var i = indexOfViewPath(viewSpecs, path);
     activeViewPath = path;
-    for (i = 0; i < viewSpecs.length; i += 1) {
-      // The server appends -widget when a dashboard view already uses the path.
-      if (viewSpecs[i].path === path || viewSpecs[i].path === path + '-widget') {
-        selectView(i);
-        return;
-      }
-    }
+    if (i >= 0) selectView(i);
   }
 
+  /**
+   * Switches the visible view page in place without rebuilding DOM.
+   * @param {number} idx
+   */
   function selectView(idx) {
     var i;
     if (idx < 0 || idx >= viewPages.length) return;

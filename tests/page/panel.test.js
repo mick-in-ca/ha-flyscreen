@@ -2218,3 +2218,25 @@ test('the preview reports the view it shows and switches when the settings page 
   send({ type: 'flyscreen-select-view', path: 'jobs' });
   assert.deepEqual(reported, ['home', 'jobs-widget']);
 });
+
+test('a view asked for before it exists is shown when it arrives, even renamed', () => {
+  boot('http://192.0.2.10:8123/flyscreen/?preview=1');
+  const reported = [];
+  const fakeParent = { postMessage: (data) => reported.push(data.path) };
+  Object.defineProperty(window, 'parent', { value: fakeParent, configurable: true });
+  const send = (data) => window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123', source: fakeParent, data,
+  }));
+  const preview = (views) => send({
+    type: 'flyscreen-preview',
+    layout: { version: 1, theme: 'minimal', tiles: [], views },
+    theme: WELCOME.theme,
+    settings: { theme: 'minimal' },
+    states: {},
+  });
+  const home = { path: 'home', title: 'Home', sections: [] };
+  preview([home]);
+  send({ type: 'flyscreen-select-view', path: 'jobs' });
+  preview([home, { path: 'jobs-widget', title: 'Jobs', widget: 'jobs' }]);
+  assert.equal(reported[reported.length - 1], 'jobs-widget');
+});
