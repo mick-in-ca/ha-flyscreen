@@ -448,13 +448,14 @@ async def test_bind_dashboard_and_inspect_ws_commands(
 
 
 def test_builtin_occasions_keep_their_date_windows(tmp_path):
-    """The built-in schedules match the windows the season setting always had."""
+    """Christmas and Halloween keep fixed dates; Easter follows Easter Sunday."""
     catalog = load_catalog(tmp_path, OCCASION)
     for today, expected in (
         (date(2026, 12, 25), "xmas"),
         (date(2026, 10, 20), "halloween"),
         (date(2026, 10, 14), "off"),
-        (date(2026, 4, 10), "easter"),
+        (date(2027, 3, 28), "easter"),  # Easter Sunday 2027
+        (date(2027, 4, 10), "off"),
         (date(2026, 7, 1), "off"),
     ):
         assert active_occasion(catalog, today, lambda _entity: None) == expected
