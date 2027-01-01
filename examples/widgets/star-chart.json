@@ -1,5 +1,11 @@
 {
   "version": 1,
   "name": "Star chart",
-  "services": ["input_boolean.turn_on", "input_boolean.turn_off"]
+  "description": "A job list that earns ranks, one input_boolean per job.",
+  "services": ["input_boolean.turn_on", "input_boolean.turn_off"],
+  "settings": [
+    {"key": "name", "type": "text", "label": "Whose chart is it?"},
+    {"key": "character", "type": "character", "label": "Character"},
+    {"key": "items", "type": "toggles", "label": "Jobs"}
+  ]
 }

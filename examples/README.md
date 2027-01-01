@@ -23,3 +23,7 @@ widget_views:
 ```
 
 `character:` takes `ninja`, `dollhouse`, or one you made in **⋯ → Edit characters** (copy a built-in to start).
+
+## Form settings
+
+A widget's `.json` can declare `settings`, which the Flyscreen page draws as a form so the widget can be set up without YAML. Each has a `key` (written into the view's `config`), a `label` and a `type`: `text`, `character`, `color`, `select` (with `options` of `value` and `label`) or `toggles` (a list of `{entity, label}`). A page added by form is allowed the manifest's `services` and `entities`, plus any entity picked in a `toggles` list.

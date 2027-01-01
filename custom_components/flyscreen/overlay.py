@@ -28,9 +28,11 @@ from .const import (
     MAX_WIDGET_JS_BYTES,
     MAX_WIDGET_MANIFEST_BYTES,
     MAX_WIDGET_SERVICES,
+    MAX_WIDGET_SETTINGS,
     MAX_WIDGET_VIEWS,
     SPARKLINE_TYPES,
     TILE_STYLES,
+    WIDGET_SETTING_TYPES,
     WIDGETS_DIR,
 )
 from .layout import LAYOUT_DIR, LAYOUT_SCHEMA, VIEW_SCHEMA
@@ -258,8 +260,31 @@ def _art_slots(value: Any) -> list[dict[str, Any]]:
     return unique_art_slots(value)
 
 
+def _widget_setting(value: Any) -> dict[str, Any]:
+    """Validate one form field a widget declares; only `select` takes options, and it needs them."""
+    setting = _WIDGET_SETTING_SCHEMA(value)
+    if (setting["type"] == "select") != bool(setting.get("options")):
+        raise vol.Invalid("options are required for select settings and not allowed otherwise")
+    return setting
+
+
+_WIDGET_SETTING_SCHEMA = vol.Schema(
+    {
+        vol.Required("key"): vol.Match(r"^[a-z][a-z0-9_]{0,31}$"),
+        vol.Required("type"): vol.In(WIDGET_SETTING_TYPES),
+        vol.Required("label"): _clean_text(80),
+        vol.Optional("options"): vol.All(
+            [{vol.Required("value"): _clean_text(64), vol.Required("label"): _clean_text(80)}],
+            vol.Length(max=32),
+        ),
+    },
+    extra=vol.PREVENT_EXTRA,
+)
+
+
 WIDGET_MANIFEST_SCHEMA = vol.Schema(
     {
+        vol.Optional("settings"): vol.All([_widget_setting], vol.Length(max=MAX_WIDGET_SETTINGS)),
         vol.Optional("version"): vol.All(_strict_int, vol.In((1,))),
         vol.Optional("name"): _clean_text(80),
         vol.Optional("description"): _clean_text(256),

@@ -1,6 +1,7 @@
 """Authenticated Home Assistant sidebar preview for Flyscreen panels."""
 
 import re
+from collections.abc import Awaitable, Callable
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -64,6 +65,7 @@ from .themes import (
     async_save_theme,
     valid_theme_id,
 )
+from .widget_pages import async_delete_widget_page, async_get_widget_pages, async_save_widget_page
 
 DATA_PREVIEW: HassKey[bool] = HassKey("flyscreen_preview_setup")
 _BIND_ERROR_MESSAGES: dict[str, str] = {
@@ -360,6 +362,93 @@ def ws_wake(
         return
     entry.runtime_data.async_wake()
     connection.send_result(msg["id"], {})
+
+
+async def _widget_page_command(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    action: Callable[[ConfigEntry], Awaitable[dict[str, Any]]],
+    *,
+    changes: bool,
+) -> None:
+    """Run a widget page action for a loaded panel, reloading it after a change."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    try:
+        result = await action(entry)
+        if changes:
+            panel = entry.runtime_data
+            result["reloaded"] = await panel.async_reload_overlay()
+            result["panel"] = _panel_summary(entry.entry_id, entry.title, panel)
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_widget_page", str(err))
+        return
+    except OSError as err:
+        connection.send_error(msg["id"], "save_failed", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "flyscreen/widget_pages", vol.Required("entry_id"): str})
+@websocket_api.async_response
+async def ws_widget_pages(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return installed widgets and this panel's widget pages."""
+    await _widget_page_command(hass, connection, msg, partial(async_get_widget_pages, hass), changes=False)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/save_widget_page",
+        vol.Required("entry_id"): str,
+        vol.Required("widget"): str,
+        vol.Required("title"): vol.All(str, str.strip, vol.Length(min=1, max=80)),
+        vol.Required("config"): dict,
+        vol.Optional("path"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_save_widget_page(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Add or update a widget page and push it to the panel."""
+
+    async def save(entry: ConfigEntry) -> dict[str, Any]:
+        path = await async_save_widget_page(
+            hass, entry, widget=msg["widget"], title=msg["title"], config=msg["config"], path=msg.get("path")
+        )
+        return {"path": path}
+
+    await _widget_page_command(hass, connection, msg, save, changes=True)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): "flyscreen/delete_widget_page", vol.Required("entry_id"): str, vol.Required("path"): str}
+)
+@websocket_api.async_response
+async def ws_delete_widget_page(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Remove a widget page and push the change to the panel."""
+
+    async def delete(entry: ConfigEntry) -> dict[str, Any]:
+        await async_delete_widget_page(hass, entry, msg["path"])
+        return {}
+
+    await _widget_page_command(hass, connection, msg, delete, changes=True)
 
 
 @websocket_api.require_admin
@@ -1274,6 +1363,9 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_set_appearance)
     websocket_api.async_register_command(hass, ws_set_device)
     websocket_api.async_register_command(hass, ws_wake)
+    websocket_api.async_register_command(hass, ws_widget_pages)
+    websocket_api.async_register_command(hass, ws_save_widget_page)
+    websocket_api.async_register_command(hass, ws_delete_widget_page)
     websocket_api.async_register_command(hass, ws_dashboards)
     websocket_api.async_register_command(hass, ws_bind_dashboard)
     websocket_api.async_register_command(hass, ws_inspect)
