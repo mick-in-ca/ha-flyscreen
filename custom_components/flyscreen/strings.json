@@ -73,10 +73,11 @@
   "options": {
     "step": {
       "init": {
-        "title": "Make your own",
+        "title": "Configure",
         "menu_options": {
-          "theme": "A theme",
-          "character": "A character"
+          "theme": "Make a theme",
+          "character": "Make a character",
+          "menu": "Home Assistant menu entry"
         }
       },
       "theme": {
@@ -105,10 +106,20 @@
           "ranks": "Separate with commas.",
           "cheers": "Separate with commas."
         }
+      },
+      "menu": {
+        "title": "Home Assistant menu entry",
+        "data": {
+          "enabled": "Show this panel in the menu",
+          "admin_only": "Admins only",
+          "title": "Name",
+          "icon": "Icon"
+        }
       }
     },
     "error": {
-      "save_failed": "That could not be saved. Try a different name."
+      "save_failed": "That could not be saved. Try a different name.",
+      "menu_invalid": "Use a name of at most 40 characters and an icon such as mdi:tablet-dashboard."
     },
     "abort": {
       "not_loaded": "The panel is not loaded."

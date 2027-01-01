@@ -35,3 +35,15 @@ async def test_making_a_theme_and_a_character_uses_them(hass, entry, tmp_path, m
     pack = next(item for item in entry.runtime_data.available_characters() if item["id"] == "cadet-2")
     assert pack["name"] == "Cadet"
     assert '"Captain"' in Path(hass.config.path("flyscreen", "characters", "cadet.json")).read_text()
+
+
+async def test_menu_entry_is_set_from_the_configure_dialog(hass, entry):
+    """The menu dialog stores the choices and refuses an icon Home Assistant cannot draw."""
+    configure = hass.config_entries.options.async_configure
+    flow = await _open(hass, entry, "menu")
+    flow = await configure(flow["flow_id"], {"enabled": True, "admin_only": False, "icon": "nonsense"})
+    assert flow["errors"] == {"base": "menu_invalid"}
+    flow = await configure(flow["flow_id"], {"enabled": True, "admin_only": False, "title": " Hall "})
+    assert flow["type"] == "create_entry"
+    sidebar = entry.runtime_data.sidebar_config
+    assert (sidebar["enabled"], sidebar["admin_only"], sidebar["title"]) == (True, False, "Hall")
