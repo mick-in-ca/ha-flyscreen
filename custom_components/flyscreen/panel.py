@@ -1385,6 +1385,10 @@ class Panel:
         """Return the ID and name of every installed occasion."""
         return [{"id": key, "name": pack["name"]} for key, pack in sorted(self._occasions.items())]
 
+    def available_characters(self) -> list[dict[str, str]]:
+        """Return the ID and name of every installed character."""
+        return [{"id": key, "name": pack["name"]} for key, pack in sorted(self._characters.items())]
+
     def _effective_season(self, setting: str) -> str:
         """Return the occasion to show: the setting itself, or for "auto" the one scheduled now."""
         if setting != "auto":

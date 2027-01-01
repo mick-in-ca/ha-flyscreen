@@ -116,6 +116,19 @@ async def test_panel_character_setting(hass, entry):
     assert ".character-ninja" in panel.default_character_css()
 
 
+async def test_preview_sets_and_lists_characters(hass, entry, hass_ws_client):
+    """The preview page's picker sets an installed character and refuses any other."""
+    client = await hass_ws_client(hass)
+    message = {"type": "flyscreen/set_appearance", "entry_id": entry.entry_id}
+    await client.send_json_auto_id({**message, "character": "ninja"})
+    result = (await client.receive_json())["result"]
+    assert result["settings"]["character"] == "ninja"
+    assert [item["id"] for item in result["available_characters"]] == ["dollhouse", "ninja"]
+
+    await client.send_json_auto_id({**message, "character": "nobody"})
+    assert (await client.receive_json())["error"]["code"] == "unknown_character"
+
+
 async def test_character_services_and_ws(hass, entry, tmp_path, hass_ws_client, hass_admin_user):
     """An admin can save, list and delete characters by service and WebSocket."""
     hass.config.config_dir = str(tmp_path)
