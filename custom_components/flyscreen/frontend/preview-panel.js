@@ -672,6 +672,18 @@ class FlyscreenPreviewPanel extends HTMLElement {
   }
 
   /**
+   * Reports a failed save and puts every control back to what is actually stored.
+   * @param {Error} err Rejection from the failed command.
+   * @param {string} fallback Message to show when the rejection has none.
+   */
+  _saveFailed(err, fallback) {
+    // Focused controls are left alone by redraws, which would keep the unsaved value on screen.
+    this.shadowRoot.activeElement?.blur();
+    this._updateUI();
+    this._setNotice(err.message || fallback, true);
+  }
+
+  /**
    * Saves screen, wake or shortcut settings for the selected tablet.
    * @param {Object} changes Fields accepted by flyscreen/set_device.
    */
@@ -686,7 +698,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       }));
       this._setNotice('');
     } catch (err) {
-      this._setNotice(err.message || 'Could not save that setting.', true);
+      this._saveFailed(err, 'Could not save that setting.');
     }
   }
 
@@ -699,6 +711,11 @@ class FlyscreenPreviewPanel extends HTMLElement {
     } catch (err) {
       this._setNotice(err.message || 'Could not wake the tablet.', true);
     }
+  }
+
+  _closeMenu() {
+    this._menuOpen = false;
+    this._updateUI();
   }
 
   /**
@@ -1759,7 +1776,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       );
       await this._loadInspect();
     } catch (err) {
-      this._setNotice(err.message || 'Could not bind dashboard.', true);
+      this._saveFailed(err, 'Could not bind dashboard.');
     } finally {
       this._bindInFlight = false;
       this._renderDashboardSelect();
@@ -1782,7 +1799,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
         this._inspectData = null;
       }
     } catch (err) {
-      this._setNotice(err.message || 'Could not update appearance.', true);
+      this._saveFailed(err, 'Could not update appearance.');
     }
   }
 
@@ -2455,6 +2472,15 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._updateUI();
     }));
     this.shadowRoot.getElementById('ha-menu-btn').hidden = !this._narrow;
+    this.shadowRoot.addEventListener('click', (e) => {
+      if (this._menuOpen && !e.target.closest('#menu, #menu-btn')) this._closeMenu();
+    });
+    this.shadowRoot.addEventListener('keydown', (e) => {
+      if (this._menuOpen && e.key === 'Escape') {
+        this._closeMenu();
+        this.shadowRoot.getElementById('menu-btn').focus();
+      }
+    });
 
     this.shadowRoot.getElementById('overlay-yaml-input').addEventListener('input', () => {
       this._overlayDirty = true;
@@ -2545,8 +2571,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._saveSidebar();
     }));
     on('reload-btn', 'click', () => {
-      this._menuOpen = false;
-      this._updateUI();
+      this._closeMenu();
       this._reloadLayout();
     });
     this.shadowRoot.getElementById('export-recipe-btn').addEventListener('click', () => this._exportRecipe());

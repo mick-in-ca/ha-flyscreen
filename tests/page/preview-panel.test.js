@@ -484,3 +484,61 @@ test('settings page saves each control as it changes and hides advanced editors 
   byId('mode-preview').click();
   assert.equal(byId('sidebar').hidden, false);
 });
+
+test('settings page reverts a failed save, closes its menu and keeps the preview tappable', async () => {
+  const win = bootPreview();
+  const el = win.document.createElement('flyscreen-preview-panel');
+  el.narrow = true;
+  const panel = {
+    entry_id: 'entry-1',
+    title: 'Hall panel',
+    connected: false,
+    viewport: { width: 1280, height: 800 },
+    layout: { version: 1, theme: 'minimal', tiles: [] },
+    settings: { brightness: 80 },
+    states: {},
+    sidebar: { enabled: false },
+  };
+  el.hass = {
+    connection: { subscribeEvents: async () => () => {} },
+    states: {},
+    callWS: async (msg) => {
+      if (msg.type === 'flyscreen/panels') return { panels: [panel] };
+      if (msg.type === 'flyscreen/dashboards') return { dashboards: [] };
+      if (msg.type === 'flyscreen/inspect') return { diagnostics: { imported_count: 0 }, allowlist: {} };
+      throw new Error('Nope');
+    },
+  };
+  win.document.body.appendChild(el);
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  const byId = (id) => el.shadowRoot.getElementById(id);
+  const posted = [];
+  Object.defineProperty(byId('frame'), 'contentWindow', { value: { postMessage: (msg) => posted.push(msg) } });
+  el._iframeReady = true;
+  el._pushPreview();
+  assert.equal(posted[0].interactive, true);
+
+  let toggled = 0;
+  el.addEventListener('hass-toggle-menu', () => { toggled += 1; });
+  assert.equal(byId('ha-menu-btn').hidden, false);
+  byId('ha-menu-btn').click();
+  assert.equal(toggled, 1);
+
+  byId('brightness').focus();
+  byId('brightness').value = '30';
+  byId('brightness').dispatchEvent(new win.Event('change'));
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.equal(byId('brightness').value, '80');
+  assert.equal(byId('notice').textContent, 'Nope');
+
+  byId('menu-btn').click();
+  byId('tab-device').click();
+  assert.equal(byId('menu').hidden, true);
+  byId('menu-btn').click();
+  byId('menu').dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(byId('menu').hidden, true);
+
+  byId('mode-inspect').click();
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.doesNotMatch(byId('inspect').textContent, /Compiled tiles/);
+});
