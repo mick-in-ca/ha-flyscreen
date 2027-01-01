@@ -194,6 +194,34 @@ test('a cover chip shows open or closed with its icon, not words', () => {
   assert.notEqual(icon(), open);
 });
 
+test('covers keep their words wherever the icon cannot show the state', () => {
+  const blind = { entity: 'cover.study', type: 'cover', name: 'Study' };
+  const door = { entity: 'cover.door', type: 'cover', name: 'Door', icon: 'mdi:garage' };
+  const dead = { entity: 'cover.dead', type: 'cover', name: 'Dead' };
+  const tile = { entity: 'cover.hall', type: 'cover', name: 'Hall' };
+  connected({
+    ...WELCOME,
+    layout: {
+      tiles: [blind, door, dead, tile],
+      views: [{ sections: [{ groups: [{ layout: 'chips', items: [blind, door, dead] }, { items: [tile] }] }] }],
+    },
+    states: {
+      'cover.study': { state: 'open' },
+      'cover.door': { state: 'open' },
+      'cover.dead': { state: 'unavailable' },
+      'cover.hall': { state: 'open', position: 100 },
+    },
+  });
+  const page = window.document;
+  const words = (entity) => page.querySelector(`[data-entity="${entity}"] .state`).textContent;
+  const raised = page.querySelector('[data-entity="cover.study"] svg').innerHTML;
+
+  assert.equal(words('cover.door'), 'open');
+  assert.equal(words('cover.dead'), 'unavailable');
+  assert.equal(words('cover.hall'), 'open 100%');
+  assert.equal(page.querySelector('[data-entity="cover.hall"] svg').innerHTML, raised);
+});
+
 test('climate confirms tap_result only when target temperature matches', async () => {
   const { socket } = connected({
     type: 'welcome',

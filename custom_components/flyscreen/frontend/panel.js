@@ -933,8 +933,9 @@
       on = raw === 'open' || raw === 'opening';
       tile.on = on;
       var pos = typeof state.position === 'number' ? ' ' + state.position + '%' : '';
-      // Chips sit many to a row, so the icon alone says open or closed.
-      tile.state.textContent = tile.isChip && !unavailable ? '' : raw + pos;
+      // Chips sit many to a row, so words are dropped where the icon already says open or closed.
+      var drawn = tile.isChip && !unavailable && /^blinds/.test(tile.iconName);
+      tile.state.textContent = drawn ? '' : raw + pos;
       if (tile.isChip) tile.node.setAttribute('aria-pressed', String(on));
       setTileEnabled(tile, !unavailable);
     } else if (kind === 'sensor') {
