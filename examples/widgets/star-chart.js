@@ -1,6 +1,7 @@
 /*
  * Example widget: a chore list that takes its look from the panel theme (fs-* classes)
- * and its identity from the view's character (api.character).
+ * and its identity from the view's character (api.character). A character's uploaded pose art
+ * (cast-ready, cast-action, cast-victory, cast-sleep, flyby) shows when present (api.art).
  *
  * Widget config:
  *   name: Kid's display name
@@ -20,6 +21,14 @@
     return node;
   }
 
+  function flyBy(src) {
+    var img = el('img', 'star-chart-fly');
+    img.src = src;
+    img.alt = '';
+    img.addEventListener('animationend', function () { img.parentNode.removeChild(img); });
+    document.body.appendChild(img);
+  }
+
   window.Flyscreen.registerWidget('star-chart', {
     mount: function (container, config, api) {
       var items = (config && config.items) || [];
@@ -34,6 +43,9 @@
       var fill = el('span', 'fs-bar-fill');
       bar.appendChild(fill);
       card.appendChild(bar);
+      var pose = el('img', 'star-chart-pose');
+      pose.alt = '';
+      card.appendChild(pose);
       items.forEach(function (item) {
         var button = el('button', 'star-chart-item fs-btn', item.label || item.entity);
         button.type = 'button';
@@ -44,6 +56,7 @@
           if (!done) {
             cheer.textContent = cheers[Math.floor(Math.random() * cheers.length)];
             cheer.hidden = false;
+            if (api.art.flyby) flyBy(api.art.flyby);
           }
           api.call('input_boolean', done ? 'turn_off' : 'turn_on', { entity_id: item.entity });
         });
@@ -53,7 +66,7 @@
       cheer.hidden = true;
       card.appendChild(cheer);
       container.appendChild(card);
-      api.chart = { refs: refs, fill: fill };
+      api.chart = { refs: refs, fill: fill, pose: pose };
     },
     update: function (states, config, api) {
       var chart = api.chart;
@@ -66,6 +79,12 @@
         ref.button.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
       chart.fill.style.width = (chart.refs.length ? Math.round(100 * done / chart.refs.length) : 0) + '%';
+      var state = done ? 'action' : 'ready';
+      if (chart.refs.length && done === chart.refs.length) state = new Date().getHours() >= 19 ? 'sleep' : 'victory';
+      var src = api.art['cast-' + state];
+      chart.pose.hidden = !src;
+      // Reassigning the same address would make the old WebView reload the picture.
+      if (src && chart.pose.getAttribute('src') !== src) chart.pose.setAttribute('src', src);
     }
   });
 }());

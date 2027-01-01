@@ -30,7 +30,42 @@
       "label": "Scene along the bottom",
       "size": "1200x300",
       "transparent": true,
-      "prompt": "A wide, flat, friendly children's illustration of the open front of a cosy dollhouse, no text, no people, soft shapes, transparent background."
+      "prompt": "A wide, flat, friendly children's illustration of the open front of a cosy dollhouse, no text, no people, soft shapes."
+    },
+    {
+      "id": "cast-ready",
+      "label": "Pose: ready to start",
+      "size": "600x800",
+      "transparent": true,
+      "prompt": "A flat, friendly children's cartoon of a cheerful child in a pink dress with a small puppy friend, full body, bold outlines, no text. The character stands ready to start, pointing forward."
+    },
+    {
+      "id": "cast-action",
+      "label": "Pose: busy with tasks",
+      "size": "600x800",
+      "transparent": true,
+      "prompt": "A flat, friendly children's cartoon of a cheerful child in a pink dress with a small puppy friend, full body, bold outlines, no text. The character is mid-jump, busy and excited. Match the character in the attached picture of the ready pose."
+    },
+    {
+      "id": "cast-victory",
+      "label": "Pose: all done",
+      "size": "600x800",
+      "transparent": true,
+      "prompt": "A flat, friendly children's cartoon of a cheerful child in a pink dress with a small puppy friend, full body, bold outlines, no text. The character celebrates with both arms raised and confetti. Match the character in the attached picture of the ready pose."
+    },
+    {
+      "id": "cast-sleep",
+      "label": "Pose: asleep",
+      "size": "600x800",
+      "transparent": true,
+      "prompt": "A flat, friendly children's cartoon of a cheerful child in a pink dress with a small puppy friend, full body, bold outlines, no text. The character sits asleep, calm and cosy. Match the character in the attached picture of the ready pose."
+    },
+    {
+      "id": "flyby",
+      "label": "Fly-by when a task is ticked",
+      "size": "700x500",
+      "transparent": true,
+      "prompt": "A flat, friendly children's cartoon of a cheerful child in a pink dress with a small puppy friend, full body, bold outlines, no text. The character dashes to the right as if flying. Match the character in the attached picture of the ready pose."
     }
   ]
 }

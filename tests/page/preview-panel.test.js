@@ -387,10 +387,32 @@ test('the art tab shows each slot with its prompt and removes an uploaded image'
   win.document.body.appendChild(art);
   await art.open(hass);
   const root = art.shadowRoot;
-  assert.equal(root.querySelector('p').textContent, 'A dojo. Image size 1200x300 pixels. Transparent background.');
+  assert.equal(root.querySelector('p').textContent, 'A dojo. Image size 1200x300 pixels. Solid flat pure magenta (#FF00FF) background, no gradient, no shadows, no floor.');
   assert.ok(root.querySelector('img'));
   [...root.querySelectorAll('button')].find((b) => b.textContent === 'Remove image').click();
   await new Promise((resolve) => setImmediate(resolve));
   const removed = sent.find((msg) => msg.type === 'flyscreen/delete_art');
   assert.deepEqual([removed.pack, removed.slot], ['character-ninja', 'scene']);
+});
+
+test('art upload cuts the magenta backdrop out and trims to the subject', () => {
+  const win = bootPreview();
+  const magenta = [255, 0, 255, 255];
+  const blue = [0, 0, 200, 255];
+  const rim = [150, 20, 150, 255];
+  const picture = (rows) => new win.Uint8ClampedArray(rows.flat().flat());
+  const data = picture([
+    [magenta, magenta, magenta, magenta],
+    [magenta, rim, blue, magenta],
+    [magenta, magenta, magenta, magenta],
+  ]);
+
+  assert.deepEqual({ ...win.cutOut(data, 4, 3) }, { x: 1, y: 1, width: 2, height: 1 });
+  assert.equal(data[3], 0);
+  assert.deepEqual(Array.from(data.slice(20, 24)), [20, 20, 20, 125]);
+  assert.deepEqual(Array.from(data.slice(24, 28)), blue);
+
+  const photo = picture([[blue, blue], [blue, blue]]);
+  assert.equal(win.cutOut(photo, 2, 2), null);
+  assert.deepEqual(Array.from(photo.slice(0, 4)), blue);
 });
