@@ -17,7 +17,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.util import slugify
 
 from .const import MAX_WIDGET_VIEWS, SUBENTRY_WIDGET_PAGE
-from .overlay import async_list_installed_widgets
+from .overlay import WIDGET_VIEW_SCHEMA, async_list_installed_widgets
 from .packs import CHARACTER, async_load_catalog
 
 _ANY_TOGGLE_DOMAINS = ["input_boolean", "switch", "light"]
@@ -103,6 +103,7 @@ class WidgetPageFlow(ConfigSubentryFlow):
         old_config = dict(old.data["config"]) if old else {}
         services = old.data["allow"]["services"] if old else manifest.get("services", [])
 
+        errors: dict[str, str] = {}
         if user_input is not None:
             config = {
                 setting["key"]: value
@@ -122,9 +123,15 @@ class WidgetPageFlow(ConfigSubentryFlow):
                 "config": config,
                 "allow": {"entities": list(dict.fromkeys(entities)), "services": list(services)},
             }
-            if old:
-                return self.async_update_and_abort(self._get_entry(), old, title=title, data=data)
-            return self.async_create_entry(title=title, data=data)
+            try:
+                # The limits YAML pages are held to apply to these too.
+                WIDGET_VIEW_SCHEMA({**data, "title": title})
+            except vol.Invalid:
+                errors["base"] = "invalid_page"
+            else:
+                if old:
+                    return self.async_update_and_abort(self._get_entry(), old, title=title, data=data)
+                return self.async_create_entry(title=title, data=data)
 
         characters = await async_load_catalog(self.hass, CHARACTER)
         schema: dict[Any, Any] = {vol.Required("title"): TextSelector()}
@@ -147,10 +154,13 @@ class WidgetPageFlow(ConfigSubentryFlow):
             schema[vol.Optional(label)] = field
             if current:
                 suggested[label] = current
+        # After a rejected save, keep what was typed.
+        suggested.update(user_input or {})
         access = [*services, *manifest.get("entities", [])]
         return self.async_show_form(
             step_id="settings",
             data_schema=self.add_suggested_values_to_schema(vol.Schema(schema), suggested),
+            errors=errors,
             description_placeholders={"access": ", ".join(access) or "nothing on its own"},
         )
 

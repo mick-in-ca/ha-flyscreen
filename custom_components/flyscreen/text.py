@@ -16,7 +16,6 @@ from .panel import Panel
 if TYPE_CHECKING:
     from . import FlyscreenConfigEntry
 
-WAKE_SENSOR_RE = re.compile(r"^binary_sensor\.[a-z0-9_]+$")
 PACKAGE_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$")
 
 

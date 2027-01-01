@@ -9,8 +9,12 @@ import pytest
 import voluptuous as vol
 from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER
 
+<<<<<<< HEAD
 from custom_components.flyscreen.overlay import WIDGET_MANIFEST_SCHEMA
 from custom_components.flyscreen.preview import _panel_summary
+=======
+from custom_components.flyscreen.overlay import WIDGET_MANIFEST_SCHEMA, _load_overlay_and_widgets_sync
+>>>>>>> feat/make-theme-character
 
 MANIFEST = {
     "name": "Star chart",
@@ -97,6 +101,7 @@ async def test_dialog_needs_an_installed_widget(hass, entry, widgets):
     "settings",
     [
         [{"key": "a", "type": "select", "label": "A"}],
+        [{"key": "a", "type": "text", "label": "title"}],
         [{"key": "a", "type": "text", "label": "A", "options": [{"value": "1", "label": "One"}]}],
         [{"key": "a", "type": "text", "label": "A"}, {"key": "a", "type": "color", "label": "B"}],
         [{"key": "a", "type": "text", "label": "A"}, {"key": "b", "type": "color", "label": "A"}],
@@ -107,3 +112,44 @@ def test_manifest_rejects_ambiguous_settings(settings):
     """A form must map each field and option to exactly one stored value."""
     with pytest.raises(vol.Invalid):
         WIDGET_MANIFEST_SCHEMA({"settings": settings})
+
+
+def test_manifest_cannot_limit_entities_and_offer_toggles():
+    """The entity limit would strip what the picker appears to grant."""
+    with pytest.raises(vol.Invalid):
+        WIDGET_MANIFEST_SCHEMA({"entities": [], "settings": [{"key": "a", "type": "toggles", "label": "A"}]})
+
+
+async def _add(hass, entry, title):
+    flow = await _start(hass, entry)
+    flow = await hass.config_entries.subentries.async_configure(flow["flow_id"], {"widget": "star-chart"})
+    return await hass.config_entries.subentries.async_configure(flow["flow_id"], {"title": title})
+
+
+async def test_dialog_keeps_yaml_limits(hass, entry, widgets):
+    """A page YAML would refuse is refused by the dialog, and so is a ninth page."""
+    _install(widgets, MANIFEST)
+    assert (await _add(hass, entry, "x" * 81))["errors"] == {"base": "invalid_page"}
+    for number in range(8):
+        assert (await _add(hass, entry, f"Page {number}"))["type"] == "create_entry"
+    assert (await _start(hass, entry))["reason"] == "too_many_pages"
+
+
+def test_dialog_pages_share_paths_and_limits_with_yaml(tmp_path):
+    """Added pages never take a YAML path or push past the page limit, and say so."""
+    base = tmp_path / "flyscreen"
+    (base / "widgets").mkdir(parents=True)
+    _install(base / "widgets", MANIFEST)
+    page = {"widget": "star-chart", "path": "jobs", "title": "Jobs", "config": {}}
+    alone = _load_overlay_and_widgets_sync([], base, [page])
+    assert [view["path"] for view in alone["widget_views"]] == ["jobs"]
+
+    yaml_file = base / "panel.yaml"
+    yaml_file.write_text("version: 1\nwidget_views:\n  - {path: Jobs, title: Mine, widget: star-chart}\n")
+    both = _load_overlay_and_widgets_sync([yaml_file], base, [page])
+    assert [view["path"] for view in both["widget_views"]] == ["Jobs", "jobs-2"]
+    assert any("jobs-2" in warning for warning in both["warnings"])
+
+    full = _load_overlay_and_widgets_sync([], base, [{**page, "path": f"p{n}"} for n in range(9)])
+    assert len(full["widget_views"]) == 8
+    assert any("Too many" in warning for warning in full["warnings"])

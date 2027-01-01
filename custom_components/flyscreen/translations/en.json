@@ -62,6 +62,9 @@
           }
         }
       },
+      "error": {
+        "invalid_page": "That page is too big: use a name of at most 80 characters and fewer entities."
+      },
       "abort": {
         "no_widgets": "No widgets are installed. Add one under Custom widgets on the Flyscreen page first.",
         "too_many_pages": "This panel already has the most widget pages it can show.",
@@ -119,7 +122,11 @@
     },
     "error": {
       "save_failed": "That could not be saved. Try a different name.",
+<<<<<<< HEAD
       "menu_invalid": "Use a name of at most 40 characters and an icon such as mdi:tablet-dashboard."
+=======
+      "empty_name": "Give it a name."
+>>>>>>> feat/make-theme-character
     },
     "abort": {
       "not_loaded": "The panel is not loaded."

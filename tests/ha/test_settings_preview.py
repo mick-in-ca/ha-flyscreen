@@ -9,6 +9,7 @@ import yaml
 from homeassistant.components.lovelace import LOVELACE_DATA
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.flyscreen.const import DASHBOARD_DEFAULT, DOMAIN
@@ -526,3 +527,37 @@ async def test_added_packs_are_offered_by_name(hass, entry, tmp_path, monkeypatc
     )
     assert entry.options["theme"] == "sea-1"
     assert hass.states.get(theme_id).state == "Deep sea"
+
+
+async def test_wake_sensor_list_follows_sensors_and_keeps_names_apart(hass, entry):
+    """Late sensors appear, shared names stay distinct and a vanished choice is still shown."""
+    wake_id = _entity_id(hass, "select", "wake_sensor")
+    motion = {"device_class": "motion", "friendly_name": "Hall"}
+    hass.states.async_set("binary_sensor.hall_a", "off", motion)
+    hass.states.async_set("binary_sensor.hall_b", "off", motion)
+    hass.states.async_set("binary_sensor.odd", "off", {**motion, "friendly_name": "none"})
+    await hass.async_block_till_done()
+    options = hass.states.get(wake_id).attributes["options"]
+    assert options == ["none", "Hall", "Hall (binary_sensor.hall_b)", "none (binary_sensor.odd)"]
+
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": wake_id, "option": "Hall (binary_sensor.hall_b)"}, blocking=True
+    )
+    assert entry.options["wake_sensor"] == "binary_sensor.hall_b"
+    hass.states.async_remove("binary_sensor.hall_b")
+    await hass.async_block_till_done()
+    assert hass.states.get(wake_id).state == "binary_sensor.hall_b"
+
+
+async def test_old_wake_sensor_text_entity_is_removed(hass, entry):
+    """An upgrade drops the text entity and keeps the chosen sensor."""
+    registry = er.async_get(hass)
+    unique_id = f"{entry.unique_id}_wake_sensor"
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "wake_sensor": "binary_sensor.hall"})
+    registry.async_get_or_create("text", "flyscreen", unique_id, config_entry=entry)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get_entity_id("text", "flyscreen", unique_id) is None
+    assert hass.states.get(_entity_id(hass, "select", "wake_sensor")).state == "binary_sensor.hall"
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert device.configuration_url == "homeassistant://flyscreen"
