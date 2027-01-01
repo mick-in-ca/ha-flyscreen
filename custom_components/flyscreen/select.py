@@ -4,9 +4,10 @@ from typing import TYPE_CHECKING
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.const import EntityCategory, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.event import async_track_state_added_domain, async_track_state_removed_domain
 
 from .const import (
     BUILTIN_CHARACTERS,
@@ -146,6 +147,17 @@ class PanelWakeSensorSelect(PanelSettingSelect):
     def __init__(self, panel: Panel) -> None:
         """Attach the wake sensor selector to a panel."""
         super().__init__(panel, CONF_WAKE_SENSOR, (NO_CHARACTER,))
+
+    async def async_added_to_hass(self) -> None:
+        """Refresh the list when a binary sensor appears or goes away."""
+        await super().async_added_to_hass()
+
+        @callback
+        def _sensors_changed(_event: Event) -> None:
+            self.async_write_ha_state()
+
+        for track in (async_track_state_added_domain, async_track_state_removed_domain):
+            self.async_on_remove(track(self.hass, "binary_sensor", _sensors_changed))
 
     def _choices(self) -> list[tuple[str, str]]:
         sensors = self.panel.hass.states.async_all("binary_sensor")
