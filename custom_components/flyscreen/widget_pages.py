@@ -1,6 +1,8 @@
 """Add, change and remove a panel's widget pages by form, writing `widget_views` into its overlay YAML."""
 
+import asyncio
 import re
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import slugify
+from homeassistant.util.hass_dict import HassKey
 
 from .layout import LAYOUT_DIR
 from .overlay import (
@@ -21,7 +24,14 @@ from .overlay import (
 )
 
 _TEXT = vol.All(str, str.strip, vol.Length(max=120))
+# Each change reads and rewrites the whole file, so two at once would drop one of them.
+_LOCKS: HassKey[dict[str, asyncio.Lock]] = HassKey("flyscreen_widget_page_locks")
 _TOGGLE = vol.Schema({vol.Required("entity"): cv.entity_id, vol.Optional("label", default=""): _TEXT})
+
+
+def _lock(hass: HomeAssistant, entry: ConfigEntry) -> asyncio.Lock:
+    """Return the lock that serialises changes to one panel's overlay file."""
+    return hass.data.setdefault(_LOCKS, {}).setdefault(entry.entry_id, asyncio.Lock())
 
 
 def _value_validator(setting: dict[str, Any]) -> Any:
@@ -66,12 +76,20 @@ async def _read_overlay(hass: HomeAssistant, entry: ConfigEntry) -> tuple[dict[s
 async def _write_overlay(
     hass: HomeAssistant, entry: ConfigEntry, overlay: dict[str, Any], source: dict[str, Any]
 ) -> None:
-    """Save the overlay, first keeping a copy of a hand-commented file because rewriting drops comments."""
+    """Save the overlay, first keeping a copy of a hand-commented file because rewriting drops comments.
+
+    Raises:
+        vol.Invalid: the new overlay is not valid; nothing is written.
+
+    """
+    OVERLAY_SCHEMA(overlay)
     text = yaml.safe_dump(overlay, sort_keys=False, allow_unicode=True)
     old = source["overlay_yaml"]
     if re.search(r"(^|\s)#", old, re.MULTILINE) and not source["is_shared_fallback"]:
         base_dir = Path(hass.config.path(LAYOUT_DIR))
-        backup = panel_overlay_target_path(base_dir.parent, entry.unique_id).with_suffix(".yaml.bak")
+        # Named by content, so a later save never replaces an earlier copy.
+        target = panel_overlay_target_path(base_dir.parent, entry.unique_id)
+        backup = target.with_suffix(f".{sha256(old.encode()).hexdigest()[:8]}.bak")
         await hass.async_add_executor_job(backup.write_text, old, "utf-8")
     await async_save_overlay(hass, entry, text)
 
@@ -94,12 +112,19 @@ async def async_get_widget_pages(hass: HomeAssistant, entry: ConfigEntry) -> dic
                 "description": manifest.get("description", ""),
                 "settings": manifest.get("settings", []),
                 "services": manifest.get("services", []),
+                "entities": manifest.get("entities", []),
             }
         )
     return {"widgets": widgets, "pages": overlay.get("widget_views", [])}
 
 
-async def async_save_widget_page(
+async def async_save_widget_page(hass: HomeAssistant, entry: ConfigEntry, **page: Any) -> str:
+    """Create or update a widget page, one change per panel at a time. See `_save_widget_page`."""
+    async with _lock(hass, entry):
+        return await _save_widget_page(hass, entry, **page)
+
+
+async def _save_widget_page(
     hass: HomeAssistant,
     entry: ConfigEntry,
     *,
@@ -190,9 +215,10 @@ async def async_delete_widget_page(hass: HomeAssistant, entry: ConfigEntry, path
         vol.Invalid: no such page, or the overlay file is not a valid overlay.
 
     """
-    overlay, source = await _read_overlay(hass, entry)
-    pages = overlay.get("widget_views", [])
-    kept = [page for page in pages if page["path"] != path]
-    if len(kept) == len(pages):
-        raise vol.Invalid("That page no longer exists")
-    await _write_overlay(hass, entry, {**overlay, "widget_views": kept}, source)
+    async with _lock(hass, entry):
+        overlay, source = await _read_overlay(hass, entry)
+        pages = overlay.get("widget_views", [])
+        kept = [page for page in pages if page["path"] != path]
+        if len(kept) == len(pages):
+            raise vol.Invalid("That page no longer exists")
+        await _write_overlay(hass, entry, {**overlay, "widget_views": kept}, source)

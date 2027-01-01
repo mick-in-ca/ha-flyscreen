@@ -806,7 +806,18 @@ class FlyscreenPreviewPanel extends HTMLElement {
         this._savePage({ widget: widget.name, title: title.value.trim() || widget.title, config: {} });
       });
       title.placeholder = 'Name shown on the tablet';
-      root.append(field('Widget', picker), field('Page name', title), add);
+      // Saving grants what the widget declares, so say what that is before the button.
+      const grants = el('span', { className: 'hint', id: 'page-grants' });
+      const describe = () => {
+        const widget = widgets.find((w) => w.name === picker.value);
+        const list = [...(widget.services || []), ...(widget.entities || [])];
+        grants.textContent = list.length
+          ? `Adding this page lets it use: ${list.join(', ')}, and anything you tick.`
+          : 'This widget asks for no access.';
+      };
+      picker.addEventListener('change', describe);
+      describe();
+      root.append(field('Widget', picker), field('Page name', title), grants, add);
       return;
     }
 

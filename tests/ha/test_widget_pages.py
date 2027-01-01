@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 
 import pytest
+import voluptuous as vol
 import yaml
+
+from custom_components.flyscreen.overlay import WIDGET_MANIFEST_SCHEMA
 
 MANIFEST = {
     "name": "Star chart",
@@ -50,7 +53,7 @@ async def test_save_edit_and_delete_widget_page(hass, entry, hass_ws_client):
     page = yaml.safe_load(overlay.read_text())["widget_views"][0]
     assert page["allow"] == {"entities": ["input_boolean.teeth"], "services": ["input_boolean.turn_on"]}
     assert yaml.safe_load(overlay.read_text())["defaults"] == {"confirm_style": "off"}
-    assert overlay.with_suffix(".yaml.bak").read_text().startswith("# mine")
+    assert [b.read_text()[:6] for b in overlay.parent.glob("*.bak")] == ["# mine"]
 
     items = [{"entity": "input_boolean.bed", "label": "Bed"}]
     await send(
@@ -68,5 +71,43 @@ async def test_save_edit_and_delete_widget_page(hass, entry, hass_ws_client):
     assert yaml.safe_load(overlay.read_text())["widget_views"] == []
 
     overlay.write_text("version: 1\nnot_a_key: true\n")
-    assert not (await send("flyscreen/delete_widget_page", path="my_jobs"))["success"]
+    assert (await send("flyscreen/delete_widget_page", path="my_jobs"))["error"]["code"] == "invalid_widget_page"
     assert "not_a_key" in overlay.read_text()
+
+
+async def test_widget_page_limits_and_access(hass, entry, hass_ws_client, hass_read_only_access_token):
+    """Concurrent saves all land, edits never widen services, and only admins may save."""
+    admin = await hass_ws_client(hass)
+    viewer = await hass_ws_client(hass, hass_read_only_access_token)
+    save = {"type": "flyscreen/save_widget_page", "entry_id": entry.entry_id, "widget": "star-chart"}
+
+    for _ in range(2):
+        await admin.send_json_auto_id({**save, "title": "Jobs", "config": {}})
+    paths = {(await admin.receive_json())["result"]["path"] for _ in range(2)}
+    assert paths == {"jobs", "jobs-2"}
+
+    wider = {**MANIFEST, "services": ["input_boolean.turn_on", "input_boolean.turn_off"]}
+    Path(hass.config.path("flyscreen", "widgets", "star-chart.json")).write_text(json.dumps(wider))
+    await admin.send_json_auto_id({**save, "title": "Jobs", "path": "jobs", "config": {}})
+    assert (await admin.receive_json())["success"]
+    overlay = Path(hass.config.path("flyscreen", f"{entry.unique_id}.yaml"))
+    pages = {page["path"]: page for page in yaml.safe_load(overlay.read_text())["widget_views"]}
+    assert pages["jobs"]["allow"]["services"] == ["input_boolean.turn_on"]
+
+    await viewer.send_json_auto_id({**save, "title": "Nope", "config": {}})
+    assert (await viewer.receive_json())["error"]["code"] == "unauthorized"
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        [{"key": "a", "type": "select", "label": "A"}],
+        [{"key": "a", "type": "text", "label": "A", "options": [{"value": "1", "label": "One"}]}],
+        [{"key": "a", "type": "text", "label": "A"}, {"key": "a", "type": "color", "label": "B"}],
+        [{"key": "a", "type": "select", "label": "A", "options": [{"value": "1", "label": "x"}] * 2}],
+    ],
+)
+def test_manifest_rejects_ambiguous_settings(settings):
+    """A form must map each field and option to exactly one stored value."""
+    with pytest.raises(vol.Invalid):
+        WIDGET_MANIFEST_SCHEMA({"settings": settings})

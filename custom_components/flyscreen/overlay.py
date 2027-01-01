@@ -265,7 +265,20 @@ def _widget_setting(value: Any) -> dict[str, Any]:
     setting = _WIDGET_SETTING_SCHEMA(value)
     if (setting["type"] == "select") != bool(setting.get("options")):
         raise vol.Invalid("options are required for select settings and not allowed otherwise")
+    values = [option["value"] for option in setting.get("options", [])]
+    if len(set(values)) != len(values):
+        raise vol.Invalid("select option values must be unique")
     return setting
+
+
+def _widget_settings(value: Any) -> list[dict[str, Any]]:
+    """Validate the form fields, whose keys must differ because each writes one config key."""
+    if not isinstance(value, list) or len(value) > MAX_WIDGET_SETTINGS:
+        raise vol.Invalid(f"settings must be a list of at most {MAX_WIDGET_SETTINGS}")
+    settings = [_widget_setting(item) for item in value]
+    if len({setting["key"] for setting in settings}) != len(settings):
+        raise vol.Invalid("setting keys must be unique")
+    return settings
 
 
 _WIDGET_SETTING_SCHEMA = vol.Schema(
@@ -284,7 +297,7 @@ _WIDGET_SETTING_SCHEMA = vol.Schema(
 
 WIDGET_MANIFEST_SCHEMA = vol.Schema(
     {
-        vol.Optional("settings"): vol.All([_widget_setting], vol.Length(max=MAX_WIDGET_SETTINGS)),
+        vol.Optional("settings"): _widget_settings,
         vol.Optional("version"): vol.All(_strict_int, vol.In((1,))),
         vol.Optional("name"): _clean_text(80),
         vol.Optional("description"): _clean_text(256),

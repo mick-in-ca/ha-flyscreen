@@ -594,6 +594,7 @@ test('widget pages are added, edited and removed from the This page tab', async 
   assert.equal(byId('tab-page').hidden, true);
   assert.equal(byId('add-page').hidden, false);
   byId('add-page').click();
+  assert.match(byId('page-grants').textContent, /input_boolean\.turn_on/);
   byId('page-add').click();
   await tick();
   assert.equal(last('flyscreen/save_widget_page').title, 'Star chart');
