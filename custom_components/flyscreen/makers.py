@@ -3,6 +3,7 @@
 Both produce ordinary packs under /config/flyscreen/, which the full editors can refine.
 """
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +51,10 @@ _CHARACTER_SCHEMA = vol.Schema(
         vol.Required("cheers", default="Well done!, Great job!"): TextSelector(),
     }
 )
+
+
+# Held from picking a free ID until its files exist, so two dialogs cannot pick the same one.
+_SAVE_LOCK = asyncio.Lock()
 
 
 def _hex(rgb: list[int]) -> str:
@@ -112,15 +117,18 @@ class MakerFlow(OptionsFlow):
     async def async_step_theme(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Make a theme from a name, a starting point and four colours."""
         errors: dict[str, str] = {}
-        if user_input is not None:
+        if user_input is not None and not user_input["name"].strip():
+            errors["name"] = "empty_name"
+        elif user_input is not None:
             panel = self.config_entry.runtime_data
             folder = Path(self.hass.config.path(LAYOUT_DIR, "themes"))
             name = user_input["name"].strip()
-            theme_id = await self.hass.async_add_executor_job(_free_id, name, folder, panel.available_theme_ids)
             try:
-                await async_save_theme(
-                    self.hass, theme_id, name=name, base=user_input["base"], css=_theme_css(theme_id, user_input)
-                )
+                async with _SAVE_LOCK:
+                    theme_id = await self.hass.async_add_executor_job(_free_id, name, folder, panel.available_theme_ids)
+                    await async_save_theme(
+                        self.hass, theme_id, name=name, base=user_input["base"], css=_theme_css(theme_id, user_input)
+                    )
             except vol.Invalid, OSError:
                 errors["base"] = "save_failed"
             else:
@@ -135,20 +143,13 @@ class MakerFlow(OptionsFlow):
     async def async_step_character(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Make a character from a name, a colour and its words."""
         errors: dict[str, str] = {}
-        if user_input is not None:
+        if user_input is not None and not user_input["name"].strip():
+            errors["name"] = "empty_name"
+        elif user_input is not None:
             panel = self.config_entry.runtime_data
             base_dir = Path(self.hass.config.path(LAYOUT_DIR))
             name = user_input["name"].strip()
-            pack_id = await self.hass.async_add_executor_job(
-                _free_id, name, base_dir / CHARACTER.plural, panel.character_options
-            )
             accent = _hex(user_input["accent"])
-            at = f"body .character-{pack_id}"
-            css = (
-                f"{at} .fs-title, {at} .section-heading {{ color: {accent}; }}\n"
-                f"{at} .tile.is-on {{ border-color: {accent}; }}\n"
-                f"{at} .fs-bar-fill {{ background: {accent}; }}"
-            )
             data = {
                 "accent": accent,
                 "words": {"title": user_input["title"], "empty": user_input["empty"]},
@@ -156,9 +157,19 @@ class MakerFlow(OptionsFlow):
                 "celebrations": _words(user_input["cheers"]),
             }
             try:
-                await self.hass.async_add_executor_job(
-                    lambda: save_pack(base_dir, CHARACTER, pack_id, name=name, css=css, data=data)
-                )
+                async with _SAVE_LOCK:
+                    pack_id = await self.hass.async_add_executor_job(
+                        _free_id, name, base_dir / CHARACTER.plural, panel.character_options
+                    )
+                    at = f"body .character-{pack_id}"
+                    css = (
+                        f"{at} .fs-title, {at} .section-heading {{ color: {accent}; }}\n"
+                        f"{at} .tile.is-on {{ border-color: {accent}; }}\n"
+                        f"{at} .fs-bar-fill {{ background: {accent}; }}"
+                    )
+                    await self.hass.async_add_executor_job(
+                        lambda: save_pack(base_dir, CHARACTER, pack_id, name=name, css=css, data=data)
+                    )
             except vol.Invalid, OSError:
                 errors["base"] = "save_failed"
             else:

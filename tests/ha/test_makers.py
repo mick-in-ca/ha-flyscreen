@@ -4,6 +4,8 @@
 
 from pathlib import Path
 
+from custom_components.flyscreen.themes import check_css_chrome44_compat
+
 
 async def _open(hass, entry, step):
     flow = await hass.config_entries.options.async_init(entry.entry_id)
@@ -26,6 +28,8 @@ async def test_making_a_theme_and_a_character_uses_them(hass, entry, tmp_path, m
     css = (themes / "deep-sea-2.css").read_text()
     assert "body.theme-deep-sea-2[class] .tile.is-on" in css
     assert "color: #111111" in css
+    assert entry.runtime_data.welcome_payload()["theme"]["id"] == "deep-sea-2"
+    assert not check_css_chrome44_compat(css)
 
     for expected in ("cadet", "cadet-2"):
         flow = await _open(hass, entry, "character")
@@ -35,3 +39,27 @@ async def test_making_a_theme_and_a_character_uses_them(hass, entry, tmp_path, m
     pack = next(item for item in entry.runtime_data.available_characters() if item["id"] == "cadet-2")
     assert pack["name"] == "Cadet"
     assert '"Captain"' in Path(hass.config.path("flyscreen", "characters", "cadet.json")).read_text()
+
+
+async def test_dark_accent_blank_name_and_failed_save(hass, entry, tmp_path, monkeypatch):
+    """White text goes on a dark accent, and each refusal says why without writing a pack."""
+    monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
+    configure = hass.config_entries.options.async_configure
+    flow = await _open(hass, entry, "theme")
+    flow = await configure(flow["flow_id"], {"name": "   "})
+    assert flow["errors"] == {"name": "empty_name"}
+    flow = await configure(flow["flow_id"], {"name": "Dusk", "accent": [0, 0, 80]})
+    assert "color: #ffffff" in Path(hass.config.path("flyscreen", "themes", "dusk.css")).read_text()
+
+    flow = await _open(hass, entry, "character")
+    assert (await configure(flow["flow_id"], {"name": " "}))["errors"] == {"name": "empty_name"}
+    flow = await configure(flow["flow_id"], {"name": "Too wordy", "title": "x" * 5000})
+    assert flow["errors"] == {"base": "save_failed"}
+    assert not Path(hass.config.path("flyscreen", "characters", "too-wordy.json")).exists()
+
+
+async def test_configure_needs_a_loaded_panel(hass, entry):
+    """An unloaded panel has nothing to apply a theme to."""
+    await hass.config_entries.async_unload(entry.entry_id)
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    assert flow["reason"] == "not_loaded"

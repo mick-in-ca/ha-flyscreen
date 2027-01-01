@@ -111,7 +111,8 @@
       }
     },
     "error": {
-      "save_failed": "That could not be saved. Try a different name."
+      "save_failed": "That could not be saved. Try a different name.",
+      "empty_name": "Give it a name."
     },
     "abort": {
       "not_loaded": "The panel is not loaded."
