@@ -141,7 +141,7 @@ test('renders all six tile types in comic theme and sends typed commands', () =>
       'switch.coffee': { state: 'on' },
       'scene.movie': { state: 'ready' },
       'climate.room': { state: 'heat', current_temperature: 21.0, temperature: 22.0 },
-      'sensor.temp': { state: '21.5', unit: '°C' },
+      'sensor.temp': { state: '21.5000244140625', unit: '°C' },
       'cover.blinds': { state: 'open', position: 60 },
     },
   });
@@ -483,7 +483,7 @@ test('renders multi-view grouped sections, switches tabs in place, and preserves
       'switch.alarm': { state: 'on' },
       [LIGHT]: { state: 'off' },
       'climate.room': { state: 'heat', current_temperature: 21.0, temperature: 22.0 },
-      'sensor.temp': { state: '21.5', unit: '°C' },
+      'sensor.temp': { state: '21.5000244140625', unit: '°C' },
     },
   };
 
@@ -704,7 +704,7 @@ test('screen_conditions hides and shows tile slots and empty sections on render 
     theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
     states: {
       [LIGHT]: { state: 'off' },
-      'sensor.temp': { state: '21.5', unit: '°C' },
+      'sensor.temp': { state: '21.5000244140625', unit: '°C' },
       'switch.desk': { state: 'on' },
     },
   });
@@ -1157,7 +1157,7 @@ test('renders hourly_line and daily_bars inline SVG sparklines and updates in pl
     theme: { id: 'comic', name: 'Comic', version: 1 },
     states: {
       'sensor.solar_net': { state: '-1.5', unit: 'kW' },
-      'sensor.temp': { state: '21.5', unit: '°C' },
+      'sensor.temp': { state: '21.5000244140625', unit: '°C' },
       'sensor.daily_kwh': { state: '14.2', unit: 'kWh' },
       'sensor.plain': { state: '50', unit: '%' },
     },
@@ -1308,7 +1308,7 @@ test('chips group renders interactive and status pills, toggles cover/switch wit
     states: {
       'cover.living_blinds': { state: 'open', position: 100 },
       'switch.kettle': { state: 'off' },
-      'sensor.temp': { state: '21.5', unit: '°C' },
+      'sensor.temp': { state: '21.5000244140625', unit: '°C' },
       'binary_sensor.door': { state: 'on' },
       'climate.room': { state: 'heat', temperature: 22.0 },
       'input_number.vol': { state: '40', value: 40, unit: '%' },

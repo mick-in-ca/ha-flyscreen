@@ -938,7 +938,7 @@
       setTileEnabled(tile, !unavailable);
     } else if (kind === 'sensor') {
       var unit = state.unit ? ' ' + state.unit : '';
-      tile.state.textContent = unavailable ? raw : raw + unit;
+      tile.state.textContent = unavailable ? raw : shortNumber(raw) + unit;
       if (customTap) setTileEnabled(tile, !unavailable);
     } else if (kind === 'binary_sensor') {
       on = raw === 'on';
@@ -1425,6 +1425,15 @@
     if (spec && spec.style === 'alert') return true;
     if (spec && spec.style === 'default') return false;
     return !!(group && group.style === 'alert');
+  }
+
+  /**
+   * Caps a decimal reading at two places so a raw float cannot overflow its tile.
+   * @param {string} raw Entity state.
+   * @returns {string} The state, unchanged unless it is a decimal number.
+   */
+  function shortNumber(raw) {
+    return /^-?\d+\.\d+$/.test(raw) ? String(Math.round(Number(raw) * 100) / 100) : raw;
   }
 
   /**
