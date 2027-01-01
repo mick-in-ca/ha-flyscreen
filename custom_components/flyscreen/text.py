@@ -1,4 +1,4 @@
-"""Per-panel text settings (wake motion sensor and app shortcut package)."""
+"""Per-panel text settings (the app shortcut package)."""
 
 import re
 from typing import TYPE_CHECKING
@@ -9,14 +9,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_SHORTCUT_PACKAGE, CONF_WAKE_SENSOR
+from .const import CONF_SHORTCUT_PACKAGE
 from .entity import PanelEntity
 from .panel import Panel
 
 if TYPE_CHECKING:
     from . import FlyscreenConfigEntry
 
-WAKE_SENSOR_RE = re.compile(r"^binary_sensor\.[a-z0-9_]+$")
 PACKAGE_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$")
 
 
@@ -25,11 +24,10 @@ async def async_setup_entry(
     entry: FlyscreenConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add wake sensor and app shortcut settings."""
+    """Add the app shortcut setting."""
     panel = entry.runtime_data
     async_add_entities(
         [
-            SettingText(panel, CONF_WAKE_SENSOR, WAKE_SENSOR_RE, 120),
             SettingText(panel, CONF_SHORTCUT_PACKAGE, PACKAGE_RE, 120),
         ]
     )

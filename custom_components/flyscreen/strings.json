@@ -57,13 +57,13 @@
         "state": { "comic": "Comic", "minimal": "Minimal" }
       },
       "color_mode": {
-        "name": "Color mode",
-        "state": { "auto": "Auto (sun)", "light": "Light", "dark": "Dark" }
+        "name": "Light or dark",
+        "state": { "auto": "Follow the sun", "light": "Light", "dark": "Dark" }
       },
       "season": {
-        "name": "Season",
+        "name": "Holiday decorations",
         "state": {
-          "auto": "Auto (date)",
+          "auto": "By date",
           "off": "Off",
           "xmas": "Christmas",
           "easter": "Easter",
@@ -71,25 +71,28 @@
         }
       },
       "character": {
-        "name": "Character",
+        "name": "Decoration",
         "state": { "none": "None", "dollhouse": "Dollhouse", "ninja": "Ninja" }
       },
+      "wake_sensor": {
+        "name": "Wake on motion from",
+        "state": { "none": "Touch only" }
+      },
       "effects": {
-        "name": "Seasonal effects",
+        "name": "Animations",
         "state": { "on": "On", "off": "Off" }
       }
     },
     "number": {
       "brightness": { "name": "Brightness" },
-      "idle_timeout": { "name": "Idle timeout" },
-      "return_after": { "name": "Return to panel after" }
+      "idle_timeout": { "name": "Turn screen off after" },
+      "return_after": { "name": "Come back from app after" }
     },
     "text": {
-      "wake_sensor": { "name": "Wake motion sensor" },
-      "shortcut_package": { "name": "Shortcut app package" }
+      "shortcut_package": { "name": "Shortcut to app" }
     },
     "button": {
-      "reload_layout": { "name": "Reload layout" },
+      "reload_layout": { "name": "Reload tablet" },
       "wake": { "name": "Wake screen" }
     }
   }

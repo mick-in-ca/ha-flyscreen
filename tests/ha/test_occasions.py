@@ -97,7 +97,7 @@ async def test_entity_rule_switches_connected_panel_and_season_select(hass, entr
     }
     await hass.services.async_call(DOMAIN, "save_occasion", party, blocking=True, context=admin)
     select_id = er.async_get(hass).async_get_entity_id("select", DOMAIN, "panel-0001_season")
-    assert "party" in hass.states.get(select_id).attributes["options"]
+    assert "Party" in hass.states.get(select_id).attributes["options"]
     panel.async_update_settings(season="auto")
 
     hass.states.async_set("input_boolean.party", "on")

@@ -25,6 +25,7 @@ class PanelEntity(Entity):
             manufacturer="Flyscreen",
             model=entry.data["model"],
             sw_version=entry.data["app_version"],
+            configuration_url="homeassistant://flyscreen",
         )
 
     async def async_added_to_hass(self) -> None:
