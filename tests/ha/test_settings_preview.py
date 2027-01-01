@@ -517,3 +517,25 @@ async def test_season_tick_broadcasts_on_change(hass, entry, hass_client_no_auth
     msg = await socket.receive_json()
     assert msg["type"] == "settings"
     assert msg["settings"]["effective_season"] == panel.settings["effective_season"]
+
+
+async def test_set_device_saves_pushes_and_rejects_bad_values(hass, entry, hass_client_no_auth, hass_ws_client):
+    """The settings page can change screen and wake settings, and wake the tablet."""
+    admin = await hass_ws_client(hass)
+    socket, _welcome = await _connect(hass_client_no_auth)
+
+    await admin.send_json_auto_id(
+        {"type": "flyscreen/set_device", "entry_id": entry.entry_id, "brightness": 35, "idle_timeout": 300}
+    )
+    assert (await admin.receive_json())["result"]["settings"]["brightness"] == 35
+    assert (await socket.receive_json())["settings"]["idle_timeout"] == 300
+    assert entry.options["idle_timeout"] == 300
+
+    for bad in ({"brightness": 0}, {"wake_sensor": "light.sofa"}, {"shortcut_package": "not a package"}):
+        await admin.send_json_auto_id({"type": "flyscreen/set_device", "entry_id": entry.entry_id, **bad})
+        assert not (await admin.receive_json())["success"]
+    assert entry.options["brightness"] == 35
+
+    await admin.send_json_auto_id({"type": "flyscreen/wake", "entry_id": entry.entry_id})
+    assert (await admin.receive_json())["success"]
+    assert (await socket.receive_json())["type"] == "wake"

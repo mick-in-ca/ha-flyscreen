@@ -1,5 +1,6 @@
 """Authenticated Home Assistant sidebar preview for Flyscreen panels."""
 
+import re
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -17,15 +18,20 @@ from homeassistant.util.hass_dict import HassKey
 from .art import delete_art, list_art, save_art
 from .const import (
     COLOR_MODES,
+    CONF_BRIGHTNESS,
     CONF_CHARACTER,
     CONF_COLOR_MODE,
     CONF_EFFECTS,
+    CONF_IDLE_TIMEOUT,
+    CONF_RETURN_AFTER,
     CONF_SEASON,
+    CONF_SHORTCUT_PACKAGE,
     CONF_SIDEBAR_ADMIN_ONLY,
     CONF_SIDEBAR_ENABLED,
     CONF_SIDEBAR_ICON,
     CONF_SIDEBAR_TITLE,
     CONF_THEME,
+    CONF_WAKE_SENSOR,
     DEFAULT_SIDEBAR_ICON,
     DOMAIN,
     EFFECT_MODES,
@@ -47,6 +53,7 @@ from .packs import KINDS, PackSourceError, delete_pack, list_packs, read_pack, s
 from .panel import SIDEBAR_ICON_RE, extract_widget_call_entities, sidebar_url_path
 from .services import async_reload_all_panel_overlays, async_reload_all_panel_packs, async_reload_all_panel_themes
 from .signing import sign_slots
+from .text import PACKAGE_RE, WAKE_SENSOR_RE
 from .themes import (
     ThemeSourceError,
     async_delete_theme,
@@ -292,6 +299,65 @@ def ws_set_appearance(
     if changes:
         panel.async_update_settings(**changes)
     connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
+
+
+def _blank_or(pattern: re.Pattern[str]) -> Any:
+    """Build a validator for a trimmed string that is empty or matches the pattern."""
+
+    def validate(value: str) -> str:
+        if value == "" or pattern.match(value):
+            return value
+        raise vol.Invalid(f"must be empty or match {pattern.pattern}")
+
+    return vol.All(str, str.strip, vol.Length(max=120), validate)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/set_device",
+        vol.Required("entry_id"): str,
+        vol.Optional(CONF_BRIGHTNESS): vol.All(strict_int, vol.Range(min=5, max=100)),
+        vol.Optional(CONF_IDLE_TIMEOUT): vol.All(strict_int, vol.Range(min=0, max=3600)),
+        vol.Optional(CONF_RETURN_AFTER): vol.All(strict_int, vol.Range(min=0, max=600)),
+        vol.Optional(CONF_WAKE_SENSOR): _blank_or(WAKE_SENSOR_RE),
+        vol.Optional(CONF_SHORTCUT_PACKAGE): _blank_or(PACKAGE_RE),
+    }
+)
+@websocket_api.callback
+def ws_set_device(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Update a panel's screen, wake and shortcut settings and push them live."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    panel = entry.runtime_data
+    keys = (CONF_BRIGHTNESS, CONF_IDLE_TIMEOUT, CONF_RETURN_AFTER, CONF_WAKE_SENSOR, CONF_SHORTCUT_PACKAGE)
+    changes = {key: msg[key] for key in keys if key in msg}
+    if changes:
+        panel.async_update_settings(**changes)
+    connection.send_result(msg["id"], _panel_summary(entry.entry_id, entry.title, panel))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "flyscreen/wake", vol.Required("entry_id"): str})
+@websocket_api.callback
+def ws_wake(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Ask a panel's connected tablets to turn their screen on."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return
+    entry.runtime_data.async_wake()
+    connection.send_result(msg["id"], {})
 
 
 @websocket_api.require_admin
@@ -1204,6 +1270,8 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_reload)
     websocket_api.async_register_command(hass, ws_set_theme)
     websocket_api.async_register_command(hass, ws_set_appearance)
+    websocket_api.async_register_command(hass, ws_set_device)
+    websocket_api.async_register_command(hass, ws_wake)
     websocket_api.async_register_command(hass, ws_dashboards)
     websocket_api.async_register_command(hass, ws_bind_dashboard)
     websocket_api.async_register_command(hass, ws_inspect)
