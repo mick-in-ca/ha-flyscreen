@@ -4,5 +4,5 @@
 .star-chart-item { display: block; width: 100%; margin-bottom: 8px; }
 .star-chart-cheer { margin-top: 4px; }
 .star-chart-pose { display: block; max-width: 100%; max-height: 220px; margin: 0 auto 12px; }
-.star-chart-fly { position: fixed; left: 100%; top: 30%; width: 260px; z-index: 30; pointer-events: none; animation: star-chart-fly 1.3s ease-in forwards; }
-@keyframes star-chart-fly { from { left: -280px; } to { left: 100%; } }
+.star-chart-fly { position: fixed; left: 0; top: 30%; width: 260px; z-index: 30; pointer-events: none; animation: star-chart-fly 1.3s ease-in forwards; }
+@keyframes star-chart-fly { from { transform: translateX(-340px); } to { transform: translateX(100vw); } }

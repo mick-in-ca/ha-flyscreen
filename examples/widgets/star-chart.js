@@ -22,6 +22,9 @@
   }
 
   function flyBy(src) {
+    // One at a time: animationend never fires while the page is hidden, so old ones would pile up.
+    var old = document.querySelector('.star-chart-fly');
+    if (old) old.parentNode.removeChild(old);
     var img = el('img', 'star-chart-fly');
     img.src = src;
     img.alt = '';
@@ -56,7 +59,7 @@
           if (!done) {
             cheer.textContent = cheers[Math.floor(Math.random() * cheers.length)];
             cheer.hidden = false;
-            if (api.art.flyby) flyBy(api.art.flyby);
+            if (api.art && api.art.flyby) flyBy(api.art.flyby);
           }
           api.call('input_boolean', done ? 'turn_off' : 'turn_on', { entity_id: item.entity });
         });
@@ -81,7 +84,7 @@
       chart.fill.style.width = (chart.refs.length ? Math.round(100 * done / chart.refs.length) : 0) + '%';
       var state = done ? 'action' : 'ready';
       if (chart.refs.length && done === chart.refs.length) state = new Date().getHours() >= 19 ? 'sleep' : 'victory';
-      var src = api.art['cast-' + state];
+      var src = (api.art || {})['cast-' + state];
       chart.pose.hidden = !src;
       // Reassigning the same address would make the old WebView reload the picture.
       if (src && chart.pose.getAttribute('src') !== src) chart.pose.setAttribute('src', src);

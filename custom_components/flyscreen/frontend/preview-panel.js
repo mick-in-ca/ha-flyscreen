@@ -2732,17 +2732,32 @@ function cutOut(data, width, height) {
   if (!magenta && corners.filter((i) => data[i + 3] === 0).length < 3) return null;
 
   if (magenta) {
-    for (let i = 0; i < data.length; i += 4) if (isBackdrop(data, i)) data[i + 3] = 0;
-    // Outline pixels blended with the backdrop would leave a purple rim; only touch the rim.
+    const rim = new Uint8Array(width * height);
+    let edge = [];
     for (let i = 0; i < data.length; i += 4) {
-      const spill = Math.min(data[i], data[i + 2]) - data[i + 1];
-      const x = (i / 4) % width;
-      const beside = [x > 0 && i - 4, x < width - 1 && i + 4, i - width * 4, i + width * 4];
-      if (data[i + 3] && spill > 40 && beside.some((j) => j !== false && data[j + 3] === 0 && isBackdrop(data, j))) {
-        data[i] -= spill;
-        data[i + 2] -= spill;
-        data[i + 3] = Math.max(0, data[i + 3] - spill);
+      if (!isBackdrop(data, i)) continue;
+      data[i + 3] = 0;
+      rim[i / 4] = 1;
+      edge.push(i / 4);
+    }
+    // Soft edges blend outline and backdrop over a few pixels; clean only that far in.
+    for (let depth = 0; depth < 3; depth++) {
+      const next = [];
+      for (const pixel of edge) {
+        const x = pixel % width;
+        for (const near of [x > 0 ? pixel - 1 : -1, x < width - 1 ? pixel + 1 : -1, pixel - width, pixel + width]) {
+          if (near < 0 || near >= rim.length || rim[near]) continue;
+          const i = near * 4;
+          const spill = Math.min(data[i], data[i + 2]) - data[i + 1];
+          if (spill <= 20) continue;
+          data[i] -= spill;
+          data[i + 2] -= spill;
+          data[i + 3] = Math.max(0, data[i + 3] - spill);
+          rim[near] = 1;
+          next.push(near);
+        }
       }
+      edge = next;
     }
   }
 
