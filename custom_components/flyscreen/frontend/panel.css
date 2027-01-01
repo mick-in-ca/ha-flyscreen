@@ -10,7 +10,7 @@ body {
   overflow-x: hidden;
 }
 
-body.has-view-nav { padding-bottom: 76px; }
+body.has-view-nav { padding-top: 0; padding-bottom: 66px; }
 
 #tiles { display: flex; flex-wrap: wrap; align-content: flex-start; }
 
@@ -1012,7 +1012,6 @@ body.theme-comic .section {
   border: 3px solid #1a1a1a;
   border-radius: 4px;
   box-shadow: 4px 4px 0 #1a1a1a;
-  margin-top: 8px;
 }
 body.theme-comic .section-heading {
   display: inline-block;

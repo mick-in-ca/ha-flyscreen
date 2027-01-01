@@ -66,7 +66,7 @@ async def test_async_fetch_trends_graceful_without_recorder(hass):
 
 
 async def test_async_fetch_trends_queries_recorder_and_handles_errors(hass, monkeypatch):
-    """async_fetch_trends queries recorder hourly mean/change stats and degrades gracefully on error."""
+    """async_fetch_trends queries recorder hourly mean/change/state stats and degrades gracefully on error."""
     import homeassistant.components.recorder as recorder_mod
     import homeassistant.components.recorder.statistics as stats_mod
 
@@ -84,7 +84,7 @@ async def test_async_fetch_trends_queries_recorder_and_handles_errors(hass, monk
         assert statistic_ids == {"sensor.power", "sensor.energy"}
         assert period == "hour"
         assert units is None
-        assert types == {"mean", "change"}
+        assert types == {"mean", "change", "state"}
         assert timedelta(days=6, hours=23) <= dt_util.utcnow() - start_time <= timedelta(days=7, minutes=5)
         now_ts = dt_util.utcnow().timestamp()
         return {
@@ -353,3 +353,18 @@ def test_inspect_surfaces_sparkline_diagnostics(hass, entry):
     # 4. Once trends are populated -> zero sparkline warnings.
     panel._trends = {"sensor.room_temp": {"kind": "hourly_line", "values": [21.0, 21.5]}}
     assert panel.inspect_data()["diagnostics"]["warnings"] == []
+
+
+def test_aggregate_trends_daily_bars_counts_a_counter_reset_as_new_spend():
+    """A monthly reset adds the spend since the reset, while an ordinary fall stays negative."""
+    noon = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    rows = [
+        {"start": noon.timestamp(), "change": -378.0, "state": 0.5},
+        {"start": (noon + timedelta(days=1)).timestamp(), "change": -10.0, "state": 5.0},
+        {"start": (noon + timedelta(days=2)).timestamp(), "change": -9.0, "state": 1.0},
+        {"start": (noon + timedelta(days=3)).timestamp(), "change": -8.0},
+    ]
+
+    result = aggregate_trends({"sensor.cost": rows}, {"sensor.cost": "daily_bars"})
+
+    assert result["sensor.cost"]["values"] == [0.5, -10.0, -9.0, -8.0]
