@@ -1026,6 +1026,10 @@ class FlyscreenPreviewPanel extends HTMLElement {
       create.disabled = true;
       try {
         const id = await this._createPack(kind, values);
+        // Not every use of a new pack refreshes the tablet summary, and a stale list would reuse the ID.
+        const panel = this._selectedPanel();
+        const list = kind === 'theme' ? 'available_themes' : 'available_characters';
+        panel[list] = [...(panel[list] || []), { id, name: values.name }];
         host.replaceChildren();
         await use(id, values.name);
       } catch (err) {

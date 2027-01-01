@@ -743,3 +743,47 @@ test('make-your-own forms save a theme and a character and put them to use', asy
   assert.deepEqual(JSON.parse(saved.data).ranks, ['Cadet', 'Captain']);
   assert.equal(last('flyscreen/set_appearance').character, 'space-cadet');
 });
+
+test('a character made from a widget page is saved into it and never reuses an ID', async () => {
+  const win = bootPreview();
+  const el = win.document.createElement('flyscreen-preview-panel');
+  const sent = [];
+  const widget = { name: 'w', title: 'W', settings: [{ key: 'who', type: 'character', label: 'Character' }] };
+  const panel = {
+    entry_id: 'entry-1',
+    title: 'Hall panel',
+    viewport: { width: 1280, height: 800 },
+    layout: { version: 1, theme: 'minimal', tiles: [] },
+    settings: {},
+    states: {},
+    available_characters: [],
+    sidebar: { enabled: false },
+  };
+  el.hass = {
+    connection: { subscribeEvents: async () => () => {} },
+    states: {},
+    callWS: async (msg) => {
+      sent.push(msg);
+      if (msg.type === 'flyscreen/panels') return { panels: [panel] };
+      if (msg.type === 'flyscreen/dashboards') return { dashboards: [] };
+      if (msg.type === 'flyscreen/widget_pages') {
+        return { widgets: [widget], pages: [{ path: 'jobs', title: 'Jobs', widget: 'w', config: {} }] };
+      }
+      return { reloaded: true, path: 'jobs', panel };
+    },
+  };
+  win.document.body.appendChild(el);
+  const tick = () => new Promise((resolve) => { setTimeout(resolve, 10); });
+  await tick();
+  const byId = (id) => el.shadowRoot.getElementById(id);
+  el._showView('jobs');
+
+  for (const expected of ['cadet', 'cadet-2']) {
+    byId('ws-who-own').click();
+    byId('make-character-name').value = 'Cadet';
+    byId('make-character-save').click();
+    await tick();
+    assert.equal(byId('ws-who').value, expected);
+    assert.equal(sent.filter((m) => m.type === 'flyscreen/save_widget_page').pop().config.who, expected);
+  }
+});
