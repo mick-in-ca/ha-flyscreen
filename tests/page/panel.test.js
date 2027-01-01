@@ -169,6 +169,16 @@ test('renders all six tile types in comic theme and sends typed commands', () =>
   assert.equal(socket.last('set').action, 'close_cover');
 });
 
+test('long sensor readings are shortened without hiding small ones', () => {
+  connected({
+    ...WELCOME,
+    layout: { tiles: [{ entity: 'sensor.energy', type: 'sensor', name: 'Energy' }] },
+    states: { 'sensor.energy': { state: '0.0040000001', unit: 'kWh' } },
+  });
+
+  assert.equal(window.document.querySelector('.tile-sensor .state').textContent, '0.004 kWh');
+});
+
 test('climate confirms tap_result only when target temperature matches', async () => {
   const { socket } = connected({
     type: 'welcome',

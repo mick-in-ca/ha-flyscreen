@@ -1428,12 +1428,15 @@
   }
 
   /**
-   * Caps a decimal reading at two places so a raw float cannot overflow its tile.
+   * Caps a decimal reading at two places (two significant figures below 1) so a raw float cannot overflow its tile.
    * @param {string} raw Entity state.
    * @returns {string} The state, unchanged unless it is a decimal number.
    */
   function shortNumber(raw) {
-    return /^-?\d+\.\d+$/.test(raw) ? String(Math.round(Number(raw) * 100) / 100) : raw;
+    if (!/^-?\d+\.\d+$/.test(raw)) return raw;
+    var value = Number(raw);
+    // Below 1, two decimal places would show a small reading such as 0.004 kWh as 0.
+    return String(Math.abs(value) < 1 ? Number(value.toPrecision(2)) : Math.round(value * 100) / 100);
   }
 
   /**
