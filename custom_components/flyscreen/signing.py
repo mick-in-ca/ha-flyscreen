@@ -22,10 +22,14 @@ def async_signed(hass: HomeAssistant, path: str) -> str:
     cached copy. Signatures die when Home Assistant restarts; reconnecting pages get new ones.
     """
     cache = hass.data.setdefault(_CACHE, {})
+    now = time.time()
     url, expires = cache.get(path, ("", 0.0))
-    if expires - time.time() < SIGNATURE_LIFETIME.total_seconds() / 2:
+    if expires - now < SIGNATURE_LIFETIME.total_seconds() / 2:
+        # Replaced art gets a new path, so drop addresses nothing can use any more.
+        for stale in [key for key, (_, until) in cache.items() if until < now]:
+            del cache[stale]
         url = async_sign_path(hass, path, SIGNATURE_LIFETIME, use_content_user=True)
-        cache[path] = (url, time.time() + SIGNATURE_LIFETIME.total_seconds())
+        cache[path] = (url, now + SIGNATURE_LIFETIME.total_seconds())
     return url
 
 

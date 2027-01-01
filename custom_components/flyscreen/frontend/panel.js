@@ -2316,12 +2316,19 @@
     if (hasData) send(payload);
   }
 
+  /** @param {Object} data A welcome or preview payload carrying the current file addresses. */
+  function takeSignedUrls(data) {
+    artMap = (data.art && typeof data.art === 'object') ? data.art : {};
+    widgetUrls = (data.widget_urls && typeof data.widget_urls === 'object') ? data.widget_urls : {};
+  }
+
   /**
    * Applies CSS, appearance, states, widget_states, and trends in place without rebuilding DOM.
    * Used by preview/sidebar refreshes when the layout structure has not changed.
    * @param {Object} data
    */
   function updatePreviewInPlace(data) {
+    takeSignedUrls(data);
     if (Array.isArray(data.available_themes)) {
       updateAvailableThemes(data.available_themes);
     }
@@ -2369,8 +2376,7 @@
    * @param {Object} data
    */
   function renderWelcome(data) {
-    artMap = (data.art && typeof data.art === 'object') ? data.art : {};
-    widgetUrls = (data.widget_urls && typeof data.widget_urls === 'object') ? data.widget_urls : {};
+    takeSignedUrls(data);
     disarm();
     stopTimerInterval();
     unmountWidgets();

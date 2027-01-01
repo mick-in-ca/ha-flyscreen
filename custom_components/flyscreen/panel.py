@@ -680,6 +680,7 @@ class Panel:
         self._characters: dict[str, dict[str, Any]] = {}
         self._occasions: dict[str, dict[str, Any]] = {}
         self._art: dict[str, dict[str, str]] = {}
+        self._last_addresses: list[str] = []
         self._widget_entities: list[str] = []
         self._widget_entities_set: frozenset[str] = frozenset()
         self._apply_widgets_state(widgets, widget_views, widget_css)
@@ -724,6 +725,14 @@ class Panel:
                 entry["url"] = async_signed(self.hass, f"/flyscreen/themes/{item['id']}.css")
             summary.append(entry)
         return summary
+
+    def _signed_addresses(self) -> list[str]:
+        """Return every signed address a page could be holding."""
+        return [
+            *(async_signed(self.hass, f"/flyscreen/widgets/{name}.js") for name in self._widget_scripts),
+            *(url for pack in self._art for url in self._art_urls(pack).values()),
+            *(item["url"] for item in self.available_themes_summary() if "url" in item),
+        ]
 
     def _art_urls(self, pack: str) -> dict[str, str]:
         return {slot: async_signed(self.hass, url) for slot, url in self._art.get(pack, {}).items()}
@@ -1039,7 +1048,11 @@ class Panel:
 
     @callback
     def _async_resign_tick(self, _now: Any) -> None:
-        self._broadcast(self.welcome_payload())
+        """Push new file addresses only when they changed, as a welcome redraws the page."""
+        addresses = self._signed_addresses()
+        if addresses != self._last_addresses:
+            self._last_addresses = addresses
+            self._broadcast(self.welcome_payload())
 
     @callback
     def async_start(self) -> CALLBACK_TYPE:
@@ -1054,6 +1067,7 @@ class Panel:
         self._subscribe_season()
         self._subscribe_trends()
         # Pages stay open for weeks, so hand them new signatures before the old ones expire.
+        self._last_addresses = self._signed_addresses()
         unsub_resign = async_track_time_change(self.hass, self._async_resign_tick, hour=3, minute=0, second=0)
 
         def stop() -> None:
