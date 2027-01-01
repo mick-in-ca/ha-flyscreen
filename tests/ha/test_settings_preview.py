@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from homeassistant.components.lovelace import LOVELACE_DATA
+from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
@@ -66,38 +67,28 @@ async def test_settings_entities_push_live_and_persist(hass, entry, hass_client_
 
 
 async def test_text_settings_validate_input(hass, entry):
-    """Wake sensor and shortcut package reject malformed values."""
-    wake_id = _entity_id(hass, "text", "wake_sensor")
+    """The shortcut package rejects malformed values."""
     pkg_id = _entity_id(hass, "text", "shortcut_package")
 
-    with pytest.raises(HomeAssistantError):
-        await hass.services.async_call(
-            "text", "set_value", {"entity_id": wake_id, "value": "light.sofa"}, blocking=True
-        )
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call(
             "text", "set_value", {"entity_id": pkg_id, "value": "not a package"}, blocking=True
         )
 
     await hass.services.async_call(
-        "text", "set_value", {"entity_id": wake_id, "value": "binary_sensor.hall_motion"}, blocking=True
-    )
-    await hass.services.async_call(
         "text", "set_value", {"entity_id": pkg_id, "value": "com.example.music"}, blocking=True
     )
-    assert entry.options["wake_sensor"] == "binary_sensor.hall_motion"
     assert entry.options["shortcut_package"] == "com.example.music"
 
 
 async def test_wake_sensor_and_button_send_wake(hass, entry, hass_client_no_auth):
-    """Configured motion sensor turning on or pressing wake button pushes wake."""
+    """A motion sensor picked by name, or the wake button, pushes wake."""
     socket, _ = await _connect(hass_client_no_auth)
-    await hass.services.async_call(
-        "text",
-        "set_value",
-        {"entity_id": _entity_id(hass, "text", "wake_sensor"), "value": "binary_sensor.hall_motion"},
-        blocking=True,
-    )
+    hass.states.async_set("binary_sensor.hall_motion", "off", {"device_class": "motion", "friendly_name": "Hall"})
+    hass.states.async_set("binary_sensor.door", "off", {"device_class": "door"})
+    wake_id = _entity_id(hass, "select", "wake_sensor")
+    await hass.services.async_call("select", "select_option", {"entity_id": wake_id, "option": "Hall"}, blocking=True)
+    assert entry.options["wake_sensor"] == "binary_sensor.hall_motion"
     assert (await socket.receive_json())["type"] == "settings"
 
     hass.states.async_set("binary_sensor.hall_motion", "on")
@@ -517,3 +508,21 @@ async def test_season_tick_broadcasts_on_change(hass, entry, hass_client_no_auth
     msg = await socket.receive_json()
     assert msg["type"] == "settings"
     assert msg["settings"]["effective_season"] == panel.settings["effective_season"]
+
+
+async def test_added_packs_are_offered_by_name(hass, entry, tmp_path, monkeypatch, hass_admin_user):
+    """A household's own theme shows its name on the device page and stores its ID."""
+    monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
+    await hass.services.async_call(
+        "flyscreen",
+        "save_theme",
+        {"id": "sea-1", "name": "Deep sea", "css": ""},
+        blocking=True,
+        context=Context(user_id=hass_admin_user.id),
+    )
+    theme_id = _entity_id(hass, "select", "theme")
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": theme_id, "option": "Deep sea"}, blocking=True
+    )
+    assert entry.options["theme"] == "sea-1"
+    assert hass.states.get(theme_id).state == "Deep sea"

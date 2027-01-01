@@ -285,13 +285,13 @@ async def test_theme_services_select_live_push_http_and_fallback(
     # HA select entity dynamically exposes the custom theme.
     await hass.async_block_till_done()
     select_state = hass.states.get(theme_entity_id)
-    assert "sunset-comic" in select_state.attributes["options"]
+    assert "Sunset Comic" in select_state.attributes["options"]
 
     # Switch panel to custom theme via HA select service.
     await hass.services.async_call(
         "select",
         "select_option",
-        {"entity_id": theme_entity_id, "option": "sunset-comic"},
+        {"entity_id": theme_entity_id, "option": "Sunset Comic"},
         blocking=True,
     )
     switched = await socket.receive_json()
