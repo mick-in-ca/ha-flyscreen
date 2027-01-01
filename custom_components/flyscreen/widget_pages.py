@@ -30,7 +30,10 @@ _TOGGLE = vol.Schema({vol.Required("entity"): cv.entity_id, vol.Optional("label"
 
 
 def _lock(hass: HomeAssistant, entry: ConfigEntry) -> asyncio.Lock:
-    """Return the lock that serialises changes to one panel's overlay file."""
+    """Return the lock that serialises widget page changes for one panel.
+
+    A whole-file save from the YAML editor or `set_overlay` does not take it: that is a deliberate overwrite.
+    """
     return hass.data.setdefault(_LOCKS, {}).setdefault(entry.entry_id, asyncio.Lock())
 
 

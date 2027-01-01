@@ -55,6 +55,8 @@ async def test_save_edit_and_delete_widget_page(hass, entry, hass_ws_client):
     assert yaml.safe_load(overlay.read_text())["defaults"] == {"confirm_style": "off"}
     assert [b.read_text()[:6] for b in overlay.parent.glob("*.bak")] == ["# mine"]
 
+    # A later hand edit gets its own backup instead of replacing the first.
+    overlay.write_text("# again\n" + overlay.read_text())
     items = [{"entity": "input_boolean.bed", "label": "Bed"}]
     await send(
         "flyscreen/save_widget_page", widget="star-chart", title="My jobs", path="my_jobs", config={"items": items}
@@ -62,6 +64,7 @@ async def test_save_edit_and_delete_widget_page(hass, entry, hass_ws_client):
     page = yaml.safe_load(overlay.read_text())["widget_views"][0]
     assert page["allow"]["entities"] == ["input_boolean.bed"]
     assert page["config"]["name"] == "Sam"
+    assert sorted(b.read_text().split("\n")[0] for b in overlay.parent.glob("*.bak")) == ["# again", "# mine"]
 
     assert not (await send("flyscreen/save_widget_page", widget="nope", title="X", config={}))["success"]
     bad = {"items": [{"entity": "not an entity"}]}
