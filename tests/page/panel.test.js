@@ -386,7 +386,8 @@ test('interactive dashboard mode forwards commands to parent and handles results
   const posted = [];
   const fakeParent = {
     postMessage(data, origin) {
-      posted.push({ data, origin });
+      // View reports are covered by their own test.
+      if (data.type !== 'flyscreen-view') posted.push({ data, origin });
     },
   };
   Object.defineProperty(window, 'parent', { value: fakeParent, configurable: true });
@@ -1671,7 +1672,8 @@ test('widget api.call is a safe no-op in read-only preview mode and bridges flys
   const posted = [];
   const fakeParent = {
     postMessage(data, origin) {
-      posted.push({ data, origin });
+      // View reports are covered by their own test.
+      if (data.type !== 'flyscreen-view') posted.push({ data, origin });
     },
   };
   Object.defineProperty(window, 'parent', { value: fakeParent, configurable: true });
@@ -2195,4 +2197,24 @@ test('puts the panel character on every dashboard screen, with or without views'
   sockets[sockets.length - 1].receive({ ...WELCOME, layout: { ...layout, views: [{ path: 'a', sections: [] }] } });
   assert.ok(window.document.querySelector('.view-page.character-ninja'));
   assert.equal(window.document.getElementById('tiles').className, '');
+});
+
+test('the preview reports the view it shows and switches when the settings page asks', () => {
+  boot('http://192.0.2.10:8123/flyscreen/?preview=1');
+  const reported = [];
+  const fakeParent = { postMessage: (data) => reported.push(data.path) };
+  Object.defineProperty(window, 'parent', { value: fakeParent, configurable: true });
+  const send = (data) => window.dispatchEvent(new window.MessageEvent('message', {
+    origin: 'http://192.0.2.10:8123', source: fakeParent, data,
+  }));
+  const views = [{ path: 'home', title: 'Home', sections: [] }, { path: 'jobs-widget', title: 'Jobs', widget: 'jobs' }];
+  send({
+    type: 'flyscreen-preview',
+    layout: { version: 1, theme: 'minimal', tiles: [], views },
+    theme: WELCOME.theme,
+    settings: { theme: 'minimal' },
+    states: {},
+  });
+  send({ type: 'flyscreen-select-view', path: 'jobs' });
+  assert.deepEqual(reported, ['home', 'jobs-widget']);
 });

@@ -4,7 +4,9 @@
 
 1. In HA, create an `input_boolean` for each chore.
 2. On the Flyscreen page, open **⋯ → Custom widgets** and create a widget named `star-chart` and paste in the three files.
-3. Under **⋯ → Edit YAML and CSS**, add a view:
+3. Press **+ Add widget page** under the preview, pick Star chart, and tick the jobs.
+
+   Or write the view yourself under **⋯ → Edit YAML and CSS**:
 
 ```yaml
 widget_views:

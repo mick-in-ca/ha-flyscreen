@@ -8,6 +8,11 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._selectedId = null;
     this._mode = 'preview'; // 'preview' is the settings page; any other value is one advanced editor
     this._tab = 'style';
+    this._viewPath = ''; // view the preview is showing
+    this._widgetPages = { widgets: [], pages: [], error: '' };
+    this._adding = false;
+    this._pageFormKey = '';
+    this._pageSave = Promise.resolve();
     this._menuOpen = false;
     this._narrow = false;
     this._inspectData = null;
@@ -123,6 +128,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       }
       this._updateUI();
       this._pushPreview();
+      this._loadWidgetPages();
       if (this._mode === 'inspect') {
         await this._loadInspect();
       }
@@ -378,6 +384,11 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const panel = this._selectedPanel();
     if (!panel) return;
 
+    if (event.data.type === 'flyscreen-view') {
+      this._showView(String(event.data.path || ''));
+      return;
+    }
+
     if (event.data.type === 'flyscreen-widget-call') {
       const cmd = event.data.payload;
       if (!cmd || cmd.type !== 'widget_call') return;
@@ -553,10 +564,17 @@ class FlyscreenPreviewPanel extends HTMLElement {
     byId('menu-btn').setAttribute('aria-expanded', String(this._menuOpen));
     byId('sidebar').hidden = !panel || advanced;
     byId('reload-btn').disabled = !panel;
-    ['style', 'device'].forEach((tab) => {
-      byId(`tab-${tab}`).setAttribute('aria-selected', String(this._tab === tab));
-      byId(`${tab}-tab`).hidden = this._tab !== tab;
+    const hasPageTab = this._adding || Boolean(this._currentPage());
+    const tabShown = this._tab === 'page' && !hasPageTab ? 'style' : this._tab;
+    byId('tab-page').hidden = !hasPageTab;
+    ['page', 'style', 'device'].forEach((tab) => {
+      byId(`tab-${tab}`).setAttribute('aria-selected', String(tabShown === tab));
+      byId(`${tab}-tab`).hidden = tabShown !== tab;
     });
+    byId('add-page').hidden = !this._widgetPages.widgets.length;
+    byId('pages-error').hidden = !this._widgetPages.error;
+    byId('pages-error').textContent = this._widgetPages.error;
+    this._renderPageTab();
 
     this._renderStyleTab(panel);
     this._renderDeviceTab(panel);
@@ -713,6 +731,227 @@ class FlyscreenPreviewPanel extends HTMLElement {
     }
   }
 
+  /** @returns {?Object} The widget page the preview is showing, if it is showing one. */
+  _currentPage() {
+    return this._widgetPages.pages.find(
+      (page) => page.path === this._viewPath || `${page.path}-widget` === this._viewPath,
+    ) || null;
+  }
+
+  /**
+   * Follows the preview to another view, opening the This page tab on widget pages.
+   * @param {string} path Path of the view now shown.
+   */
+  _showView(path) {
+    const was = this._currentPage();
+    this._viewPath = path;
+    const now = this._currentPage();
+    if (now === was) return;
+    this._adding = false;
+    if (now) this._tab = 'page';
+    else if (this._tab === 'page') this._tab = 'style';
+    this._updateUI();
+  }
+
+  /** Reads the installed widgets and this tablet's widget pages. Errors are shown beside the page controls. */
+  async _loadWidgetPages() {
+    const panel = this._selectedPanel();
+    if (!panel) return;
+    const wasOnPage = Boolean(this._currentPage());
+    try {
+      const res = await this._hass.callWS({ type: 'flyscreen/widget_pages', entry_id: panel.entry_id });
+      if (panel.entry_id !== this._selectedId) return;
+      this._widgetPages = { widgets: res.widgets || [], pages: res.pages || [], error: '' };
+    } catch (err) {
+      this._widgetPages = { widgets: [], pages: [], error: `Widget pages are unavailable: ${err.message || err}` };
+    }
+    if (!wasOnPage && this._currentPage()) this._tab = 'page';
+    this._updateUI();
+  }
+
+  /** Opens the form for a new widget page. */
+  _startAddPage() {
+    this._adding = true;
+    this._tab = 'page';
+    this._pageFormKey = '';
+    this._updateUI();
+  }
+
+  /**
+   * Builds the This page form. It is rebuilt only for a different page, so typing is never overwritten.
+   */
+  _renderPageTab() {
+    const page = this._adding ? null : this._currentPage();
+    const key = this._adding ? 'new' : page?.path || '';
+    if (key === this._pageFormKey) return;
+    this._pageFormKey = key;
+    const root = this.shadowRoot.getElementById('page-tab');
+    root.replaceChildren();
+    if (!key) return;
+
+    const el = (tag, props = {}, ...children) => {
+      const node = Object.assign(document.createElement(tag), props);
+      node.append(...children);
+      return node;
+    };
+    const field = (label, control) => el('label', { className: 'field' }, el('span', { className: 'label' }, label), control);
+    const { widgets } = this._widgetPages;
+
+    const title = el('input', { type: 'text', id: 'page-title', maxLength: 80, value: page?.title || '' });
+    if (this._adding) {
+      const picker = el('select', { id: 'page-widget' }, ...widgets.map((w) => el('option', { value: w.name }, w.title)));
+      const add = el('button', { type: 'button', id: 'page-add' }, 'Add page');
+      add.addEventListener('click', () => {
+        const widget = widgets.find((w) => w.name === picker.value);
+        this._savePage({ widget: widget.name, title: title.value.trim() || widget.title, config: {} });
+      });
+      title.placeholder = 'Name shown on the tablet';
+      root.append(field('Widget', picker), field('Page name', title), add);
+      return;
+    }
+
+    const widget = widgets.find((w) => w.name === page.widget) || { title: page.widget, settings: [], services: [] };
+    const controls = [];
+    const save = () => this._savePage({
+      path: page.path,
+      widget: page.widget,
+      title: title.value.trim() || page.title,
+      config: Object.fromEntries(controls.map(([name, read]) => [name, read()])),
+    });
+    title.addEventListener('change', save);
+    root.append(field('Page name', title), el('span', { className: 'hint' }, `Widget: ${widget.title}`));
+
+    widget.settings.forEach((setting) => {
+      const current = page.config?.[setting.key];
+      const id = `ws-${setting.key}`;
+      if (setting.type === 'toggles') {
+        const { node, read } = this._toggleList(id, current, widget.services, save, el);
+        controls.push([setting.key, read]);
+        root.append(el('div', { className: 'field' }, el('span', { className: 'label' }, setting.label), node));
+        return;
+      }
+      let input;
+      if (setting.type === 'select' || setting.type === 'character') {
+        const options = setting.type === 'select'
+          ? setting.options
+          : (this._selectedPanel().available_characters || []).map((c) => ({ value: c.id, label: c.name }));
+        input = el('select', { id }, el('option', { value: '' }, 'Default'),
+          ...options.map((o) => el('option', { value: o.value }, o.label)));
+        input.value = current || '';
+      } else if (setting.type === 'color') {
+        // A colour input cannot be empty, so "not set" is tracked beside it.
+        input = el('input', { type: 'color', id, value: current || '#888888' });
+        input.dataset.set = current ? '1' : '';
+        input.addEventListener('change', () => { input.dataset.set = '1'; });
+      } else {
+        input = el('input', { type: 'text', id, maxLength: 120, value: current || '' });
+      }
+      input.addEventListener('change', save);
+      controls.push([setting.key, () => (setting.type === 'color' && !input.dataset.set ? '' : input.value.trim())]);
+      root.append(field(setting.label, input));
+      if (setting.type === 'character') {
+        const own = el('button', { type: 'button', className: 'link' }, '+ Your own character');
+        own.addEventListener('click', () => this._openMode('character'));
+        root.append(own);
+      }
+    });
+    if (!widget.settings.length) {
+      root.append(el('span', { className: 'hint' }, 'This widget has no form. Use "Edit YAML and CSS" in the menu.'));
+    }
+
+    const services = page.allow?.services || [];
+    if (services.length) {
+      root.append(el('span', { className: 'hint' }, `Taps on this page may run: ${services.join(', ')}.`));
+    }
+    const remove = el('button', { type: 'button', id: 'page-remove' }, 'Remove this page');
+    remove.addEventListener('click', () => {
+      if (remove.dataset.armed) this._removePage(page.path);
+      else {
+        remove.dataset.armed = '1';
+        remove.textContent = 'Tap again to remove';
+      }
+    });
+    root.append(remove);
+  }
+
+  /**
+   * Builds the checklist for a toggles setting.
+   * @param {string} id Element ID of the list.
+   * @param {Array<{entity: string, label: string}>} current Items already chosen.
+   * @param {string[]} services Services the widget calls, which decide what can be picked.
+   * @param {Function} save Called after any change.
+   * @param {Function} el Element builder.
+   * @returns {{node: HTMLElement, read: Function}} The list and a reader for the chosen items.
+   */
+  _toggleList(id, current, services, save, el) {
+    const states = this._hass?.states || {};
+    const chosen = new Map((Array.isArray(current) ? current : []).map((i) => [i.entity, i.label]));
+    let domains = [...new Set(services.map((s) => s.split('.')[0]))];
+    if (!domains.length || domains.includes('homeassistant')) domains = ['input_boolean', 'switch', 'light'];
+    const ids = [...chosen.keys(), ...Object.keys(states)
+      .filter((eid) => domains.includes(eid.split('.')[0]) && !chosen.has(eid)).sort()];
+    const rows = ids.map((eid) => {
+      const name = states[eid]?.attributes?.friendly_name || eid;
+      const box = el('input', { type: 'checkbox', checked: chosen.has(eid) });
+      box.setAttribute('aria-label', name);
+      const label = el('input', { type: 'text', maxLength: 120, value: chosen.get(eid) ?? name });
+      label.setAttribute('aria-label', `Label for ${name}`);
+      box.addEventListener('change', save);
+      label.addEventListener('change', () => { if (box.checked) save(); });
+      return { eid, box, label, node: el('div', { className: 'toggle-row' }, box, label) };
+    });
+    const node = el('div', { id, className: 'toggle-list' }, ...rows.map((r) => r.node));
+    if (!rows.length) node.append(el('span', { className: 'hint' }, `No ${domains.join(' or ')} entities yet.`));
+    return {
+      node,
+      read: () => rows.filter((r) => r.box.checked).map((r) => ({ entity: r.eid, label: r.label.value.trim() })),
+    };
+  }
+
+  /**
+   * Adds or updates a widget page. Saves run one at a time, because each rewrites the same file.
+   * @param {Object} page Fields of flyscreen/save_widget_page.
+   * @returns {Promise<void>} Settles when this save has finished; failures are shown in the notice.
+   */
+  _savePage(page) {
+    const panel = this._selectedPanel();
+    this._pageSave = this._pageSave.then(async () => {
+      try {
+        const res = await this._hass.callWS({ type: 'flyscreen/save_widget_page', entry_id: panel.entry_id, ...page });
+        const adding = !page.path;
+        if (adding) {
+          this._adding = false;
+          this._viewPath = res.path;
+          this.shadowRoot.getElementById('frame').contentWindow?.postMessage(
+            { type: 'flyscreen-select-view', path: res.path },
+            window.location.origin,
+          );
+        }
+        this._replacePanel(res.panel);
+        this._setNotice(res.reloaded ? '' : 'Saved, but the tablet could not reload. See Troubleshooting.', !res.reloaded);
+        await this._loadWidgetPages();
+      } catch (err) {
+        this._pageFormKey = '';
+        this._saveFailed(err, 'Could not save that page.');
+      }
+    });
+    return this._pageSave;
+  }
+
+  /** @param {string} path Widget page to remove. */
+  async _removePage(path) {
+    const panel = this._selectedPanel();
+    try {
+      const res = await this._hass.callWS({ type: 'flyscreen/delete_widget_page', entry_id: panel.entry_id, path });
+      this._viewPath = '';
+      this._tab = 'style';
+      this._replacePanel(res.panel);
+      await this._loadWidgetPages();
+    } catch (err) {
+      this._saveFailed(err, 'Could not remove that page.');
+    }
+  }
+
   _closeMenu() {
     this._menuOpen = false;
     this._updateUI();
@@ -728,6 +967,11 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._setNotice('');
     this._updateUI();
     this._pushPreview();
+    // An editor may have changed widgets, characters or the overlay behind the form.
+    if (mode === 'preview') {
+      this._pageFormKey = '';
+      this._loadWidgetPages();
+    }
     if (mode === 'overlay') this._loadOverlaySource(false);
     else if (mode === 'themes') this._loadThemesList();
     else if (mode === 'widgets') this._loadWidgetsList();
@@ -1997,8 +2241,13 @@ class FlyscreenPreviewPanel extends HTMLElement {
         }
         .tabs button { flex: 1 1 0; border: 0; background: transparent; border-radius: 999px; font-weight: 700; }
         .tabs button[aria-selected="true"] { background: var(--card-background-color, #1c1f24); }
-        #style-tab, #device-tab, #sidebar-more, .field { display: flex; flex-direction: column; gap: 8px; }
-        #style-tab, #device-tab { gap: 20px; }
+        #page-tab, #style-tab, #device-tab, #sidebar-more, .field { display: flex; flex-direction: column; gap: 8px; }
+        #page-tab, #style-tab, #device-tab { gap: 20px; }
+        .toggle-list { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto; }
+        .toggle-row { display: flex; align-items: center; gap: 8px; }
+        .toggle-row input[type="checkbox"] { width: 22px; height: 22px; flex: none; }
+        .toggle-row input[type="text"] { flex: 1 1 auto; min-width: 0; }
+        input[type="color"] { width: 64px; height: 40px; }
         .label { font-size: 14px; font-weight: 700; }
         .choices { display: flex; flex-wrap: wrap; gap: 8px; }
         #theme-buttons .choice { flex: 1 1 88px; min-height: 64px; }
@@ -2212,9 +2461,11 @@ class FlyscreenPreviewPanel extends HTMLElement {
       <div class="main">
         <aside id="sidebar" hidden>
           <div class="tabs" role="tablist">
+            <button id="tab-page" type="button" role="tab" hidden>This page</button>
             <button id="tab-style" type="button" role="tab">Style</button>
             <button id="tab-device" type="button" role="tab">Device</button>
           </div>
+          <div id="page-tab" role="tabpanel" hidden></div>
           <div id="style-tab" role="tabpanel">
             <div class="field">
               <span class="label">Theme</span>
@@ -2266,6 +2517,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
             <label class="label" for="dashboard-select">Pages from</label>
             <select id="dashboard-select"></select>
             <a id="edit-pages" href="/lovelace" hidden>Edit pages in Home Assistant</a>
+            <button id="add-page" type="button" hidden>+ Add widget page</button>
+            <span id="pages-error" class="hint" role="alert" hidden></span>
             <span class="hint">This is what the tablet shows. Taps here control your real devices.</span>
           </div>
         </div>
@@ -2434,6 +2687,10 @@ class FlyscreenPreviewPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById('panel-select').addEventListener('change', (e) => {
       this._selectedId = e.target.value;
+      this._viewPath = '';
+      this._adding = false;
+      this._widgetPages = { widgets: [], pages: [], error: '' };
+      this._loadWidgetPages();
       this._inspectData = null;
       this._inspectError = '';
       this._overlaySource = null;
@@ -2467,7 +2724,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
     on('ha-menu-btn', 'click', () => {
       this.dispatchEvent(new CustomEvent('hass-toggle-menu', { bubbles: true, composed: true }));
     });
-    ['style', 'device'].forEach((tab) => on(`tab-${tab}`, 'click', () => {
+    on('add-page', 'click', () => this._startAddPage());
+    ['page', 'style', 'device'].forEach((tab) => on(`tab-${tab}`, 'click', () => {
       this._tab = tab;
       this._updateUI();
     }));

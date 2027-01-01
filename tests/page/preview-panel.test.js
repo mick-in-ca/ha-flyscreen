@@ -542,3 +542,83 @@ test('settings page reverts a failed save, closes its menu and keeps the preview
   await new Promise((resolve) => { setTimeout(resolve, 10); });
   assert.doesNotMatch(byId('inspect').textContent, /Compiled tiles/);
 });
+
+test('widget pages are added, edited and removed from the This page tab', async () => {
+  const win = bootPreview();
+  const el = win.document.createElement('flyscreen-preview-panel');
+  const sent = [];
+  const widget = {
+    name: 'star-chart',
+    title: 'Star chart',
+    services: ['input_boolean.turn_on'],
+    settings: [
+      { key: 'name', type: 'text', label: 'Name' },
+      { key: 'items', type: 'toggles', label: 'Jobs' },
+    ],
+  };
+  let pages = [];
+  const panel = {
+    entry_id: 'entry-1',
+    title: 'Hall panel',
+    viewport: { width: 1280, height: 800 },
+    layout: { version: 1, theme: 'minimal', tiles: [] },
+    settings: {},
+    states: {},
+    sidebar: { enabled: false },
+  };
+  el.hass = {
+    connection: { subscribeEvents: async () => () => {} },
+    states: { 'input_boolean.teeth': { state: 'off', attributes: { friendly_name: 'Teeth' } }, 'light.sofa': { state: 'off', attributes: {} } },
+    callWS: async (msg) => {
+      sent.push(msg);
+      if (msg.type === 'flyscreen/panels') return { panels: [panel] };
+      if (msg.type === 'flyscreen/dashboards') return { dashboards: [] };
+      if (msg.type === 'flyscreen/widget_pages') return { widgets: [widget], pages };
+      if (msg.type === 'flyscreen/save_widget_page') {
+        pages = [{ path: 'jobs', title: msg.title, widget: msg.widget, config: msg.config, allow: { services: widget.services } }];
+        return { path: 'jobs', panel, reloaded: true };
+      }
+      if (msg.type === 'flyscreen/delete_widget_page') {
+        pages = [];
+        return { panel, reloaded: true };
+      }
+      return panel;
+    },
+  };
+  win.document.body.appendChild(el);
+  const tick = () => new Promise((resolve) => { setTimeout(resolve, 10); });
+  await tick();
+  const byId = (id) => el.shadowRoot.getElementById(id);
+  const last = (type) => sent.filter((m) => m.type === type).pop();
+
+  assert.equal(byId('tab-page').hidden, true);
+  assert.equal(byId('add-page').hidden, false);
+  byId('add-page').click();
+  byId('page-add').click();
+  await tick();
+  assert.equal(last('flyscreen/save_widget_page').title, 'Star chart');
+  assert.equal(byId('tab-page').hidden, false);
+  assert.equal(byId('ws-items').querySelectorAll('input[type="checkbox"]').length, 1);
+
+  const box = byId('ws-items').querySelector('input[type="checkbox"]');
+  box.checked = true;
+  box.dispatchEvent(new win.Event('change'));
+  await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(last('flyscreen/save_widget_page').config)), {
+    name: '',
+    items: [{ entity: 'input_boolean.teeth', label: 'Teeth' }],
+  });
+
+  el._showView('home');
+  assert.equal(byId('tab-page').hidden, true);
+  assert.equal(byId('style-tab').hidden, false);
+  el._showView('jobs');
+  assert.equal(byId('page-tab').hidden, false);
+
+  byId('page-remove').click();
+  assert.equal(last('flyscreen/delete_widget_page'), undefined, 'removing needs a second tap');
+  byId('page-remove').click();
+  await tick();
+  assert.equal(last('flyscreen/delete_widget_page').path, 'jobs');
+  assert.equal(byId('tab-page').hidden, true);
+});

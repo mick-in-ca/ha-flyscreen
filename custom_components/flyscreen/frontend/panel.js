@@ -53,6 +53,7 @@
   var trackedSections = [];
   var activeViewIndex = 0;
   var activeViewPath = '';
+  var reportedViewPath = '';
   var hasViewNav = false;
   var socket = null;
   var retry = RETRY_MIN_MS;
@@ -1829,6 +1830,26 @@
    * Switches the visible view page in place without rebuilding DOM.
    * @param {number} idx
    */
+  /** Tells the settings page which view its preview is showing. */
+  function reportView() {
+    if (!previewMode || activeViewPath === reportedViewPath) return;
+    reportedViewPath = activeViewPath;
+    window.parent.postMessage({ type: 'flyscreen-view', path: activeViewPath }, location.origin);
+  }
+
+  /** @param {string} path View to show now, or on the next render when it does not exist yet. */
+  function showViewPath(path) {
+    var i;
+    activeViewPath = path;
+    for (i = 0; i < viewSpecs.length; i += 1) {
+      // The server appends -widget when a dashboard view already uses the path.
+      if (viewSpecs[i].path === path || viewSpecs[i].path === path + '-widget') {
+        selectView(i);
+        return;
+      }
+    }
+  }
+
   function selectView(idx) {
     var i;
     if (idx < 0 || idx >= viewPages.length) return;
@@ -1846,6 +1867,7 @@
         viewNavButtons[i].removeAttribute('aria-current');
       }
     }
+    reportView();
   }
 
   /**
@@ -2133,6 +2155,7 @@
     var i, s, g, k;
     activeViewIndex = resolveActiveView(views);
     activeViewPath = (views[activeViewIndex] && views[activeViewIndex].path) ? views[activeViewIndex].path : '';
+    reportView();
 
     for (i = 0; i < views.length; i += 1) {
       var view = views[i] || {};
@@ -2449,6 +2472,7 @@
       hasViewNav = false;
       activeViewIndex = 0;
       activeViewPath = '';
+      reportView();
       if (viewNav) viewNav.hidden = true;
       syncBodyClass();
       data.layout.tiles.forEach(function (spec) {
@@ -2617,6 +2641,8 @@
           renderWelcome(event.data);
           previewRendered = true;
         }
+      } else if (event.data.type === 'flyscreen-select-view' && event.source === window.parent) {
+        showViewPath(String(event.data.path || ''));
       } else if (
         event.data.type === 'flyscreen-result' &&
         previewInteractive &&
