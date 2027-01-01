@@ -7,7 +7,12 @@ from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_BRIGHTNESS, CONF_IDLE_TIMEOUT, CONF_RETURN_AFTER
+from .const import (
+    CONF_BRIGHTNESS,
+    CONF_IDLE_TIMEOUT,
+    CONF_RETURN_AFTER,
+    SETTING_RANGES,
+)
 from .entity import PanelEntity
 from .panel import Panel
 
@@ -24,9 +29,13 @@ async def async_setup_entry(
     panel = entry.runtime_data
     async_add_entities(
         [
-            SettingNumber(panel, CONF_BRIGHTNESS, 5, 100, 5, PERCENTAGE, NumberMode.SLIDER),
-            SettingNumber(panel, CONF_IDLE_TIMEOUT, 0, 3600, 10, UnitOfTime.SECONDS, NumberMode.BOX),
-            SettingNumber(panel, CONF_RETURN_AFTER, 0, 600, 5, UnitOfTime.SECONDS, NumberMode.BOX),
+            SettingNumber(panel, CONF_BRIGHTNESS, *SETTING_RANGES[CONF_BRIGHTNESS], 5, PERCENTAGE, NumberMode.SLIDER),
+            SettingNumber(
+                panel, CONF_IDLE_TIMEOUT, *SETTING_RANGES[CONF_IDLE_TIMEOUT], 10, UnitOfTime.SECONDS, NumberMode.BOX
+            ),
+            SettingNumber(
+                panel, CONF_RETURN_AFTER, *SETTING_RANGES[CONF_RETURN_AFTER], 5, UnitOfTime.SECONDS, NumberMode.BOX
+            ),
         ]
     )
 

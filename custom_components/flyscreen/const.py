@@ -24,6 +24,9 @@ CONF_IDLE_TIMEOUT: Final = "idle_timeout"
 CONF_WAKE_SENSOR: Final = "wake_sensor"
 CONF_SHORTCUT_PACKAGE: Final = "shortcut_package"
 CONF_RETURN_AFTER: Final = "return_after"
+# Shared by the setting entities and the settings page so the two cannot disagree.
+SETTING_RANGES: Final = {CONF_BRIGHTNESS: (5, 100), CONF_IDLE_TIMEOUT: (0, 3600), CONF_RETURN_AFTER: (0, 600)}
+MAX_SETTING_TEXT: Final = 120
 CONF_SIDEBAR_ENABLED: Final = "sidebar_enabled"
 CONF_SIDEBAR_TITLE: Final = "sidebar_title"
 CONF_SIDEBAR_ICON: Final = "sidebar_icon"

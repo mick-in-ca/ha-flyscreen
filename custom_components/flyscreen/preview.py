@@ -35,6 +35,8 @@ from .const import (
     DEFAULT_SIDEBAR_ICON,
     DOMAIN,
     EFFECT_MODES,
+    MAX_SETTING_TEXT,
+    SETTING_RANGES,
     THEME_BASES,
 )
 from .http import ALLOWED_ACTIONS, strict_int, strict_number
@@ -309,7 +311,7 @@ def _blank_or(pattern: re.Pattern[str]) -> Any:
             return value
         raise vol.Invalid(f"must be empty or match {pattern.pattern}")
 
-    return vol.All(str, str.strip, vol.Length(max=120), validate)
+    return vol.All(str, str.strip, vol.Length(max=MAX_SETTING_TEXT), validate)
 
 
 @websocket_api.require_admin
@@ -317,9 +319,9 @@ def _blank_or(pattern: re.Pattern[str]) -> Any:
     {
         vol.Required("type"): "flyscreen/set_device",
         vol.Required("entry_id"): str,
-        vol.Optional(CONF_BRIGHTNESS): vol.All(strict_int, vol.Range(min=5, max=100)),
-        vol.Optional(CONF_IDLE_TIMEOUT): vol.All(strict_int, vol.Range(min=0, max=3600)),
-        vol.Optional(CONF_RETURN_AFTER): vol.All(strict_int, vol.Range(min=0, max=600)),
+        vol.Optional(CONF_BRIGHTNESS): vol.All(strict_int, vol.Range(*SETTING_RANGES[CONF_BRIGHTNESS])),
+        vol.Optional(CONF_IDLE_TIMEOUT): vol.All(strict_int, vol.Range(*SETTING_RANGES[CONF_IDLE_TIMEOUT])),
+        vol.Optional(CONF_RETURN_AFTER): vol.All(strict_int, vol.Range(*SETTING_RANGES[CONF_RETURN_AFTER])),
         vol.Optional(CONF_WAKE_SENSOR): _blank_or(WAKE_SENSOR_RE),
         vol.Optional(CONF_SHORTCUT_PACKAGE): _blank_or(PACKAGE_RE),
     }
