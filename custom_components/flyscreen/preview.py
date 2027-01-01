@@ -27,7 +27,6 @@ from .const import (
     DEFAULT_SIDEBAR_ICON,
     DOMAIN,
     EFFECT_MODES,
-    SEASONS,
     THEME_BASES,
 )
 from .http import ALLOWED_ACTIONS, strict_int, strict_number
@@ -131,7 +130,9 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "layout": welcome["layout"],
         "theme": welcome["theme"],
         "theme_css": welcome.get("theme_css", ""),
+        "season_css": welcome.get("season_css", ""),
         "available_themes": welcome.get("available_themes", []),
+        "available_occasions": panel.available_occasions(),
         "settings": welcome["settings"],
         "page_version": welcome["page_version"],
         "states": welcome["states"],
@@ -254,7 +255,7 @@ def ws_set_theme(
         vol.Required("entry_id"): str,
         vol.Optional(CONF_THEME): valid_theme_id,
         vol.Optional(CONF_COLOR_MODE): vol.In(COLOR_MODES),
-        vol.Optional(CONF_SEASON): vol.In(SEASONS),
+        vol.Optional(CONF_SEASON): vol.All(str, vol.Length(max=64)),
         vol.Optional(CONF_EFFECTS): vol.In(EFFECT_MODES),
     }
 )
@@ -272,6 +273,9 @@ def ws_set_appearance(
     panel = entry.runtime_data
     if CONF_THEME in msg and not panel.has_theme(msg[CONF_THEME]):
         connection.send_error(msg["id"], "unknown_theme", f"Theme {msg[CONF_THEME]!r} is not installed")
+        return
+    if CONF_SEASON in msg and not panel.has_season(msg[CONF_SEASON]):
+        connection.send_error(msg["id"], "unknown_season", f"Occasion {msg[CONF_SEASON]!r} is not installed")
         return
     changes = {key: msg[key] for key in (CONF_THEME, CONF_COLOR_MODE, CONF_SEASON, CONF_EFFECTS) if key in msg}
     if changes:
@@ -549,6 +553,7 @@ def ws_sidebar_panel(
             "layout": layout,
             "theme": welcome["theme"],
             "theme_css": welcome.get("theme_css", ""),
+            "season_css": welcome.get("season_css", ""),
             "available_themes": welcome.get("available_themes", []),
             "settings": welcome["settings"],
             "page_version": welcome["page_version"],

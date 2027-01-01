@@ -13,7 +13,6 @@
   var BUILTIN_THEMES = { comic: true, minimal: true };
   var THEME_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   var ALLOWED_MODES = { light: true, dark: true };
-  var ALLOWED_SEASONS = { off: true, xmas: true, easter: true, halloween: true };
   var ALLOWED_EFFECTS = { on: true, off: true };
   var ALLOWED_SPARKLINES = { hourly_line: true, daily_bars: true };
   var WIDGET_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -264,6 +263,12 @@
     updateMeta();
   }
 
+  /** @param {Object} data A payload whose season_css, when present, replaces the occasion styles. */
+  function applySeasonCss(data) {
+    var el = document.getElementById('season-css');
+    if (el && typeof data.season_css === 'string') el.textContent = data.season_css;
+  }
+
   /**
    * @param {Object} settings
    */
@@ -274,10 +279,9 @@
     } else if (settings.color_mode && ALLOWED_MODES[settings.color_mode]) {
       activeColorMode = settings.color_mode;
     }
-    if (settings.effective_season && ALLOWED_SEASONS[settings.effective_season]) {
-      activeSeason = settings.effective_season;
-    } else if (settings.season && ALLOWED_SEASONS[settings.season]) {
-      activeSeason = settings.season;
+    var season = settings.effective_season || settings.season;
+    if (isValidThemeId(season) && season !== 'auto') {
+      activeSeason = season;
     }
     if (settings.effects && ALLOWED_EFFECTS[settings.effects]) {
       activeEffects = settings.effects;
@@ -2304,6 +2308,7 @@
     if (widgetCssEl) {
       widgetCssEl.textContent = (typeof data.widget_css === 'string') ? data.widget_css : '';
     }
+    applySeasonCss(data);
     if (data.settings) applyAppearance(data.settings);
     applyTheme(
       data.settings && data.settings.theme ? data.settings.theme : (data.theme ? data.theme.id : data.layout.theme),
@@ -2373,6 +2378,7 @@
     if (Array.isArray(data.available_themes)) {
       updateAvailableThemes(data.available_themes);
     }
+    applySeasonCss(data);
     if (data.settings) applyAppearance(data.settings);
     applyTheme(
       data.settings && data.settings.theme ? data.settings.theme : (data.theme ? data.theme.id : data.layout.theme),
@@ -2452,6 +2458,7 @@
       if (Array.isArray(data.available_themes)) {
         updateAvailableThemes(data.available_themes);
       }
+      applySeasonCss(data);
       applyAppearance(data.settings);
       if (data.settings.theme && isValidThemeId(data.settings.theme)) {
         themeOverride = null;

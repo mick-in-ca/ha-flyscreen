@@ -1,0 +1,14 @@
+{
+  "id": "xmas",
+  "version": 1,
+  "name": "Christmas",
+  "priority": 10,
+  "description": "Lights, and snow when effects are on. All of December.",
+  "schedule": [
+    {
+      "type": "date",
+      "start": "12-01",
+      "end": "12-31"
+    }
+  ]
+}

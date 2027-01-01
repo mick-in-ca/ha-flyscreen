@@ -83,7 +83,9 @@ MAX_ART_SLOTS: Final = 32
 DEFAULT_THEME: Final = "minimal"
 COLOR_MODES: Final = ("auto", "light", "dark")
 DEFAULT_COLOR_MODE: Final = "auto"
-SEASONS: Final = ("auto", "off", "xmas", "easter", "halloween")
+# Season settings that are not occasion IDs. Everything else comes from the occasion catalog.
+SEASON_MODES: Final = ("auto", "off")
+BUILTIN_OCCASIONS: Final = ("easter", "halloween", "xmas")
 DEFAULT_SEASON: Final = "auto"
 EFFECT_MODES: Final = ("on", "off")
 DEFAULT_EFFECTS: Final = "on"

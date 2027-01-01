@@ -344,3 +344,28 @@ test('character editor lists, duplicates a built-in under a new id, and saves wi
   assert.equal(save.css, 'body .character-space .fs-title { color: red; }');
   assert.deepEqual(JSON.parse(save.data), { accent: '#2f7fd1' });
 });
+
+test('the pack editor lets a built-in occasion be overridden but not deleted', async () => {
+  const win = bootPreview();
+  const sent = [];
+  const xmas = { id: 'xmas', name: 'Christmas', builtin: true, css: 'body.season-xmas { color: red; }', priority: 10 };
+  const hass = {
+    callWS: async (msg) => {
+      sent.push(msg);
+      if (msg.type === 'flyscreen/list_packs') return { packs: [xmas] };
+      if (msg.type === 'flyscreen/get_pack') return xmas;
+      return { saved: { warnings: [] } };
+    },
+  };
+  const editor = win.document.createElement('flyscreen-pack-editor');
+  win.document.body.appendChild(editor);
+  await editor.open(hass, 'occasion');
+  const byId = (id) => editor.shadowRoot.getElementById(id);
+  byId('list').querySelector('button').click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(byId('save').disabled, false);
+  assert.equal(byId('delete').disabled, true);
+  byId('save').click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.find((msg) => msg.type === 'flyscreen/save_pack').pack_id, 'xmas');
+});

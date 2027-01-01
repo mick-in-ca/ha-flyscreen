@@ -11,7 +11,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.flyscreen.const import DASHBOARD_DEFAULT, DOMAIN
-from custom_components.flyscreen.panel import Panel, resolve_season
+from custom_components.flyscreen.packs import OCCASION, active_occasion, load_catalog
+from custom_components.flyscreen.panel import Panel
 
 from .conftest import KEY
 
@@ -446,14 +447,17 @@ async def test_bind_dashboard_and_inspect_ws_commands(
     assert res["error"]["code"] == "unauthorized"
 
 
-def test_resolve_season_dates_and_overrides():
-    """Auto season follows date windows; explicit choices override the calendar."""
-    assert resolve_season("auto", date(2026, 12, 25)) == "xmas"
-    assert resolve_season("auto", date(2026, 10, 20)) == "halloween"
-    assert resolve_season("auto", date(2026, 4, 10)) == "easter"
-    assert resolve_season("auto", date(2026, 7, 1)) == "off"
-    assert resolve_season("halloween", date(2026, 12, 25)) == "halloween"
-    assert resolve_season("off", date(2026, 12, 25)) == "off"
+def test_builtin_occasions_keep_their_date_windows(tmp_path):
+    """The built-in schedules match the windows the season setting always had."""
+    catalog = load_catalog(tmp_path, OCCASION)
+    for today, expected in (
+        (date(2026, 12, 25), "xmas"),
+        (date(2026, 10, 20), "halloween"),
+        (date(2026, 10, 14), "off"),
+        (date(2026, 4, 10), "easter"),
+        (date(2026, 7, 1), "off"),
+    ):
+        assert active_occasion(catalog, today, lambda _entity: None) == expected
 
 
 async def test_color_mode_follows_sun_and_appearance_ws(hass, entry, hass_ws_client, hass_client_no_auth):

@@ -14,7 +14,7 @@ from .const import (
     CONF_SEASON,
     CONF_THEME,
     EFFECT_MODES,
-    SEASONS,
+    SEASON_MODES,
     THEMES,
 )
 from .entity import PanelEntity
@@ -35,7 +35,7 @@ async def async_setup_entry(
         [
             PanelThemeSelect(panel),
             PanelSettingSelect(panel, CONF_COLOR_MODE, COLOR_MODES),
-            PanelSettingSelect(panel, CONF_SEASON, SEASONS),
+            PanelSeasonSelect(panel),
             PanelSettingSelect(panel, CONF_EFFECTS, EFFECT_MODES),
         ]
     )
@@ -78,3 +78,16 @@ class PanelThemeSelect(PanelSettingSelect):
         if current and current not in ids:
             ids.append(current)
         return ids
+
+
+class PanelSeasonSelect(PanelSettingSelect):
+    """Season selector listing every installed occasion."""
+
+    def __init__(self, panel: Panel) -> None:
+        """Attach the dynamic season selector to a panel."""
+        super().__init__(panel, CONF_SEASON, SEASON_MODES)
+
+    @property
+    def options(self) -> list[str]:
+        """Return auto, off and every occasion ID."""
+        return self.panel.season_options
