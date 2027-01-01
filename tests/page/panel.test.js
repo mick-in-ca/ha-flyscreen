@@ -179,17 +179,19 @@ test('long sensor readings are shortened without hiding small ones', () => {
   assert.equal(window.document.querySelector('.tile-sensor .state').textContent, '0.004 kWh');
 });
 
-test('a cover chip leaves out the position to stay narrow', () => {
-  connected({
+test('a cover chip shows open or closed with its icon, not words', () => {
+  const spec = { entity: 'cover.study', type: 'cover', name: 'Study' };
+  const { socket } = connected({
     ...WELCOME,
-    layout: {
-      tiles: [{ entity: 'cover.study', type: 'cover', name: 'Study' }],
-      views: [{ sections: [{ groups: [{ layout: 'chips', items: [{ entity: 'cover.study', type: 'cover', name: 'Study' }] }] }] }],
-    },
+    layout: { tiles: [spec], views: [{ sections: [{ groups: [{ layout: 'chips', items: [spec] }] }] }] },
     states: { 'cover.study': { state: 'open', position: 100 } },
   });
+  const icon = () => window.document.querySelector('.chip-icon').innerHTML;
+  const open = icon();
 
-  assert.equal(window.document.querySelector('.chip-state').textContent, 'open');
+  assert.equal(window.document.querySelector('.chip-state').textContent, '');
+  socket.receive({ type: 'state', entity: 'cover.study', state: { state: 'closed', position: 0 } });
+  assert.notEqual(icon(), open);
 });
 
 test('climate confirms tap_result only when target temperature matches', async () => {

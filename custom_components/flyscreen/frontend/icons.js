@@ -260,7 +260,17 @@ SOFTWARE.
     return null;
   }
 
+  // Not a Lucide glyph: Lucide has no raised blind, so this one is drawn to match `blinds`.
+  ICON_DATA['blinds-open'] = [['path', { d: 'M3 3h18' }], ['path', { d: 'M20 7H8' }], ['path', { d: 'M20 7v14H10' }],
+    ['path', { d: 'M4 3v14' }], ['circle', { cx: '4', cy: '19', r: '2' }]];
+
   function resolveIconName(spec, state) {
+    var name = baseIconName(spec, state);
+    var raised = state && (state.state === 'open' || state.state === 'opening');
+    return name === 'blinds' && raised && spec && spec.type === 'cover' ? 'blinds-open' : name;
+  }
+
+  function baseIconName(spec, state) {
     var mapped = spec && spec.icon ? mapIconString(spec.icon) : null;
     if (mapped) return mapped;
     var stateIcon = state && typeof state.icon === 'string' ? mapIconString(state.icon) : null;

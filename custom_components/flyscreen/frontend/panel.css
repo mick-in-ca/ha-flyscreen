@@ -1519,3 +1519,5 @@ body.theme-comic .fs-bar-fill { background: #2f7fd1; }
     width: 100%;
   }
 }
+
+.chip-state:empty { display: none; }

@@ -932,9 +932,9 @@
     } else if (kind === 'cover') {
       on = raw === 'open' || raw === 'opening';
       tile.on = on;
-      // Chips sit many to a row; the position would push them onto more lines.
-      var pos = !tile.isChip && typeof state.position === 'number' ? ' ' + state.position + '%' : '';
-      tile.state.textContent = raw + pos;
+      var pos = typeof state.position === 'number' ? ' ' + state.position + '%' : '';
+      // Chips sit many to a row, so the icon alone says open or closed.
+      tile.state.textContent = tile.isChip && !unavailable ? '' : raw + pos;
       if (tile.isChip) tile.node.setAttribute('aria-pressed', String(on));
       setTileEnabled(tile, !unavailable);
     } else if (kind === 'sensor') {
