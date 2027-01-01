@@ -68,6 +68,10 @@ fix:
     uv run --locked ruff check --fix .
     uv run --locked ruff format .
 
+# Pairs with `just dev` in place of a tablet. A different ID gives another panel.
+fake-panel id="":
+    uv run --locked python tools/fake_panel.py {{quote(id)}}
+
 # Starts a throwaway Home Assistant with fake lights on port 8123, using the integration from this folder. Ctrl-C stops it; its data stays in dev/config.
 dev:
     #!/usr/bin/env bash
