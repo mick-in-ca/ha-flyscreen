@@ -416,3 +416,71 @@ test('art upload cuts the magenta backdrop out and trims to the subject', () => 
   assert.equal(win.cutOut(photo, 2, 2), null);
   assert.deepEqual(Array.from(photo.slice(0, 4)), blue);
 });
+
+test('settings page saves each control as it changes and hides advanced editors behind the menu', async () => {
+  const win = bootPreview();
+  const el = win.document.createElement('flyscreen-preview-panel');
+  const sent = [];
+  const panel = {
+    entry_id: 'entry-1',
+    title: 'Hall panel',
+    connected: true,
+    dashboard: 'wall-panel',
+    viewport: { width: 1280, height: 800 },
+    layout: { version: 1, theme: 'minimal', tiles: [] },
+    theme: { id: 'minimal' },
+    available_characters: [{ id: 'ninja', name: 'Ninja' }],
+    available_occasions: [{ id: 'xmas', name: 'Christmas' }],
+    settings: {
+      theme: 'minimal', color_mode: 'auto', season: 'auto', effects: 'on', character: 'none',
+      brightness: 80, idle_timeout: 90, return_after: 60, wake_sensor: '', shortcut_package: '',
+    },
+    states: {},
+    sidebar: { enabled: false, title: '', icon: 'mdi:tablet-dashboard', admin_only: true },
+  };
+  el.hass = {
+    connection: { subscribeEvents: async () => () => {} },
+    states: {
+      'binary_sensor.hall': { state: 'off', attributes: { device_class: 'motion', friendly_name: 'Hall motion' } },
+      'binary_sensor.door': { state: 'off', attributes: { device_class: 'door' } },
+    },
+    callWS: async (msg) => {
+      sent.push(msg);
+      if (msg.type === 'flyscreen/panels') return { panels: [panel] };
+      if (msg.type === 'flyscreen/dashboards') return { dashboards: [{ url_path: 'wall-panel', title: 'Wall Panel' }] };
+      if (msg.type.startsWith('flyscreen/list')) return { packs: [], widgets: [], themes: [] };
+      return panel;
+    },
+  };
+  win.document.body.appendChild(el);
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  const byId = (id) => el.shadowRoot.getElementById(id);
+  const change = async (id, value, prop = 'value') => {
+    byId(id)[prop] = value;
+    byId(id).dispatchEvent(new win.Event('change'));
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    return sent[sent.length - 1];
+  };
+
+  assert.equal(byId('edit-pages').getAttribute('href'), '/wall-panel?edit=1');
+  assert.equal(byId('idle-select').value, '90', 'a value outside the presets stays selected');
+  assert.deepEqual([...byId('wake-select').options].map((o) => o.value), ['', 'binary_sensor.hall']);
+
+  assert.equal((await change('brightness', '35')).brightness, 35);
+  assert.equal((await change('wake-select', 'binary_sensor.hall')).wake_sensor, 'binary_sensor.hall');
+  assert.equal((await change('effects-toggle', false, 'checked')).effects, 'off');
+  assert.equal((await change('sidebar-enabled', true, 'checked')).type, 'flyscreen/set_sidebar');
+  byId('decor-ninja').click();
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.equal(sent[sent.length - 1].character, 'ninja');
+
+  assert.equal(byId('menu').hidden, true);
+  byId('menu-btn').click();
+  assert.equal(byId('menu').hidden, false);
+  byId('mode-themes').click();
+  assert.equal(byId('menu').hidden, true);
+  assert.equal(byId('sidebar').hidden, true);
+  assert.equal(byId('back-bar').hidden, false);
+  byId('mode-preview').click();
+  assert.equal(byId('sidebar').hidden, false);
+});

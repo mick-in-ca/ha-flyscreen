@@ -49,7 +49,7 @@ A fake panel lets you work on screens with `just dev` and no hardware.
 1. Run `just dev`, and in a second terminal `just fake-panel`.
 2. At http://localhost:8123, go to **Settings → Devices & services → Add integration → Flyscreen**. Enter `127.0.0.1` and any six digits.
 3. Stop the fake panel with Ctrl-C. It is only needed for pairing.
-4. Open **Flyscreen** in the sidebar to preview the panel. Its settings, such as theme and character, are on its device page.
+4. Open **Flyscreen** in the sidebar to preview the panel and set it up.
 
 The panel shows as disconnected, which is expected. For a second panel, run `just fake-panel dev-panel-0002`. A panel's ID also names its overlay and layout files in `dev/config/flyscreen/`. The fake panel answers on your own machine only, so it cannot pair with a Home Assistant elsewhere, including one in a container.
 

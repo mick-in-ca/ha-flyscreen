@@ -3,8 +3,8 @@
 `widgets/star-chart.*` is a chore list that follows the panel theme and takes a character.
 
 1. In HA, create an `input_boolean` for each chore.
-2. In the Flyscreen **Widgets** tab, create a widget named `star-chart` and paste in the three files.
-3. In the **Overlay** tab, add a view:
+2. On the Flyscreen page, open **⋯ → Custom widgets** and create a widget named `star-chart` and paste in the three files.
+3. Under **⋯ → Edit YAML and CSS**, add a view:
 
 ```yaml
 widget_views:
@@ -22,4 +22,4 @@ widget_views:
       services: [input_boolean.turn_on, input_boolean.turn_off]
 ```
 
-`character:` takes `ninja`, `dollhouse`, or one you made in the **Characters** tab (copy a built-in to start).
+`character:` takes `ninja`, `dollhouse`, or one you made in **⋯ → Edit characters** (copy a built-in to start).
