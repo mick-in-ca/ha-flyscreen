@@ -1257,3 +1257,27 @@ async def test_sidebar_hides_empty_allowlist_widget_from_non_admin(hass, tmp_pat
     assert not any(v.get("widget") == "admin_note" for v in user_res["layout"].get("views", []))
     assert user_res["widget_css"] == ""
     assert "Private household config" not in json.dumps(user_res)
+
+
+def test_widget_state_keeps_records_nested_as_deep_as_a_chore_board():
+    """A list of records inside lists of records, as chore integrations publish, arrives as data, not text."""
+    chore = {"chore_id": "c1", "status": "todo"}
+    attributes = {"chore_board": {"board": {"children": [{"child_id": "k1", "chores": [chore]}]}}}
+
+    described = describe_widget_state(State("sensor.chore_board", "1", attributes))
+
+    assert described["attributes"]["chore_board"]["board"]["children"][0]["chores"][0] == chore
+
+
+def test_widget_attributes_past_the_depth_limit_become_text():
+    """The depth limit still bounds what reaches a widget."""
+    nested: object = {"leaf": True}
+    for _ in range(12):
+        nested = {"next": nested}
+
+    described = describe_widget_state(State("sensor.deep", "1", nested))
+
+    value = described["attributes"]
+    while isinstance(value, dict):
+        value = value["next"]
+    assert isinstance(value, str)
