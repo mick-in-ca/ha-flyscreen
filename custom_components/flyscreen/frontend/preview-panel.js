@@ -2704,15 +2704,102 @@ class FlyscreenPackEditor extends HTMLElement {
 function artPrompt(slot) {
   const parts = [slot.style_prefix, slot.prompt];
   if (slot.size) parts.push(`Image size ${slot.size} pixels.`);
-  if (slot.transparent) parts.push('Transparent background.');
+  if (slot.transparent) {
+    // Image generators rarely produce real transparency, so ask for a colour the upload can remove.
+    parts.push('Solid flat pure magenta (#FF00FF) background, no gradient, no shadows, no floor.');
+  }
   return parts.filter(Boolean).join(' ');
 }
 
-/** Scales an image file to fill the slot's size (cropping the overflow) and returns a data URL. */
+/** Whether the RGBA pixel at byte offset i is the magenta backdrop art prompts ask for. */
+function isBackdrop(data, i) {
+  return data[i] > 180 && data[i + 2] > 180 && Math.min(data[i], data[i + 2]) - data[i + 1] > 150;
+}
+
+/**
+ * Cut a subject out of its backdrop, in place. A picture counts as a cut-out when at least three
+ * corners are magenta (made transparent here) or already transparent.
+ *
+ * @param {Uint8ClampedArray} data RGBA pixels.
+ * @param {number} width Pixels per row.
+ * @param {number} height Rows.
+ * @returns {?{x: number, y: number, width: number, height: number}} Bounds of what is left, or
+ *   null when the picture is not a cut-out (data is then unchanged).
+ */
+function cutOut(data, width, height) {
+  const corners = [0, width - 1, width * (height - 1), width * height - 1].map((pixel) => pixel * 4);
+  const magenta = corners.filter((i) => isBackdrop(data, i)).length >= 3;
+  if (!magenta && corners.filter((i) => data[i + 3] === 0).length < 3) return null;
+
+  if (magenta) {
+    const rim = new Uint8Array(width * height);
+    let edge = [];
+    for (let i = 0; i < data.length; i += 4) {
+      if (!isBackdrop(data, i)) continue;
+      data[i + 3] = 0;
+      rim[i / 4] = 1;
+      edge.push(i / 4);
+    }
+    // Soft edges blend outline and backdrop over a few pixels; clean only that far in.
+    for (let depth = 0; depth < 3; depth++) {
+      const next = [];
+      for (const pixel of edge) {
+        const x = pixel % width;
+        for (const near of [x > 0 ? pixel - 1 : -1, x < width - 1 ? pixel + 1 : -1, pixel - width, pixel + width]) {
+          if (near < 0 || near >= rim.length || rim[near]) continue;
+          const i = near * 4;
+          const spill = Math.min(data[i], data[i + 2]) - data[i + 1];
+          if (spill <= 20) continue;
+          data[i] -= spill;
+          data[i + 2] -= spill;
+          data[i + 3] = Math.max(0, data[i + 3] - spill);
+          rim[near] = 1;
+          next.push(near);
+        }
+      }
+      edge = next;
+    }
+  }
+
+  let [left, top, right, bottom] = [width, height, -1, -1];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4 + 3] < 8) continue;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      top = Math.min(top, y);
+      bottom = y;
+    }
+  }
+  return right < 0 ? null : { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
+}
+
+/**
+ * Prepare an image file for its slot and return a data URL. Cut-outs are trimmed and fitted inside
+ * the slot's size, so nothing is cropped; other pictures fill the size and lose the overflow.
+ */
 async function resizeArt(file, slot) {
   const image = await createImageBitmap(file);
   const [width, height] = slot.size ? slot.size.split('x').map(Number) : [image.width, image.height];
   const canvas = document.createElement('canvas');
+  if (slot.transparent) {
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const pixels = context.getImageData(0, 0, image.width, image.height);
+    const box = cutOut(pixels.data, image.width, image.height);
+    if (box) {
+      context.putImageData(pixels, 0, 0);
+      const fit = Math.min(1, width / box.width, height / box.height);
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(box.width * fit));
+      out.height = Math.max(1, Math.round(box.height * fit));
+      out.getContext('2d').drawImage(canvas, box.x, box.y, box.width, box.height, 0, 0, out.width, out.height);
+      // Browsers that cannot write WebP return PNG, which the server accepts too.
+      return out.toDataURL('image/webp', 0.9);
+    }
+  }
   canvas.width = width;
   canvas.height = height;
   const scale = Math.max(width / image.width, height / image.height);
