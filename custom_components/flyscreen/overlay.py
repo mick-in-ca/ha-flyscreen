@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 
 from .const import (
+    BUILTIN_CHARACTERS,
     CONFIRM_STYLES,
     DEFAULT_THEME,
     GROUP_LAYOUTS,
@@ -1121,7 +1122,9 @@ def export_recipe(
             for k, v in value.items():
                 key_str = str(k)
                 new_key = entity_map[key_str] if key_str in entity_map else key_str
-                scrubbed_dict[new_key] = _scrub_widget_config_value(v)
+                # Built-in character IDs ship with Flyscreen, so they carry nothing personal.
+                keep = key_str == "character" and v in BUILTIN_CHARACTERS
+                scrubbed_dict[new_key] = v if keep else _scrub_widget_config_value(v)
             return scrubbed_dict
         return copy.deepcopy(value)
 

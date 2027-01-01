@@ -221,3 +221,58 @@ export_recipe:
       description: Panel title, unique ID, or entry ID (optional if only one panel exists).
       selector:
         text:
+
+list_characters:
+  name: List characters
+  description: List built-in and installed characters (admin only).
+
+get_character:
+  name: Get character
+  description: Return one character's settings and CSS (admin only).
+  fields:
+    id:
+      name: Character ID
+      required: true
+      selector:
+        text:
+
+save_character:
+  name: Save character
+  description: Validate and save a character under /config/flyscreen/characters/ and push it to all panels (admin only). Built-ins cannot be overwritten.
+  fields:
+    id:
+      name: Character ID
+      description: Safe lowercase slug. Cannot be a built-in ID.
+      required: true
+      selector:
+        text:
+    name:
+      name: Display name
+      required: true
+      selector:
+        text:
+    description:
+      name: Description
+      selector:
+        text:
+    css:
+      name: CSS
+      description: Local-only Chrome 44 CSS targeting body .character-<id>.
+      selector:
+        text:
+          multiline: true
+    data:
+      name: Settings
+      description: Object or JSON string with accent, words, ranks, celebrations and art_slots.
+      selector:
+        object:
+
+delete_character:
+  name: Delete character
+  description: Delete an installed character (admin only).
+  fields:
+    id:
+      name: Character ID
+      required: true
+      selector:
+        text:

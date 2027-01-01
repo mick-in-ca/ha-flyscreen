@@ -307,3 +307,40 @@ test('preview panel Themes tab inspects built-in themes, duplicates, saves/delet
   assert.equal(el.shadowRoot.getElementById('theme-my-comic'), null);
   assert.equal(el.shadowRoot.getElementById('theme-id-input').value, '');
 });
+
+test('character editor lists, duplicates a built-in under a new id, and saves with rescoped css', async () => {
+  const win = bootPreview();
+  const sent = [];
+  const ninja = {
+    id: 'ninja', name: 'Ninja', builtin: true, version: 1, accent: '#2f7fd1',
+    css: 'body .character-ninja .fs-title { color: red; }',
+  };
+  const hass = {
+    callWS: async (msg) => {
+      sent.push(msg);
+      if (msg.type === 'flyscreen/list_packs') return { packs: [{ id: 'ninja', name: 'Ninja', builtin: true }] };
+      if (msg.type === 'flyscreen/get_pack') return msg.pack_id === 'ninja' ? ninja : { ...ninja, id: msg.pack_id, builtin: false };
+      return { saved: { warnings: [] } };
+    },
+  };
+  const editor = win.document.createElement('flyscreen-pack-editor');
+  win.document.body.appendChild(editor);
+  await editor.open(hass, 'character');
+  const byId = (id) => editor.shadowRoot.getElementById(id);
+  byId('list').querySelector('button').click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(byId('save').disabled, true);
+  assert.equal(byId('delete').disabled, true);
+
+  byId('copy').click();
+  assert.equal(byId('save').disabled, false);
+  byId('id').value = 'space';
+  byId('name').value = 'Space';
+  byId('save').click();
+  await new Promise((resolve) => setImmediate(resolve));
+  const save = sent.find((msg) => msg.type === 'flyscreen/save_pack');
+  assert.equal(save.kind, 'character');
+  assert.equal(save.pack_id, 'space');
+  assert.equal(save.css, 'body .character-space .fs-title { color: red; }');
+  assert.deepEqual(JSON.parse(save.data), { accent: '#2f7fd1' });
+});

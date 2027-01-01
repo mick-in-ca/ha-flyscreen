@@ -14,18 +14,25 @@ from homeassistant.core import HomeAssistant
 from .const import (
     BUILTIN_THEMES,
     DEFAULT_THEME,
-    MAX_ART_SLOTS,
     MAX_THEME_CSS_BYTES,
     MAX_THEME_META_BYTES,
     THEME_BASES,
     THEMES_SUBDIR,
 )
 from .overlay import (
-    _atomic_write_text,
-    _resolve_safe_write_path,
     _safe_unlink,
     check_css_chrome44_compat,
     validate_custom_css,
+)
+from .packs import (
+    clean_text,
+    next_version,
+    read_pack_file,
+    resolve_dir_for_read,
+    resolve_dir_for_write,
+    strict_int,
+    unique_art_slots,
+    write_pack,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -34,8 +41,6 @@ FLYSCREEN_DIR = "flyscreen"
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 BUILTIN_THEMES_DIR = FRONTEND_DIR / "themes"
 THEME_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-ART_SLOT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-ART_SLOT_SIZE_RE = re.compile(r"^[1-9][0-9]{1,3}x[1-9][0-9]{1,3}$")
 _CSS_RULE_RE = re.compile(r"([^{}]+)\{[^{}]*\}", re.DOTALL)
 
 
@@ -59,77 +64,14 @@ def valid_theme_id(value: Any) -> str:
     return str(value)
 
 
-def _strict_int(value: Any) -> int:
-    if type(value) is not int:
-        raise vol.Invalid("expected an integer")
-    return value
-
-
-def _strict_bool(value: Any) -> bool:
-    if type(value) is not bool:
-        raise vol.Invalid("expected a boolean")
-    return value
-
-
-def _clean_text(max_len: int) -> Any:
-    def _validate(value: Any) -> str:
-        if not isinstance(value, str):
-            raise vol.Invalid("expected a string")
-        if "\x00" in value:
-            raise vol.Invalid("string must not contain NUL bytes")
-        trimmed = value.strip()
-        if not trimmed or len(trimmed) > max_len:
-            raise vol.Invalid(f"expected a non-empty string up to {max_len} characters")
-        return trimmed
-
-    return _validate
-
-
-def _valid_art_slot_id(value: Any) -> str:
-    if not isinstance(value, str) or not ART_SLOT_ID_RE.fullmatch(value):
-        raise vol.Invalid("art slot id must match ^[a-z0-9][a-z0-9_-]{0,63}$")
-    return value
-
-
-ART_SLOT_SCHEMA = vol.Schema(
-    {
-        vol.Required("id"): _valid_art_slot_id,
-        vol.Required("label"): _clean_text(80),
-        vol.Required("prompt"): _clean_text(1000),
-        vol.Optional("style_prefix"): _clean_text(400),
-        vol.Optional("size"): vol.All(str, vol.Match(ART_SLOT_SIZE_RE)),
-        vol.Optional("transparent", default=False): _strict_bool,
-    },
-    extra=vol.PREVENT_EXTRA,
-)
-
-
-def _unique_art_slots(value: Any) -> list[dict[str, Any]]:
-    """Validate optional art_slots list with unique case-insensitive IDs."""
-    if not isinstance(value, list):
-        raise vol.Invalid("art_slots must be a list")
-    if len(value) > MAX_ART_SLOTS:
-        raise vol.Invalid(f"art_slots may define at most {MAX_ART_SLOTS} entries")
-    seen: set[str] = set()
-    result: list[dict[str, Any]] = []
-    for raw_slot in value:
-        slot = ART_SLOT_SCHEMA(raw_slot)
-        key = slot["id"].lower()
-        if key in seen:
-            raise vol.Invalid(f"duplicate art_slot id {slot['id']!r}")
-        seen.add(key)
-        result.append(slot)
-    return result
-
-
 CUSTOM_THEME_META_SCHEMA = vol.Schema(
     {
         vol.Required("id"): valid_theme_id,
-        vol.Required("name"): _clean_text(40),
-        vol.Optional("version", default=1): vol.All(_strict_int, vol.Range(min=1, max=10_000)),
+        vol.Required("name"): clean_text(40),
+        vol.Optional("version", default=1): vol.All(strict_int, vol.Range(min=1, max=10_000)),
         vol.Optional("base", default="minimal"): vol.In(THEME_BASES),
-        vol.Optional("description"): _clean_text(256),
-        vol.Optional("art_slots", default=list): _unique_art_slots,
+        vol.Optional("description"): clean_text(256),
+        vol.Optional("art_slots", default=list): unique_art_slots,
     },
     extra=vol.PREVENT_EXTRA,
 )
@@ -179,83 +121,11 @@ def builtin_themes_catalog() -> dict[str, dict[str, Any]]:
     return catalog
 
 
-def _read_theme_file(
-    themes_dir: Path,
-    resolved_themes_dir: Path,
-    filename: str,
-    *,
-    max_bytes: int,
-    required: bool,
-) -> tuple[str | None, bool]:
-    """Read one UTF-8 file strictly inside resolved_themes_dir without symlink escapes."""
-    file_path = themes_dir / filename
-    if not file_path.exists() and not file_path.is_symlink():
-        return (None, False)
-    if file_path.is_symlink():
-        return (None, True)
-    try:
-        resolved_file = file_path.resolve()
-    except OSError:
-        return (None, True)
-    if resolved_file == resolved_themes_dir or not resolved_file.is_relative_to(resolved_themes_dir):
-        return (None, True)
-    if not resolved_file.is_file():
-        return (None, True)
-    try:
-        if resolved_file.stat().st_size > max_bytes:
-            return (None, True)
-        raw_bytes = resolved_file.read_bytes()
-    except OSError:
-        return (None, True)
-    if len(raw_bytes) > max_bytes:
-        return (None, True)
-    try:
-        text = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        return (None, True)
-    if "\x00" in text:
-        return (None, True)
-    if required and not text.strip():
-        return (None, True)
-    return (text, True)
-
-
-def _resolve_themes_dir_for_read(base_dir: Path) -> tuple[Path, Path] | None:
-    """Return (themes_dir, resolved_themes_dir) if <base_dir>/themes/ exists and is safe."""
-    themes_dir = base_dir / THEMES_SUBDIR
-    if not themes_dir.exists() or themes_dir.is_symlink():
-        return None
-    try:
-        resolved_base = base_dir.resolve()
-        resolved_themes = themes_dir.resolve()
-    except OSError:
-        return None
-    if resolved_themes == resolved_base or not resolved_themes.is_relative_to(resolved_base):
-        return None
-    if not resolved_themes.is_dir():
-        return None
-    return themes_dir, resolved_themes
-
-
-def _resolve_themes_dir_for_write(base_dir: Path) -> Path:
-    """Create and validate <base_dir>/themes/ strictly inside base_dir."""
-    base_dir.mkdir(parents=True, exist_ok=True)
-    resolved_base = base_dir.resolve()
-    themes_dir = base_dir / THEMES_SUBDIR
-    if themes_dir.is_symlink():
-        raise vol.Invalid("Flyscreen themes directory must not be a symlink")
-    themes_dir.mkdir(parents=True, exist_ok=True)
-    resolved_themes = themes_dir.resolve()
-    if resolved_themes == resolved_base or not resolved_themes.is_relative_to(resolved_base):
-        raise vol.Invalid(f"Flyscreen themes directory escapes {base_dir}")
-    return resolved_themes
-
-
 def _load_one_custom_theme_sync(themes_dir: Path, resolved_themes: Path, theme_id: str) -> dict[str, Any] | None:
     """Load and validate one custom theme (<id>.json + optional <id>.css), or return None."""
     if not is_valid_theme_id(theme_id) or theme_id in BUILTIN_THEMES:
         return None
-    meta_text, meta_existed = _read_theme_file(
+    meta_text, meta_existed = read_pack_file(
         themes_dir,
         resolved_themes,
         f"{theme_id}.json",
@@ -276,7 +146,7 @@ def _load_one_custom_theme_sync(themes_dir: Path, resolved_themes: Path, theme_i
         _LOGGER.warning("Ignoring Flyscreen theme %s.json: mismatched id %r", theme_id, meta["id"])
         return None
 
-    css_text, css_existed = _read_theme_file(
+    css_text, css_existed = read_pack_file(
         themes_dir,
         resolved_themes,
         f"{theme_id}.css",
@@ -309,7 +179,7 @@ def _load_one_custom_theme_sync(themes_dir: Path, resolved_themes: Path, theme_i
 def load_theme_catalog_sync(base_dir: Path) -> dict[str, dict[str, Any]]:
     """Load built-in and valid user-installed themes into a runtime catalog keyed by ID."""
     catalog = builtin_themes_catalog()
-    dirs = _resolve_themes_dir_for_read(base_dir)
+    dirs = resolve_dir_for_read(base_dir, THEMES_SUBDIR)
     if dirs is None:
         return catalog
     themes_dir, resolved_themes = dirs
@@ -370,7 +240,7 @@ def read_theme_source_sync(base_dir: Path, theme_id: str) -> dict[str, Any]:
             **meta,
             "css": extract_builtin_theme_css(theme_id),
         }
-    dirs = _resolve_themes_dir_for_read(base_dir)
+    dirs = resolve_dir_for_read(base_dir, THEMES_SUBDIR)
     if dirs is None:
         raise ThemeSourceError("theme_not_found", f"Theme {theme_id!r} not found")
     themes_dir, resolved_themes = dirs
@@ -385,7 +255,7 @@ def _parse_art_slots(raw_art_slots: list[dict[str, Any]] | str | None) -> list[d
     if raw_art_slots is None:
         return []
     if isinstance(raw_art_slots, list):
-        return _unique_art_slots(raw_art_slots)
+        return unique_art_slots(raw_art_slots)
     if isinstance(raw_art_slots, str):
         if "\x00" in raw_art_slots:
             raise vol.Invalid("art_slots must not contain NUL bytes")
@@ -397,7 +267,7 @@ def _parse_art_slots(raw_art_slots: list[dict[str, Any]] | str | None) -> list[d
             parsed = json.loads(raw_art_slots)
         except ValueError as err:
             raise vol.Invalid(f"Invalid art_slots JSON: {err}") from err
-        return _unique_art_slots(parsed)
+        return unique_art_slots(parsed)
     raise vol.Invalid("art_slots must be a list or JSON string")
 
 
@@ -446,20 +316,8 @@ def save_theme_sync(
 
     meta = CUSTOM_THEME_META_SCHEMA(meta_input)
 
-    resolved_themes = _resolve_themes_dir_for_write(base_dir)
-    meta_target = _resolve_safe_write_path(resolved_themes / f"{theme_id}.json", resolved_themes)
-    css_target = _resolve_safe_write_path(resolved_themes / f"{theme_id}.css", resolved_themes)
-
-    # Bump version cleanly when updating an existing custom theme.
-    if meta_target.is_file() and not meta_target.is_symlink():
-        try:
-            existing_raw = json.loads(meta_target.read_text(encoding="utf-8"))
-            if isinstance(existing_raw, dict) and type(existing_raw.get("version")) is int:
-                prev_ver = existing_raw["version"]
-                if 1 <= prev_ver < 10_000:
-                    meta["version"] = prev_ver + 1
-        except OSError, ValueError:
-            pass
+    resolved_themes = resolve_dir_for_write(base_dir, THEMES_SUBDIR)
+    meta["version"] = next_version(resolved_themes / f"{theme_id}.json")
 
     meta_to_write: dict[str, Any] = {
         "id": meta["id"],
@@ -476,36 +334,7 @@ def save_theme_sync(
     if len(meta_text.encode("utf-8")) > MAX_THEME_META_BYTES:
         raise vol.Invalid(f"Theme metadata exceeds maximum size of {MAX_THEME_META_BYTES} bytes")
 
-    snapshots: dict[Path, str | None] = {}
-    for path in (css_target, meta_target):
-        if path.is_file() and not path.is_symlink():
-            try:
-                snapshots[path] = path.read_text(encoding="utf-8")
-            except OSError:
-                snapshots[path] = None
-        else:
-            snapshots[path] = None
-
-    try:
-        if validated_css:
-            _atomic_write_text(
-                css_target,
-                validated_css if validated_css.endswith("\n") else f"{validated_css}\n",
-                resolved_themes,
-            )
-        else:
-            _safe_unlink(css_target, resolved_themes)
-        _atomic_write_text(meta_target, meta_text, resolved_themes)
-    except OSError:
-        for path, previous in snapshots.items():
-            try:
-                if previous is None:
-                    _safe_unlink(path, resolved_themes)
-                else:
-                    _atomic_write_text(path, previous, resolved_themes)
-            except OSError, vol.Invalid:
-                pass
-        raise
+    write_pack(resolved_themes, theme_id, meta_text, validated_css)
 
     warnings = check_css_chrome44_compat(validated_css, label="Theme CSS")
     return {

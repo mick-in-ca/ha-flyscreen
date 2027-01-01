@@ -1900,6 +1900,7 @@
   function createWidgetApi(inst) {
     return {
       readOnly: previewMode && !previewInteractive,
+      character: inst.character ? cloneJsonValue(inst.character) : null,
       getState: function (entityId) {
         if (typeof entityId !== 'string') return null;
         return Object.prototype.hasOwnProperty.call(widgetStates, entityId)
@@ -2102,6 +2103,8 @@
         if (view.path) page.setAttribute('data-view-path', view.path);
         var container = document.createElement('div');
         container.className = 'widget-container';
+        var character = (view.character && isValidThemeId(view.character.id)) ? view.character : null;
+        if (character) container.className += ' character-' + character.id;
         page.appendChild(container);
         list.appendChild(page);
         viewPages.push(page);
@@ -2111,6 +2114,7 @@
           name: view.widget,
           container: container,
           config: (view.config && typeof view.config === 'object') ? view.config : {},
+          character: character,
           api: null,
           def: null,
           mounted: false,

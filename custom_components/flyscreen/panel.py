@@ -96,6 +96,7 @@ from .const import (
 )
 from .layout import async_load_layout, async_save_layout, default_layout, resolve_tile_names
 from .overlay import WIDGET_NAME_RE, apply_overlay, async_load_overlay, export_recipe
+from .packs import CHARACTER, apply_characters, async_load_catalog
 from .themes import async_load_theme_catalog, builtin_themes_catalog, is_valid_theme_id
 from .trends import async_fetch_trends
 
@@ -686,6 +687,7 @@ class Panel:
         self._widget_scripts: dict[str, str] = {}
         self._widget_scripts_rev: int = 0
         self._widget_css: str = ""
+        self._characters: dict[str, dict[str, Any]] = {}
         self._widget_entities: list[str] = []
         self._widget_entities_set: frozenset[str] = frozenset()
         self._apply_widgets_state(widgets, widget_views, widget_css)
@@ -1215,6 +1217,7 @@ class Panel:
             else self._compiled_views
         )
         merged_views = self._merged_views(base_views, layout_payload.get("tiles", []))
+        merged_views, character_css = apply_characters(merged_views, self._characters)
         if merged_views:
             layout_payload["views"] = merged_views
         payload: dict[str, Any] = {
@@ -1234,8 +1237,9 @@ class Panel:
             payload["custom_css"] = self._custom_css
         if self._widget_entities:
             payload["widget_states"] = self._widget_states()
-        if self._widget_css:
-            payload["widget_css"] = self._widget_css
+        widget_css = "\n".join(css for css in (self._widget_css, character_css) if css)
+        if widget_css:
+            payload["widget_css"] = widget_css
         return payload
 
     @callback
@@ -1298,6 +1302,23 @@ class Panel:
             self._subscribe_season()
         self._broadcast(self._settings_message())
         self._async_notify()
+
+    async def async_load_packs(self) -> bool:
+        """Read installed characters from disk. Returns False, keeping the old ones, if that fails."""
+        try:
+            self._characters = await async_load_catalog(self.hass, CHARACTER)
+        except Exception as err:
+            _LOGGER.warning("Could not load Flyscreen characters for %s: %s", self.entry.title, err)
+            return False
+        return True
+
+    async def async_reload_packs(self) -> bool:
+        """Reload installed characters and push the result to connected pages."""
+        if not await self.async_load_packs():
+            return False
+        self._broadcast(self.welcome_payload())
+        self._async_notify()
+        return True
 
     async def async_reload_themes(self) -> bool:
         """Reload installed custom themes from disk, handle deleted active themes, and push live."""
@@ -1627,6 +1648,7 @@ class Panel:
 
         Works for both dashboard-bound panels and unbound fallback panels.
         """
+        await self.async_load_packs()
         if self.dashboard:
             return await self._async_reload_bound_dashboard(self.dashboard, expected_gen=self._dashboard_generation)
         expected_gen = self._dashboard_generation

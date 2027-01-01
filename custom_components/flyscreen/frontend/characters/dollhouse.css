@@ -1,0 +1,12 @@
+/* dollhouse: scene art and accent. Cards, borders and fonts come from the panel theme. */
+body .character-dollhouse {
+  background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20160%2080'%3E%3Cg%20fill='%23f59ac0'%3E%3Cpath%20d='M14%2080V50l24-20%2024%2020v30z'/%3E%3Cpath%20d='M92%2080V56l20-17%2020%2017v24z'/%3E%3C/g%3E%3Cg%20fill='%23fff'%3E%3Cpath%20d='M32%2080V62h12v18zM106%2080V66h12v14z'/%3E%3Ccircle%20cx='38'%20cy='48'%20r='5'/%3E%3C/g%3E%3Cpath%20d='M76%2016c6-10%2018-2%2010%208l-10%2010-10-10c-8-10%204-18%2010-8z'%20fill='%23ff6b9d'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-position: left bottom;
+  background-size: 160px 80px;
+  padding-bottom: 86px;
+}
+body .character-dollhouse .fs-title { color: #d63f7a; }
+body .character-dollhouse .fs-bar-fill { background: #d63f7a; }
+body .character-dollhouse .fs-card,
+body .character-dollhouse .fs-btn { border-radius: 16px; }

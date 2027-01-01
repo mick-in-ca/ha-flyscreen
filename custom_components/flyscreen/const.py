@@ -74,6 +74,7 @@ MAX_WIDGET_STATES_TOTAL_BYTES: Final = 256 * 1024
 MAX_WIDGET_CALL_DATA_BYTES: Final = 8 * 1024
 THEMES: Final = ("comic", "minimal")
 BUILTIN_THEMES: Final = THEMES
+BUILTIN_CHARACTERS: Final = ("dollhouse", "ninja")
 THEME_BASES: Final = ("none", "minimal", "comic")
 THEMES_SUBDIR: Final = "themes"
 MAX_THEME_CSS_BYTES: Final = MAX_CUSTOM_CSS_BYTES

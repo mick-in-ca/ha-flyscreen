@@ -10,7 +10,7 @@ from homeassistant.core import Context
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 
-from custom_components.flyscreen import themes as themes_mod
+from custom_components.flyscreen import packs as packs_mod
 from custom_components.flyscreen.const import DOMAIN
 from custom_components.flyscreen.services import (
     SERVICE_DELETE_THEME,
@@ -215,14 +215,14 @@ def test_save_theme_rolls_back_on_write_failure(tmp_path, monkeypatch):
     base_dir = tmp_path / "flyscreen"
     save_theme_sync(base_dir, "rollback-t", name="V1", base="minimal", css="body.theme-rollback-t { color: #111; }")
 
-    real_write = themes_mod._atomic_write_text
+    real_write = packs_mod._atomic_write_text
 
     def fail_on_json(target: Path, text: str, resolved_base: Path) -> None:
         if target.name == "rollback-t.json":
             raise OSError("disk full")
         real_write(target, text, resolved_base)
 
-    monkeypatch.setattr(themes_mod, "_atomic_write_text", fail_on_json)
+    monkeypatch.setattr(packs_mod, "_atomic_write_text", fail_on_json)
     with pytest.raises(OSError, match="disk full"):
         save_theme_sync(
             base_dir,
@@ -232,7 +232,7 @@ def test_save_theme_rolls_back_on_write_failure(tmp_path, monkeypatch):
             css="body.theme-rollback-t { color: #222; }",
         )
 
-    monkeypatch.setattr(themes_mod, "_atomic_write_text", real_write)
+    monkeypatch.setattr(packs_mod, "_atomic_write_text", real_write)
     restored = read_theme_source_sync(base_dir, "rollback-t")
     assert restored["name"] == "V1"
     assert "#111" in restored["css"]

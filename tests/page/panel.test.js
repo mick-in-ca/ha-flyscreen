@@ -2088,3 +2088,33 @@ test('switching back to an edited custom theme in the drawer refetches its CSS',
   doc.getElementById('theme-ocean-btn').click();
   assert.equal(doc.getElementById('theme-css').textContent, served);
 });
+
+test('a widget view with a character gets its class and api.character', () => {
+  let seen;
+  const { socket } = connected({
+    type: 'welcome',
+    theme: { id: 'minimal', name: 'Minimal', version: 1 },
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [],
+      views: [{ path: 'kid', title: 'Kid', widget: 'probe', character: { id: 'ninja', name: 'Ninja', words: { title: 'Dojo' } } }],
+    },
+    states: {},
+  });
+  window.Flyscreen.registerWidget('probe', { mount: (container, config, api) => { seen = { container, api }; } });
+  // The stubbed script tag never loads, so deliver the welcome again to mount the registered widget.
+  socket.receive({
+    type: 'welcome',
+    theme: { id: 'minimal', name: 'Minimal', version: 1 },
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [],
+      views: [{ path: 'kid', title: 'Kid', widget: 'probe', character: { id: 'ninja', name: 'Ninja', words: { title: 'Hall' } } }],
+    },
+    states: {},
+  });
+  assert.ok(seen.container.classList.contains('character-ninja'));
+  assert.equal(seen.api.character.words.title, 'Hall');
+});

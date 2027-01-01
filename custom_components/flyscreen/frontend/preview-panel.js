@@ -435,6 +435,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       if (overlayPane) overlayPane.hidden = true;
       if (themesPane) themesPane.hidden = true;
       if (widgetsPane) widgetsPane.hidden = true;
+      this._showPackPanes('');
       if (empty) empty.hidden = false;
       return;
     }
@@ -445,6 +446,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (overlayPane) overlayPane.hidden = this._mode !== 'overlay';
     if (themesPane) themesPane.hidden = this._mode !== 'themes';
     if (widgetsPane) widgetsPane.hidden = this._mode !== 'widgets';
+    this._showPackPanes(this._mode);
     if (!inStage) return;
 
     this._fitFrame();
@@ -561,11 +563,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
       else if (this._mode === 'overlay') modePill.textContent = 'Overlay YAML';
       else if (this._mode === 'themes') modePill.textContent = 'Themes';
       else if (this._mode === 'widgets') modePill.textContent = 'Widgets';
+      else if (PACK_KINDS[this._mode]) modePill.textContent = PACK_KINDS[this._mode].title;
       else modePill.textContent = 'Taps disabled';
       modePill.classList.toggle('is-live', this._mode === 'dashboard');
       modePill.classList.toggle(
         'is-inspect',
-        this._mode === 'inspect' || this._mode === 'overlay' || this._mode === 'themes' || this._mode === 'widgets',
+        ['inspect', 'overlay', 'themes', 'widgets', ...Object.keys(PACK_KINDS)].includes(this._mode),
       );
     }
     if (previewBtn) previewBtn.classList.toggle('is-active', this._mode === 'preview');
@@ -592,6 +595,15 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._renderThemesEditor();
     this._renderWidgetsEditor();
     this._renderInspect();
+  }
+
+  _showPackPanes(mode) {
+    Object.keys(PACK_KINDS).forEach((kind) => {
+      const pane = this.shadowRoot.getElementById(`${kind}-pane`);
+      const button = this.shadowRoot.getElementById(`mode-${kind}`);
+      if (pane) pane.hidden = mode !== kind;
+      if (button) button.classList.toggle('is-active', mode === kind);
+    });
   }
 
   _setOverlayStatus(text, isError = false) {
@@ -2030,6 +2042,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
         <button id="mode-overlay" type="button">Overlay</button>
         <button id="mode-themes" type="button">Themes</button>
         <button id="mode-widgets" type="button">Widgets</button>
+        <button id="mode-character" type="button">Characters</button>
         <button id="mode-inspect" type="button">Inspect</button>
         <button id="match-tablet" type="button" hidden>Match tablet</button>
         <button id="reload-btn" type="button">Reload</button>
@@ -2153,6 +2166,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
             <span class="label">Art Slots JSON (optional prompt declarations for Art packs)</span>
             <textarea id="theme-art-slots-input" class="code-input is-short" spellcheck="false" aria-label="Theme art slots JSON" placeholder='[{"id": "corner-badge", "label": "Corner badge", "prompt": "Flat vector badge...", "size": "256x256"}]'></textarea>
           </div>
+        </section>
+        <section id="character-pane" class="editor-pane" hidden>
+          <flyscreen-pack-editor id="character-editor"></flyscreen-pack-editor>
         </section>
         <section id="widgets-pane" class="editor-pane" hidden>
           <div class="inspect-card">
@@ -2293,6 +2309,14 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._pushPreview();
       this._loadWidgetsList();
     });
+    Object.keys(PACK_KINDS).forEach((kind) => {
+      this.shadowRoot.getElementById(`mode-${kind}`).addEventListener('click', () => {
+        this._mode = kind;
+        this._updateUI();
+        this._pushPreview();
+        this.shadowRoot.getElementById(`${kind}-editor`).open(this._hass, kind);
+      });
+    });
     this.shadowRoot.getElementById('mode-inspect').addEventListener('click', () => {
       this._mode = 'inspect';
       this._updateUI();
@@ -2417,6 +2441,221 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._resizeObserver.observe(stage);
     }
   }
+}
+
+/* Kinds of user-editable pack. cssScope is the body or container class their CSS targets. */
+const PACK_KINDS = {
+  character: {
+    plural: 'characters',
+    title: 'Characters',
+    cssScope: 'character-',
+    example: {
+      accent: '#2f7fd1',
+      words: { title: "{name}'s corner", tasks: 'Jobs', empty: 'All done!' },
+      ranks: ['Beginner', 'Expert'],
+      celebrations: ['Well done!'],
+    },
+  },
+};
+
+/** Lists, edits, duplicates and deletes one kind of pack through the flyscreen/*_pack commands. */
+class FlyscreenPackEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this._packs = [];
+    this._selected = '';
+    this._builtin = false;
+    this._copiedFrom = '';
+    this._seq = 0;
+  }
+
+  /** Show this kind's packs, fetching a fresh list. */
+  async open(hass, kind) {
+    this._hass = hass;
+    if (this._kind !== kind) {
+      this._kind = kind;
+      this._render();
+      this._fill({ id: '', name: '' });
+    }
+    await this._loadList();
+  }
+
+  _el(id) {
+    return this.shadowRoot.getElementById(id);
+  }
+
+  _render() {
+    const info = PACK_KINDS[this._kind];
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host { display: block; }
+        .card { background: var(--card-background-color, #fff); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+        .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; align-items: center; }
+        input { flex: 1 1 180px; padding: 6px 8px; font: inherit; }
+        textarea { width: 100%; box-sizing: border-box; min-height: 180px; margin-bottom: 8px; font: 13px monospace; }
+        button { padding: 6px 12px; font: inherit; cursor: pointer; }
+        button.is-active { font-weight: 700; }
+        .label { font-weight: 600; display: block; margin-bottom: 4px; }
+        #status.is-error { color: var(--error-color, #b00020); }
+      </style>
+      <div class="card">
+        <span class="label">${info.title} (built-in &amp; /config/flyscreen/${info.plural}/)</span>
+        <div class="row">
+          <button id="new" type="button">+ New</button>
+          <button id="copy" type="button">Duplicate to customize</button>
+          <button id="delete" type="button">Delete</button>
+          <button id="save" type="button">Save</button>
+        </div>
+        <div id="status" role="status"></div>
+        <div id="list" class="row"></div>
+      </div>
+      <div class="card">
+        <div class="row">
+          <input id="id" type="text" maxlength="64" placeholder="ID (lowercase, e.g. space-explorer)" aria-label="ID">
+          <input id="name" type="text" maxlength="40" placeholder="Display name" aria-label="Name">
+        </div>
+        <div class="row">
+          <input id="description" type="text" maxlength="256" placeholder="Short description (optional)" aria-label="Description">
+        </div>
+        <span class="label">Settings (JSON)</span>
+        <textarea id="data" spellcheck="false" aria-label="Settings JSON"></textarea>
+        <span class="label">CSS (Chrome 44, local only, target body .${info.cssScope}&lt;id&gt;)</span>
+        <textarea id="css" spellcheck="false" aria-label="CSS"></textarea>
+      </div>`;
+    this._el('new').addEventListener('click', () => {
+      this._seq += 1;
+      this._selected = '';
+      this._builtin = false;
+      this._copiedFrom = '';
+      this._fill({ id: '', name: '', ...info.example });
+      this._say('');
+    });
+    this._el('copy').addEventListener('click', () => {
+      this._copiedFrom = this._selected;
+      this._selected = '';
+      this._builtin = false;
+      this._el('id').value = '';
+      this._el('name').value = `${this._el('name').value} copy`.slice(0, 40);
+      this._say('Choose a new ID, then save.');
+      this._sync();
+    });
+    this._el('delete').addEventListener('click', () => this._delete());
+    this._el('save').addEventListener('click', () => this._save());
+  }
+
+  _say(text, isError = false) {
+    const status = this._el('status');
+    status.textContent = text;
+    status.classList.toggle('is-error', isError);
+  }
+
+  _fill(pack) {
+    const data = { ...pack };
+    ['id', 'name', 'description', 'css', 'version', 'builtin'].forEach((key) => delete data[key]);
+    this._el('id').value = pack.id || '';
+    this._el('name').value = pack.name || '';
+    this._el('description').value = pack.description || '';
+    this._el('data').value = Object.keys(data).length ? JSON.stringify(data, null, 2) : '';
+    this._el('css').value = pack.css || '';
+    this._sync();
+  }
+
+  _sync() {
+    ['id', 'name', 'description', 'data', 'css'].forEach((id) => {
+      this._el(id).readOnly = this._builtin;
+    });
+    this._el('copy').hidden = !this._selected;
+    this._el('delete').disabled = !this._selected || this._builtin;
+    this._el('save').disabled = this._builtin;
+    this._el('list').replaceChildren(
+      ...this._packs.map((pack) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.textContent = pack.builtin ? `${pack.name} (built-in)` : pack.name;
+        chip.classList.toggle('is-active', pack.id === this._selected);
+        chip.addEventListener('click', () => this._select(pack.id));
+        return chip;
+      }),
+    );
+  }
+
+  async _call(action, extra) {
+    return this._hass.callWS({ type: `flyscreen/${action}`, kind: this._kind, ...extra });
+  }
+
+  async _loadList() {
+    try {
+      const res = await this._call('list_packs');
+      this._packs = Array.isArray(res.packs) ? res.packs : [];
+      this._sync();
+    } catch (err) {
+      this._say(err.message || 'Could not load the list.', true);
+    }
+  }
+
+  async _select(packId) {
+    this._seq += 1;
+    const seq = this._seq;
+    try {
+      const pack = await this._call('get_pack', { pack_id: packId });
+      if (seq !== this._seq) return;
+      this._selected = pack.id;
+      this._builtin = !!pack.builtin;
+      this._copiedFrom = '';
+      this._fill(pack);
+      this._say(this._builtin ? 'Built-in (read-only). Duplicate it to make your own.' : '');
+    } catch (err) {
+      this._say(err.message || 'Could not load it.', true);
+    }
+  }
+
+  async _save() {
+    const packId = this._el('id').value.trim();
+    const name = this._el('name').value.trim();
+    if (!packId || !name) {
+      this._say('ID and name are required.', true);
+      return;
+    }
+    let css = this._el('css').value;
+    if (this._copiedFrom) {
+      const scope = PACK_KINDS[this._kind].cssScope;
+      css = css.replace(new RegExp(`${scope}${this._copiedFrom}(?![a-z0-9_-])`, 'g'), () => `${scope}${packId}`);
+    }
+    try {
+      const res = await this._call('save_pack', {
+        pack_id: packId,
+        name,
+        description: this._el('description').value,
+        data: this._el('data').value,
+        css,
+      });
+      await this._loadList();
+      await this._select(packId);
+      const warnings = res.saved?.warnings || [];
+      this._say(warnings.length ? `Saved with warnings: ${warnings.join('; ')}` : 'Saved.');
+    } catch (err) {
+      this._say(err.message || 'Could not save.', true);
+    }
+  }
+
+  async _delete() {
+    const packId = this._selected;
+    if (!packId || this._builtin || !window.confirm(`Delete ${packId}?`)) return;
+    try {
+      await this._call('delete_pack', { pack_id: packId });
+      this._selected = '';
+      this._fill({ id: '', name: '' });
+      await this._loadList();
+      this._say('Deleted.');
+    } catch (err) {
+      this._say(err.message || 'Could not delete.', true);
+    }
+  }
+}
+
+if (!customElements.get('flyscreen-pack-editor')) {
+  customElements.define('flyscreen-pack-editor', FlyscreenPackEditor);
 }
 
 if (!customElements.get('flyscreen-preview-panel')) {

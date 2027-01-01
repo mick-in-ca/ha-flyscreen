@@ -29,6 +29,7 @@ from custom_components.flyscreen.overlay import (
     save_overlay_sync,
     save_widget_sync,
 )
+from custom_components.flyscreen.packs import KINDS
 from custom_components.flyscreen.pairing import hash_key
 from custom_components.flyscreen.services import (
     SERVICE_BIND_DASHBOARD,
@@ -398,6 +399,8 @@ def test_services_yaml_matches_registered_services():
         SERVICE_DELETE_THEME,
         SERVICE_INSPECT,
         SERVICE_EXPORT_RECIPE,
+        *(f"{verb}_{kind.name}" for kind in KINDS.values() for verb in ("get", "save", "delete")),
+        *(f"list_{kind.plural}" for kind in KINDS.values()),
     }
     assert set(parsed) == expected
 
