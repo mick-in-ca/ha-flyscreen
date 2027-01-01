@@ -40,6 +40,36 @@
       "paired_again": "This panel was already added. It has been paired again and is ready to use."
     }
   },
+  "config_subentries": {
+    "widget_page": {
+      "initiate_flow": {
+        "user": "Add widget page",
+        "reconfigure": "Edit widget page"
+      },
+      "entry_type": "Widget page",
+      "step": {
+        "user": {
+          "title": "Add widget page",
+          "data": {
+            "widget": "Widget"
+          }
+        },
+        "settings": {
+          "title": "Widget page",
+          "description": "Saving lets this page use: {access}, and the entities you pick.",
+          "data": {
+            "title": "Page name"
+          }
+        }
+      },
+      "abort": {
+        "no_widgets": "No widgets are installed. Add one under Custom widgets on the Flyscreen page first.",
+        "too_many_pages": "This panel already has the most widget pages it can show.",
+        "widget_missing": "This page's widget is no longer installed.",
+        "reconfigure_successful": "Saved."
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "load": { "name": "Load time" },
