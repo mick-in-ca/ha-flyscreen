@@ -28,6 +28,7 @@ from .overlay import (
     async_save_widget,
 )
 from .packs import KINDS, PackKind, PackSourceError, delete_pack, list_packs, read_pack, save_pack
+from .signing import sign_slots
 from .themes import (
     ThemeSourceError,
     async_delete_theme,
@@ -237,7 +238,7 @@ def _register_art_services(hass: HomeAssistant) -> None:
 
     async def handle_list(call: ServiceCall) -> ServiceResponse:
         await _async_require_admin(hass, call)
-        return {"slots": await _run(list_art)}
+        return {"slots": sign_slots(hass, await _run(list_art))}
 
     async def handle_save(call: ServiceCall) -> ServiceResponse:
         await _async_require_admin(hass, call)

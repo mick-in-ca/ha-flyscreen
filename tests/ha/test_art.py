@@ -78,7 +78,9 @@ def test_list_art_names_every_declared_slot(tmp_path):
     assert ("occasion-xmas", "banner") in slots
 
 
-async def test_uploaded_art_reaches_panel_and_is_served(hass, entry, tmp_path, hass_admin_user, hass_client_no_auth):
+async def test_uploaded_art_reaches_panel_and_is_served(
+    hass, entry, tmp_path, hass_admin_user, hass_client_no_auth, hass_client
+):
     """Saving through the service updates the welcome payload, the CSS and the image route."""
     hass.config.config_dir = str(tmp_path)
     admin = Context(user_id=hass_admin_user.id)
@@ -98,8 +100,14 @@ async def test_uploaded_art_reaches_panel_and_is_served(hass, entry, tmp_path, h
     assert response.status == 200
     assert await response.read() == PNG
     assert "max-age" in response.headers["Cache-Control"]
-    assert (await client.get(url.split("?")[0])).headers["Cache-Control"] == "no-cache"
-    assert (await client.get("/flyscreen/art/occasion-xmas/missing.png")).status == 404
+    assert "authSig=" in url
+    # Neither the bare path nor another file's signature opens it.
+    assert (await client.get(url.split("?")[0])).status == 401
+    assert (await client.get(url.replace("banner.png", "other.png"))).status == 401
+    logged_in = await hass_client()
+    assert (await logged_in.get(url.split("?")[0])).headers["Cache-Control"] == "no-cache"
+    assert (await logged_in.get("/flyscreen/art/occasion-xmas/missing.png")).status == 404
+    assert panel.welcome_payload()["art"]["occasion-xmas"]["banner"] == url
 
     await hass.services.async_call(
         DOMAIN, "delete_art", {"pack": "occasion-xmas", "slot": "banner"}, blocking=True, context=admin

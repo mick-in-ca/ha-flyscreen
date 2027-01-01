@@ -239,7 +239,7 @@ def test_save_theme_rolls_back_on_write_failure(tmp_path, monkeypatch):
 
 
 async def test_theme_services_select_live_push_http_and_fallback(
-    hass, entry, tmp_path, hass_admin_user, hass_client_no_auth
+    hass, entry, tmp_path, hass_admin_user, hass_client_no_auth, hass_client
 ):
     """Admin services manage custom themes, update select options, push live, serve CSS, and fall back on delete."""
     hass.config.config_dir = str(tmp_path)
@@ -303,13 +303,16 @@ async def test_theme_services_select_live_push_http_and_fallback(
     assert "#fff3e0" in switched["theme_css"]
 
     # /flyscreen/themes/<id>.css serves validated custom theme CSS and 404s for built-in/missing.
-    css_resp = await client.get("/flyscreen/themes/sunset-comic.css")
+    signed = {item["id"]: item.get("url") for item in switched["available_themes"]}["sunset-comic"]
+    assert (await client.get("/flyscreen/themes/sunset-comic.css")).status == 401
+    css_resp = await client.get(signed)
     assert css_resp.status == 200
     assert css_resp.headers["Cache-Control"] == "no-cache"
     assert css_resp.headers["X-Content-Type-Options"] == "nosniff"
     assert "#fff3e0" in await css_resp.text()
-    assert (await client.get("/flyscreen/themes/comic.css")).status == 404
-    assert (await client.get("/flyscreen/themes/does-not-exist.css")).status == 404
+    logged_in = await hass_client()
+    assert (await logged_in.get("/flyscreen/themes/comic.css")).status == 404
+    assert (await logged_in.get("/flyscreen/themes/does-not-exist.css")).status == 404
 
     # List & get services return the custom theme.
     list_res = await hass.services.async_call(
@@ -363,7 +366,7 @@ async def test_theme_services_select_live_push_http_and_fallback(
     select_state_after = hass.states.get(theme_entity_id)
     assert select_state_after.state == "minimal"
     assert "sunset-comic" not in select_state_after.attributes["options"]
-    assert (await client.get("/flyscreen/themes/sunset-comic.css")).status == 404
+    assert (await client.get(signed)).status == 404
 
     # Attempting to delete a built-in theme raises ServiceValidationError.
     with pytest.raises(ServiceValidationError):

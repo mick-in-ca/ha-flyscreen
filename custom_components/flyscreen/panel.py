@@ -100,6 +100,7 @@ from .const import (
 from .layout import async_load_layout, async_save_layout, default_layout, resolve_tile_names
 from .overlay import WIDGET_NAME_RE, apply_overlay, async_load_overlay, export_recipe
 from .packs import CHARACTER, OCCASION, active_occasion, apply_characters, async_load_catalog, occasion_entities
+from .signing import async_signed
 from .themes import async_load_theme_catalog, builtin_themes_catalog, is_valid_theme_id
 from .trends import async_fetch_trends
 
@@ -709,16 +710,23 @@ class Panel:
 
     def available_themes_summary(self) -> list[dict[str, Any]]:
         """Return compact metadata for every built-in and custom theme."""
-        return [
-            {
+        summary = []
+        for item in self._theme_catalog.values():
+            builtin = bool(item.get("builtin", item["id"] in BUILTIN_THEMES))
+            entry = {
                 "id": item["id"],
                 "name": item["name"],
                 "version": int(item.get("version", 1)),
                 "base": str(item.get("base", "none")),
-                "builtin": bool(item.get("builtin", item["id"] in BUILTIN_THEMES)),
+                "builtin": builtin,
             }
-            for item in self._theme_catalog.values()
-        ]
+            if not builtin:
+                entry["url"] = async_signed(self.hass, f"/flyscreen/themes/{item['id']}.css")
+            summary.append(entry)
+        return summary
+
+    def _art_urls(self, pack: str) -> dict[str, str]:
+        return {slot: async_signed(self.hass, url) for slot, url in self._art.get(pack, {}).items()}
 
     def custom_theme_css_info(self, theme_id: str) -> tuple[int, str] | None:
         """Return (catalog_revision, css) for an installed custom theme, or None."""
@@ -728,7 +736,7 @@ class Panel:
         return (self._theme_catalog_rev, self._with_art(str(item.get("css", "")), f"theme-{theme_id}"))
 
     def _with_art(self, css: str, pack: str) -> str:
-        return apply_art(css, self._art.get(pack, {}))
+        return apply_art(css, self._art_urls(pack))
 
     def _active_theme_entry(self) -> dict[str, Any]:
         theme_id = self.settings[CONF_THEME]
@@ -1030,6 +1038,10 @@ class Panel:
             self._async_notify()
 
     @callback
+    def _async_resign_tick(self, _now: Any) -> None:
+        self._broadcast(self.welcome_payload())
+
+    @callback
     def async_start(self) -> CALLBACK_TYPE:
         """Follow panel entities, widget entities, dashboard updates, wake sensor, sun, date and trends."""
         self._started = True
@@ -1041,8 +1053,11 @@ class Panel:
         self._subscribe_sun()
         self._subscribe_season()
         self._subscribe_trends()
+        # Pages stay open for weeks, so hand them new signatures before the old ones expire.
+        unsub_resign = async_track_time_change(self.hass, self._async_resign_tick, hour=3, minute=0, second=0)
 
         def stop() -> None:
+            unsub_resign()
             self._started = False
             self._dashboard_generation += 1
             self._trends_generation += 1
@@ -1223,7 +1238,11 @@ class Panel:
             else self._compiled_views
         )
         merged_views = self._merged_views(base_views, layout_payload.get("tiles", []))
-        merged_views, character_css = apply_characters(merged_views, self._characters)
+        characters = {
+            key: {**pack, "css": self._with_art(pack["css"], f"character-{key}")}
+            for key, pack in self._characters.items()
+        }
+        merged_views, character_css = apply_characters(merged_views, characters)
         if merged_views:
             layout_payload["views"] = merged_views
         payload: dict[str, Any] = {
@@ -1239,11 +1258,15 @@ class Panel:
         if theme_css:
             payload["theme_css"] = theme_css
         if self._art:
-            payload["art"] = copy.deepcopy(self._art)
+            payload["art"] = {pack: self._art_urls(pack) for pack in self._art}
         if self._trends:
             payload["trends"] = dict(self._trends)
         if self._custom_css:
             payload["custom_css"] = self._custom_css
+        if self._widget_scripts:
+            payload["widget_urls"] = {
+                name: async_signed(self.hass, f"/flyscreen/widgets/{name}.js") for name in self._widget_scripts
+            }
         if self._widget_entities:
             payload["widget_states"] = self._widget_states()
         widget_css = "\n".join(css for css in (self._widget_css, character_css) if css)
@@ -1349,10 +1372,7 @@ class Panel:
         except Exception as err:
             _LOGGER.warning("Could not load Flyscreen characters and occasions for %s: %s", self.entry.title, err)
             return False
-        self._characters = {
-            key: {**pack, "css": apply_art(pack["css"], art.get(f"character-{key}", {}))}
-            for key, pack in characters.items()
-        }
+        self._characters = characters
         self._occasions, self._art = occasions, art
         if self._started:
             self._subscribe_season()
