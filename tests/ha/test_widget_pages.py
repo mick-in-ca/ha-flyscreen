@@ -9,12 +9,8 @@ import pytest
 import voluptuous as vol
 from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER
 
-<<<<<<< HEAD
-from custom_components.flyscreen.overlay import WIDGET_MANIFEST_SCHEMA
-from custom_components.flyscreen.preview import _panel_summary
-=======
 from custom_components.flyscreen.overlay import WIDGET_MANIFEST_SCHEMA, _load_overlay_and_widgets_sync
->>>>>>> feat/make-theme-character
+from custom_components.flyscreen.preview import _panel_summary
 
 MANIFEST = {
     "name": "Star chart",

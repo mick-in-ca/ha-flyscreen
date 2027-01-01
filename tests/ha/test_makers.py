@@ -41,7 +41,6 @@ async def test_making_a_theme_and_a_character_uses_them(hass, entry, tmp_path, m
     assert '"Captain"' in Path(hass.config.path("flyscreen", "characters", "cadet.json")).read_text()
 
 
-<<<<<<< HEAD
 async def test_menu_entry_is_set_from_the_configure_dialog(hass, entry):
     """The menu dialog stores the choices and refuses an icon Home Assistant cannot draw."""
     configure = hass.config_entries.options.async_configure
@@ -52,7 +51,8 @@ async def test_menu_entry_is_set_from_the_configure_dialog(hass, entry):
     assert flow["type"] == "create_entry"
     sidebar = entry.runtime_data.sidebar_config
     assert (sidebar["enabled"], sidebar["admin_only"], sidebar["title"]) == (True, False, "Hall")
-=======
+
+
 async def test_dark_accent_blank_name_and_failed_save(hass, entry, tmp_path, monkeypatch):
     """White text goes on a dark accent, and each refusal says why without writing a pack."""
     monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
@@ -75,4 +75,3 @@ async def test_configure_needs_a_loaded_panel(hass, entry):
     await hass.config_entries.async_unload(entry.entry_id)
     flow = await hass.config_entries.options.async_init(entry.entry_id)
     assert flow["reason"] == "not_loaded"
->>>>>>> feat/make-theme-character

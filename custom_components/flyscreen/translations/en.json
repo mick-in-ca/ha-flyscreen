@@ -122,11 +122,8 @@
     },
     "error": {
       "save_failed": "That could not be saved. Try a different name.",
-<<<<<<< HEAD
-      "menu_invalid": "Use a name of at most 40 characters and an icon such as mdi:tablet-dashboard."
-=======
+      "menu_invalid": "Use a name of at most 40 characters and an icon such as mdi:tablet-dashboard.",
       "empty_name": "Give it a name."
->>>>>>> feat/make-theme-character
     },
     "abort": {
       "not_loaded": "The panel is not loaded."

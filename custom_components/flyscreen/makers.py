@@ -65,7 +65,6 @@ _CHARACTER_SCHEMA = vol.Schema(
 )
 
 
-<<<<<<< HEAD
 _MENU_SCHEMA = vol.Schema(
     {
         vol.Required("enabled", default=False): BooleanSelector(),
@@ -74,10 +73,9 @@ _MENU_SCHEMA = vol.Schema(
         vol.Optional("icon"): IconSelector(),
     }
 )
-=======
+
 # Held from picking a free ID until its files exist, so two dialogs cannot pick the same one.
 _SAVE_LOCK = asyncio.Lock()
->>>>>>> feat/make-theme-character
 
 
 def _hex(rgb: list[int]) -> str:
