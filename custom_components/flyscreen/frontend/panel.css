@@ -33,6 +33,38 @@ body.has-view-nav { padding-bottom: 76px; }
   font-size: 16px;
   opacity: 0.78;
 }
+
+/* Shared widget classes: themes style these, so widget CSS keeps only layout and artwork. */
+.fs-card { padding: 12px; }
+.fs-title { font-size: 26px; font-weight: 800; }
+.fs-heading {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin: 0 0 10px 0;
+}
+.fs-btn {
+  min-height: 48px;
+  padding: 8px 12px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 1px solid currentColor;
+  cursor: pointer;
+}
+.fs-btn:disabled { opacity: 0.55; }
+.fs-btn.is-on,
+.fs-btn.is-active { box-shadow: inset 0 0 0 2px currentColor; }
+.fs-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px solid currentColor;
+}
+.fs-muted { opacity: 0.7; }
+.fs-bar { display: block; height: 14px; border: 1px solid currentColor; overflow: hidden; }
+.fs-bar-fill { display: block; width: 0; height: 100%; background: currentColor; }
 .section-col {
   width: 50%;
   padding: 6px;
@@ -1393,6 +1425,83 @@ body.theme-comic.mode-dark .view-nav-btn.is-active {
   color: #1a1a1a;
   box-shadow: 1px 1px 0 #0d0e11;
 }
+
+/* Shared widget classes per built-in theme. */
+body.theme-minimal .fs-card {
+  background: #16191e;
+  border: 1px solid #262b33;
+  border-radius: 12px;
+}
+body.theme-minimal .fs-heading { color: #a6adb8; }
+body.theme-minimal .fs-btn {
+  color: #f1efe8;
+  background: #1c1f24;
+  border: 1px solid #2c313a;
+  border-radius: 10px;
+}
+body.theme-minimal .fs-btn.is-on,
+body.theme-minimal .fs-btn.is-active,
+body.theme-minimal .fs-badge {
+  box-shadow: none;
+  background: #ffb81c;
+  border-color: #ffb81c;
+  color: #111315;
+}
+body.theme-minimal .fs-badge { border-radius: 8px; }
+body.theme-minimal .fs-bar { border-color: #2c313a; border-radius: 7px; background: #1c1f24; }
+body.theme-minimal .fs-bar-fill { background: #38bdf8; }
+body.theme-minimal.mode-light .fs-card,
+body.theme-minimal.mode-light .fs-btn,
+body.theme-minimal.mode-light .fs-bar {
+  background: #ffffff;
+  border-color: #d6dae2;
+}
+body.theme-minimal.mode-light .fs-btn { color: #14171c; }
+body.theme-minimal.mode-light .fs-heading { color: #475569; }
+body.theme-minimal.mode-light .fs-btn.is-on,
+body.theme-minimal.mode-light .fs-btn.is-active {
+  color: #111315;
+  background: #ffb81c;
+  border-color: #ffb81c;
+}
+
+body.theme-comic .fs-card {
+  background: #fffdf6;
+  color: #1a1a1a;
+  border: 3px solid #1a1a1a;
+  border-radius: 4px;
+  box-shadow: 4px 4px 0 #1a1a1a;
+}
+body.theme-comic .fs-title { text-transform: uppercase; letter-spacing: 0.03em; }
+body.theme-comic .fs-heading {
+  display: inline-block;
+  padding: 3px 10px;
+  background: #ffd23f;
+  color: #1a1a1a;
+  border: 2px solid #1a1a1a;
+  border-radius: 2px;
+  box-shadow: 2px 2px 0 #1a1a1a;
+  font-weight: 800;
+}
+body.theme-comic .fs-btn {
+  background: #ffffff;
+  color: #1a1a1a;
+  border: 2.5px solid #1a1a1a;
+  border-radius: 4px;
+  box-shadow: 3px 3px 0 #1a1a1a;
+}
+body.theme-comic .fs-btn.is-on,
+body.theme-comic .fs-btn.is-active { background: #9fd3f0; }
+body.theme-comic .fs-badge {
+  background: #ffd23f;
+  color: #1a1a1a;
+  border: 2px solid #1a1a1a;
+  border-radius: 10px;
+  font-weight: 800;
+}
+body.theme-comic .fs-muted { color: #6b6355; font-style: italic; opacity: 1; }
+body.theme-comic .fs-bar { border: 2px solid #1a1a1a; border-radius: 7px; background: #ffffff; }
+body.theme-comic .fs-bar-fill { background: #2f7fd1; }
 
 @media (max-width: 1024px) {
   .cols-3 .section-col,
