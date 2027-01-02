@@ -906,12 +906,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
         base: v.base,
         css: [
           `${at} { background: ${v.background}; color: ${v.text}; }`,
-          `${at} .tile, ${at} .chip, ${at} .fs-card, ${at} .view-nav-btn, ${at} .pop-btn, ${at} .pop-close, `
+          `${at} .tile, ${at} .chip, ${at} .fs-card, ${at} .fs-btn, ${at} .view-nav-btn, ${at} .pop-btn, ${at} .pop-close, `
             + `${at} .drawer-btn { background: ${v.card}; color: ${v.text}; }`,
           `${at} .tile .state { color: ${v.text}; }`,
           `${at} .section, ${at} .view-nav, ${at} .pop, ${at} .drawer { background: ${v.background}; color: ${v.text}; }`,
           `${at} .tile-icon { background: transparent; color: inherit; }`,
-          `${at} .tile.is-on, ${at} .chip.is-on, ${at} .view-nav-btn.is-active { background: ${v.accent}; `
+          `${at} .tile.is-on, ${at} .chip.is-on, ${at} .fs-btn.is-on, ${at} .view-nav-btn.is-active { background: ${v.accent}; `
             + `border-color: ${v.accent}; color: ${readableOn(v.accent)}; }`,
           `${at} .tile.is-on .state { color: ${readableOn(v.accent)}; }`,
         ].join('\n'),

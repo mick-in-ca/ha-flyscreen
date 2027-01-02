@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "Checklist",
-  "description": "Things to tick off, one input_boolean each.",
+  "description": "Things to tick off. Each item is a Toggle helper from Home Assistant.",
   "services": ["input_boolean.turn_on", "input_boolean.turn_off"],
   "settings": [{"key": "items", "type": "toggles", "label": "Items"}]
 }
