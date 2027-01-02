@@ -343,8 +343,14 @@ def _unique_custom_pages(value: Any) -> list[dict[str, Any]]:
     return result
 
 
+def _renamed_widget_views(_value: Any) -> None:
+    """Reject the old key with the fix, not just "extra keys not allowed"."""
+    raise vol.Invalid("widget_views is now custom_pages, and widget: inside it is now page_type:")
+
+
 OVERLAY_SCHEMA = vol.Schema(
     {
+        vol.Optional("widget_views"): _renamed_widget_views,
         vol.Required("version"): vol.All(_strict_int, vol.In((1,))),
         vol.Optional("theme"): _valid_page_type_name,
         vol.Optional("css"): _clean_text(256),
