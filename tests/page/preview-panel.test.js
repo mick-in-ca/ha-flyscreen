@@ -287,10 +287,8 @@ test('preview panel Themes tab inspects built-in themes, duplicates, saves/delet
   el.shadowRoot.getElementById('theme-save-btn').click();
   await new Promise((resolve) => { setTimeout(resolve, 10); });
 
-  // Appearance sidebar immediately shows the new custom theme button.
-  const customSidebarBtn = el.shadowRoot.getElementById('theme-my-comic');
-  assert.ok(customSidebarBtn, 'sidebar renders button for newly saved custom theme');
-  customSidebarBtn.click();
+  // The newly saved theme is selected and can be put straight on the tablet.
+  el.shadowRoot.getElementById('theme-apply-btn').click();
   await new Promise((resolve) => { setTimeout(resolve, 10); });
   assert.ok(wsCalls.some((c) => c.type === 'flyscreen/set_appearance' && c.theme === 'my-comic'));
 
@@ -301,10 +299,9 @@ test('preview panel Themes tab inspects built-in themes, duplicates, saves/delet
   await new Promise((resolve) => { setTimeout(resolve, 10); });
   assert.equal(el.shadowRoot.getElementById('theme-css-input').value, 'body.theme-my-comic { background: #fafafa; }');
 
-  // Delete custom theme removes it from sidebar and clears editor.
+  // Delete custom theme clears the editor.
   el.shadowRoot.getElementById('theme-delete-btn').click();
   await new Promise((resolve) => { setTimeout(resolve, 10); });
-  assert.equal(el.shadowRoot.getElementById('theme-my-comic'), null);
   assert.equal(el.shadowRoot.getElementById('theme-id-input').value, '');
 });
 
@@ -415,4 +412,117 @@ test('art upload cuts the magenta backdrop out and trims to the subject', () => 
   const photo = picture([[blue, blue], [blue, blue]]);
   assert.equal(win.cutOut(photo, 2, 2), null);
   assert.deepEqual(Array.from(photo.slice(0, 4)), blue);
+});
+
+test('flyscreen page lists pages and links to where Home Assistant keeps settings', async () => {
+  const win = bootPreview();
+  const el = win.document.createElement('flyscreen-preview-panel');
+  const panel = {
+    entry_id: 'entry-1',
+    device_id: 'device-1',
+    dialog_paths: ['jobs'],
+    title: 'Hall panel',
+    connected: true,
+    dashboard: 'wall-panel',
+    viewport: { width: 1280, height: 800 },
+    layout: {
+      version: 1,
+      theme: 'minimal',
+      tiles: [],
+      views: [
+        { path: 'home', title: 'Home' },
+        { path: 'jobs', title: 'Jobs', widget: 'star-chart' },
+        { path: 'yaml', title: 'Hand written', widget: 'clock' },
+      ],
+    },
+    settings: {},
+    states: {},
+  };
+  el.hass = {
+    connection: { subscribeEvents: async () => () => {} },
+    states: {},
+    callWS: async (msg) => {
+      if (msg.type === 'flyscreen/panels') return { panels: [panel] };
+      if (msg.type === 'flyscreen/dashboards') return { dashboards: [{ url_path: 'wall-panel', title: 'Wall Panel' }] };
+      if (msg.type.startsWith('flyscreen/list')) return { packs: [], widgets: [], themes: [] };
+      if (msg.type === 'flyscreen/inspect') return { diagnostics: {}, allowlist: {} };
+      return panel;
+    },
+  };
+  win.document.body.appendChild(el);
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  const byId = (id) => el.shadowRoot.getElementById(id);
+
+  const rows = [...byId('page-list').children].map((row) => [
+    row.querySelector('span').textContent,
+    row.querySelector('a')?.getAttribute('href') ?? null,
+  ]);
+  assert.deepEqual(rows, [
+    ['Home', '/wall-panel?edit=1'],
+    ['Jobs', '/config/integrations/integration/flyscreen'],
+    ['Hand written', null],
+  ]);
+  assert.equal(byId('device-link').getAttribute('href'), '/config/devices/device/device-1');
+
+  byId('mode-inspect').click();
+  assert.equal(byId('sidebar').hidden, true);
+  assert.equal(byId('back-bar').hidden, false);
+  byId('mode-preview').click();
+  assert.equal(byId('sidebar').hidden, false);
+});
+
+test('settings page reverts a failed save, closes its menu and keeps the preview tappable', async () => {
+  const win = bootPreview();
+  const el = win.document.createElement('flyscreen-preview-panel');
+  el.narrow = true;
+  const panel = {
+    entry_id: 'entry-1',
+    title: 'Hall panel',
+    connected: false,
+    viewport: { width: 1280, height: 800 },
+    layout: { version: 1, theme: 'minimal', tiles: [] },
+    settings: { brightness: 80 },
+    states: {},
+    sidebar: { enabled: false },
+  };
+  el.hass = {
+    connection: { subscribeEvents: async () => () => {} },
+    states: {},
+    callWS: async (msg) => {
+      if (msg.type === 'flyscreen/panels') return { panels: [panel] };
+      if (msg.type === 'flyscreen/dashboards') return { dashboards: [] };
+      if (msg.type === 'flyscreen/inspect') return { diagnostics: { imported_count: 0 }, allowlist: {} };
+      throw new Error('Nope');
+    },
+  };
+  win.document.body.appendChild(el);
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  const byId = (id) => el.shadowRoot.getElementById(id);
+  const posted = [];
+  Object.defineProperty(byId('frame'), 'contentWindow', { value: { postMessage: (msg) => posted.push(msg) } });
+  el._iframeReady = true;
+  el._pushPreview();
+  assert.equal(posted[0].interactive, true);
+
+  let toggled = 0;
+  el.addEventListener('hass-toggle-menu', () => { toggled += 1; });
+  assert.equal(byId('ha-menu-btn').hidden, false);
+  byId('ha-menu-btn').click();
+  assert.equal(toggled, 1);
+
+  byId('dashboard-select').focus();
+  byId('dashboard-select').dispatchEvent(new win.Event('change'));
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.equal(byId('notice').textContent, 'Nope');
+
+  byId('menu-btn').click();
+  byId('meta').click();
+  assert.equal(byId('menu').hidden, true);
+  byId('menu-btn').click();
+  byId('menu').dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(byId('menu').hidden, true);
+
+  byId('mode-inspect').click();
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.doesNotMatch(byId('inspect').textContent, /Compiled tiles/);
 });

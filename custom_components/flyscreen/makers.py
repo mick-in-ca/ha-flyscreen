@@ -1,6 +1,6 @@
-"""The panel's Configure dialog: make a theme or a character from a name and a few choices.
+"""The panel's Configure dialog: the Home Assistant menu entry, and making a theme or character.
 
-Both produce ordinary packs under /config/flyscreen/, which the full editors can refine.
+Themes and characters are ordinary packs under /config/flyscreen/, which the full editors can refine.
 """
 
 import asyncio
@@ -10,7 +10,9 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState, ConfigFlowResult, OptionsFlow
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     ColorRGBSelector,
+    IconSelector,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -18,9 +20,19 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import slugify
 
-from .const import CONF_CHARACTER, CONF_THEME
+from .const import (
+    CONF_CHARACTER,
+    CONF_SIDEBAR_ADMIN_ONLY,
+    CONF_SIDEBAR_ENABLED,
+    CONF_SIDEBAR_ICON,
+    CONF_SIDEBAR_TITLE,
+    CONF_THEME,
+    DEFAULT_SIDEBAR_ICON,
+)
 from .layout import LAYOUT_DIR
 from .packs import CHARACTER, save_pack
+from .panel import SIDEBAR_ICON_RE
+from .preview import async_sync_sidebar_panel
 from .services import async_reload_all_panel_packs, async_reload_all_panel_themes
 from .themes import async_save_theme
 
@@ -52,6 +64,15 @@ _CHARACTER_SCHEMA = vol.Schema(
     }
 )
 
+
+_MENU_SCHEMA = vol.Schema(
+    {
+        vol.Required("enabled", default=False): BooleanSelector(),
+        vol.Required("admin_only", default=True): BooleanSelector(),
+        vol.Optional("title"): TextSelector(),
+        vol.Optional("icon"): IconSelector(),
+    }
+)
 
 # Held from picking a free ID until its files exist, so two dialogs cannot pick the same one.
 _SAVE_LOCK = asyncio.Lock()
@@ -106,13 +127,13 @@ def _words(text: str) -> list[str]:
 
 
 class MakerFlow(OptionsFlow):
-    """Makes a theme or character and puts it on this panel."""
+    """Makes a theme or character for this panel, or changes its entry in the Home Assistant menu."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Ask what to make."""
+        """Ask what to change."""
         if self.config_entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="not_loaded")
-        return self.async_show_menu(step_id="init", menu_options=["theme", "character"])
+        return self.async_show_menu(step_id="init", menu_options=["theme", "character", "menu"])
 
     async def async_step_theme(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Make a theme from a name, a starting point and four colours."""
@@ -179,6 +200,32 @@ class MakerFlow(OptionsFlow):
             step_id="character",
             description_placeholders={"placeholder": "{name}"},
             data_schema=self.add_suggested_values_to_schema(_CHARACTER_SCHEMA, user_input),
+            errors=errors,
+        )
+
+    async def async_step_menu(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show or hide the panel in Home Assistant's left menu."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            icon = user_input.get("icon") or DEFAULT_SIDEBAR_ICON
+            title = (user_input.get("title") or "").strip()
+            if not SIDEBAR_ICON_RE.fullmatch(icon) or len(title) > 40:
+                errors["base"] = "menu_invalid"
+            else:
+                options = {
+                    **self.config_entry.options,
+                    CONF_SIDEBAR_ENABLED: user_input["enabled"],
+                    CONF_SIDEBAR_ADMIN_ONLY: user_input["admin_only"],
+                    CONF_SIDEBAR_TITLE: title,
+                    CONF_SIDEBAR_ICON: icon,
+                }
+                self.hass.config_entries.async_update_entry(self.config_entry, options=options)
+                await async_sync_sidebar_panel(self.hass, self.config_entry)
+                return self.async_create_entry(data=options)
+        sidebar = self.config_entry.runtime_data.sidebar_config
+        return self.async_show_form(
+            step_id="menu",
+            data_schema=self.add_suggested_values_to_schema(_MENU_SCHEMA, user_input or sidebar),
             errors=errors,
         )
 

@@ -11,6 +11,7 @@ from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.loader import async_get_integration
 from homeassistant.util.hass_dict import HassKey
 
@@ -55,6 +56,7 @@ from .themes import (
     async_save_theme,
     valid_theme_id,
 )
+from .widget_pages import subentry_widget_views
 
 DATA_PREVIEW: HassKey[bool] = HassKey("flyscreen_preview_setup")
 _BIND_ERROR_MESSAGES: dict[str, str] = {
@@ -120,8 +122,11 @@ def _filter_views_for_read(
 
 def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
     welcome = panel.welcome_payload()
+    devices = dr.async_entries_for_config_entry(dr.async_get(panel.hass), panel.entry.entry_id)
     return {
         "entry_id": entry_id,
+        "device_id": devices[0].id if devices else None,
+        "dialog_paths": [view["path"] for view in subentry_widget_views(panel.entry)],
         "title": title,
         "connected": panel.connected,
         "dashboard": panel.dashboard,

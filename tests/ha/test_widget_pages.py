@@ -10,6 +10,7 @@ import voluptuous as vol
 from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER
 
 from custom_components.flyscreen.overlay import WIDGET_MANIFEST_SCHEMA, _load_overlay_and_widgets_sync
+from custom_components.flyscreen.preview import _panel_summary
 
 MANIFEST = {
     "name": "Star chart",
@@ -77,6 +78,10 @@ async def test_dialog_adds_changes_and_removes_a_page(hass, entry, widgets):
     (changed,) = entry.subentries.values()
     assert changed.data["config"] == {}
     assert changed.data["allow"] == {"entities": [], "services": ["input_boolean.turn_on"]}
+
+    summary = _panel_summary(entry.entry_id, entry.title, panel)
+    assert summary["dialog_paths"] == ["my_jobs"]
+    assert summary["device_id"]
 
     hass.config_entries.async_remove_subentry(entry, subentry.subentry_id)
     await hass.async_block_till_done()

@@ -6,8 +6,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._panels = [];
     this._dashboards = [];
     this._selectedId = null;
-    this._mode = 'preview'; // 'preview' | 'dashboard' | 'overlay' | 'themes' | 'widgets' | 'inspect'
-    this._matchTablet = false;
+    this._mode = 'preview'; // 'preview' is the settings page; any other value is one advanced editor
+    this._menuOpen = false;
+    this._narrow = false;
     this._inspectData = null;
     this._inspectError = '';
     this._inspectLoading = false;
@@ -43,8 +44,6 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._recipeSeq = 0;
     this._recipeNotice = '';
     this._bindInFlight = false;
-    this._sidebarDirty = false;
-    this._sidebarSaving = false;
     this._unsubStates = null;
     this._unsubLovelace = null;
     this._disconnected = false;
@@ -70,6 +69,13 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._subscribeStates();
       this._subscribeLovelace();
     }
+  }
+
+  /** @param {boolean} value Whether Home Assistant has hidden its own menu, so the page must offer one. */
+  set narrow(value) {
+    this._narrow = Boolean(value);
+    const button = this.shadowRoot.getElementById('ha-menu-btn');
+    if (button) button.hidden = !this._narrow;
   }
 
   disconnectedCallback() {
@@ -365,7 +371,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (event.origin !== window.location.origin) return;
     if (!frame || event.source !== frame.contentWindow) return;
     if (!event.data) return;
-    if (this._mode !== 'dashboard') return;
+    if (this._mode !== 'preview') return;
     const panel = this._selectedPanel();
     if (!panel) return;
 
@@ -440,8 +446,10 @@ class FlyscreenPreviewPanel extends HTMLElement {
       return;
     }
     if (empty) empty.hidden = true;
-    const inStage = this._mode === 'preview' || this._mode === 'dashboard';
+    const inStage = this._mode === 'preview';
     if (stage) stage.hidden = !inStage;
+    const previewCol = this.shadowRoot.getElementById('preview-col');
+    if (previewCol) previewCol.hidden = !inStage;
     if (inspect) inspect.hidden = this._mode !== 'inspect';
     if (overlayPane) overlayPane.hidden = this._mode !== 'overlay';
     if (themesPane) themesPane.hidden = this._mode !== 'themes';
@@ -455,7 +463,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       frame.contentWindow.postMessage(
         {
           type: 'flyscreen-preview',
-          interactive: this._mode === 'dashboard',
+          interactive: true,
           layout: this._resolvedLayout(panel.layout),
           theme: { ...panel.theme, id: themeId },
           theme_css: panel.theme_css || '',
@@ -477,20 +485,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
   }
 
   _fitFrame() {
-    if (this._mode === 'inspect') return;
+    if (this._mode !== 'preview') return;
     const panel = this._selectedPanel();
     const wrap = this.shadowRoot.getElementById('stage');
     const box = this.shadowRoot.getElementById('frame-box');
     const frame = this.shadowRoot.getElementById('frame');
     if (!panel || !wrap || !box || !frame) return;
-    if (this._mode === 'dashboard' && !this._matchTablet) {
-      frame.style.width = '100%';
-      frame.style.height = '100%';
-      frame.style.transform = 'none';
-      box.style.width = '100%';
-      box.style.height = '100%';
-      return;
-    }
     const vw = panel.viewport?.width || 1280;
     const vh = panel.viewport?.height || 800;
     const availW = Math.max(200, wrap.clientWidth - 32);
@@ -512,7 +512,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
   }
 
   _dashboardLabel(dashboardId) {
-    if (!dashboardId) return 'Unbound (auto / file)';
+    if (!dashboardId) return 'your rooms';
     if (dashboardId === '__default__') {
       const def = this._dashboards.find((d) => d.url_path === null);
       return def?.title ? `${def.title} (default)` : 'Overview (default)';
@@ -521,25 +521,11 @@ class FlyscreenPreviewPanel extends HTMLElement {
     return match?.title ? `${match.title} (${dashboardId})` : dashboardId;
   }
 
+  /** Redraws everything that depends on the selected tablet or the open editor. */
   _updateUI() {
     const panel = this._selectedPanel();
-    const select = this.shadowRoot.getElementById('panel-select');
-    const badge = this.shadowRoot.getElementById('meta');
-    const modePill = this.shadowRoot.getElementById('mode-pill');
-    const previewBtn = this.shadowRoot.getElementById('mode-preview');
-    const dashBtn = this.shadowRoot.getElementById('mode-dashboard');
-    const overlayBtn = this.shadowRoot.getElementById('mode-overlay');
-    const themesBtn = this.shadowRoot.getElementById('mode-themes');
-    const widgetsBtn = this.shadowRoot.getElementById('mode-widgets');
-    const inspectBtn = this.shadowRoot.getElementById('mode-inspect');
-    const matchBtn = this.shadowRoot.getElementById('match-tablet');
-    const sidebar = this.shadowRoot.getElementById('sidebar');
-    const reloadBtn = this.shadowRoot.getElementById('reload-btn');
-    const modeSel = this.shadowRoot.getElementById('color-mode-select');
-    const seasonSel = this.shadowRoot.getElementById('season-select');
-    const effectsSel = this.shadowRoot.getElementById('effects-select');
-    const characterSel = this.shadowRoot.getElementById('character-select');
-
+    const byId = (id) => this.shadowRoot.getElementById(id);
+    const select = byId('panel-select');
     if (select) {
       select.replaceChildren();
       this._panels.forEach((p) => {
@@ -549,78 +535,91 @@ class FlyscreenPreviewPanel extends HTMLElement {
         opt.selected = p.entry_id === this._selectedId;
         select.appendChild(opt);
       });
-      select.hidden = this._panels.length <= 1;
+      select.disabled = this._panels.length <= 1;
     }
+    const badge = byId('meta');
     if (badge) {
-      if (panel) {
-        const vw = panel.viewport?.width || 1280;
-        const vh = panel.viewport?.height || 800;
-        const conn = panel.connected ? 'Connected' : 'Offline';
-        badge.textContent = `${conn} · ${vw}×${vh} · v${panel.layout.version}`;
-      } else {
-        badge.textContent = '';
-      }
+      badge.hidden = !panel;
+      badge.textContent = panel?.connected ? 'Online' : 'Offline';
+      badge.classList.toggle('is-online', Boolean(panel?.connected));
     }
-    if (modePill) {
-      if (this._mode === 'dashboard') modePill.textContent = 'Live taps';
-      else if (this._mode === 'inspect') modePill.textContent = 'Read-only';
-      else if (this._mode === 'overlay') modePill.textContent = 'Overlay YAML';
-      else if (this._mode === 'themes') modePill.textContent = 'Themes';
-      else if (this._mode === 'widgets') modePill.textContent = 'Widgets';
-      else if (this._mode === 'art') modePill.textContent = 'Art';
-      else if (PACK_KINDS[this._mode]) modePill.textContent = PACK_KINDS[this._mode].title;
-      else modePill.textContent = 'Taps disabled';
-      modePill.classList.toggle('is-live', this._mode === 'dashboard');
-      modePill.classList.toggle(
-        'is-inspect',
-        ['inspect', 'overlay', 'themes', 'widgets', 'art', ...Object.keys(PACK_KINDS)].includes(this._mode),
-      );
-    }
-    if (previewBtn) previewBtn.classList.toggle('is-active', this._mode === 'preview');
-    if (dashBtn) dashBtn.classList.toggle('is-active', this._mode === 'dashboard');
-    if (overlayBtn) overlayBtn.classList.toggle('is-active', this._mode === 'overlay');
-    if (themesBtn) themesBtn.classList.toggle('is-active', this._mode === 'themes');
-    if (widgetsBtn) widgetsBtn.classList.toggle('is-active', this._mode === 'widgets');
-    if (inspectBtn) inspectBtn.classList.toggle('is-active', this._mode === 'inspect');
-    if (matchBtn) {
-      matchBtn.hidden = this._mode !== 'dashboard';
-      matchBtn.classList.toggle('is-active', this._matchTablet);
-    }
-    if (reloadBtn) reloadBtn.disabled = !panel;
-    if (sidebar) sidebar.hidden = !panel;
-
-    this._renderThemeButtons(panel);
-    if (panel && modeSel) modeSel.value = panel.settings.color_mode || 'auto';
-    if (panel && seasonSel) {
-      // The first two options (auto, off) are fixed; the rest are the installed occasions.
-      while (seasonSel.options.length > 2) seasonSel.remove(2);
-      (panel.available_occasions || []).forEach((item) => {
-        const opt = document.createElement('option');
-        opt.value = item.id;
-        opt.textContent = item.name;
-        seasonSel.appendChild(opt);
-      });
-      seasonSel.value = panel.settings.season || 'auto';
-    }
-    if (panel && effectsSel) effectsSel.value = panel.settings.effects || 'on';
-    if (panel && characterSel) {
-      // The first option (none) is fixed; the rest are the installed characters.
-      while (characterSel.options.length > 1) characterSel.remove(1);
-      (panel.available_characters || []).forEach((item) => {
-        const opt = document.createElement('option');
-        opt.value = item.id;
-        opt.textContent = `Character: ${item.name}`;
-        characterSel.appendChild(opt);
-      });
-      characterSel.value = panel.settings.character || 'none';
-    }
-
-    this._renderSidebarControls(panel);
+    const advanced = this._mode !== 'preview';
+    byId('back-bar').hidden = !advanced;
+    byId('back-title').textContent = ADVANCED_TITLES[this._mode] || '';
+    byId('menu').hidden = !this._menuOpen;
+    byId('menu-btn').setAttribute('aria-expanded', String(this._menuOpen));
+    byId('sidebar').hidden = !panel || advanced;
     this._renderDashboardSelect();
+    this._renderPageList(panel);
     this._renderOverlayEditor();
     this._renderThemesEditor();
     this._renderWidgetsEditor();
     this._renderInspect();
+  }
+
+  /**
+   * Lists the tablet's pages, each with where Home Assistant edits it, and links to its settings.
+   * @param {Object|null} panel Selected panel summary.
+   */
+  _renderPageList(panel) {
+    if (!panel) return;
+    const list = this.shadowRoot.getElementById('page-list');
+    const dashboard = this.shadowRoot.getElementById('edit-pages');
+    const added = panel.dialog_paths || [];
+    list.replaceChildren(...(panel.layout?.views || []).map((view) => {
+      const row = document.createElement('li');
+      const name = document.createElement('span');
+      name.textContent = view.title || view.path;
+      row.appendChild(name);
+      const href = added.includes(view.path) ? INTEGRATION_PAGE : !view.widget && panel.dashboard && dashboard.getAttribute('href');
+      if (href) {
+        const link = document.createElement('a');
+        link.href = href;
+        link.textContent = 'Edit';
+        link.setAttribute('aria-label', `Edit ${name.textContent}`);
+        row.appendChild(link);
+      }
+      return row;
+    }));
+    const device = this.shadowRoot.getElementById('device-link');
+    device.hidden = !panel.device_id;
+    device.href = `/config/devices/device/${panel.device_id}`;
+  }
+
+  /**
+   * Reports a failed save and puts the page back to what is actually stored.
+   * @param {Error} err Rejection from the failed command.
+   * @param {string} fallback Message to show when the rejection has none.
+   */
+  _saveFailed(err, fallback) {
+    // Focused controls are left alone by redraws, which would keep the unsaved value on screen.
+    this.shadowRoot.activeElement?.blur();
+    this._updateUI();
+    this._setNotice(err.message || fallback, true);
+  }
+
+  _closeMenu() {
+    this._menuOpen = false;
+    this._updateUI();
+  }
+
+  /**
+   * Opens the settings page or one advanced editor, loading what that editor shows.
+   * @param {string} mode 'preview' or a key of ADVANCED_TITLES.
+   */
+  _openMode(mode) {
+    this._mode = mode;
+    this._menuOpen = false;
+    this._setNotice('');
+    this._updateUI();
+    this._pushPreview();
+    if (mode === 'overlay') this._loadOverlaySource(false);
+    else if (mode === 'themes') this._loadThemesList();
+    else if (mode === 'widgets') this._loadWidgetsList();
+    else if (mode === 'art') this.shadowRoot.getElementById('art-manager').open(this._hass);
+    else if (PACK_KINDS[mode]) this.shadowRoot.getElementById(`${mode}-editor`).open(this._hass, mode);
+    else if (mode === 'inspect') return this._loadInspect();
+    return Promise.resolve();
   }
 
   _showPackPanes(mode) {
@@ -1083,30 +1082,6 @@ class FlyscreenPreviewPanel extends HTMLElement {
     }
   }
 
-  _renderThemeButtons(panel) {
-    const container = this.shadowRoot.getElementById('theme-buttons');
-    if (!container) return;
-    const activeTheme = panel?.settings?.theme || panel?.layout?.theme || 'minimal';
-    const rawThemes = Array.isArray(panel?.available_themes) && panel.available_themes.length
-      ? panel.available_themes
-      : [
-        { id: 'comic', name: 'Comic', builtin: true },
-        { id: 'minimal', name: 'Minimal', builtin: true },
-      ];
-    container.replaceChildren();
-    rawThemes.forEach((item) => {
-      if (!item || typeof item.id !== 'string') return;
-      const btn = document.createElement('button');
-      btn.id = `theme-${item.id}`;
-      btn.type = 'button';
-      btn.textContent = item.id === 'minimal' && item.builtin ? 'Minimal' : (item.name || item.id);
-      btn.classList.toggle('is-active', item.id === activeTheme);
-      btn.disabled = !panel;
-      btn.addEventListener('click', () => this._setAppearance({ theme: item.id }));
-      container.appendChild(btn);
-    });
-  }
-
   _setThemeStatus(text, isError = false) {
     this._themeStatus = text;
     this._themeStatusError = isError;
@@ -1377,46 +1352,6 @@ class FlyscreenPreviewPanel extends HTMLElement {
     }
   }
 
-  _renderSidebarControls(panel) {
-    const enabledEl = this.shadowRoot.getElementById('sidebar-enabled');
-    const adminEl = this.shadowRoot.getElementById('sidebar-admin-only');
-    const titleEl = this.shadowRoot.getElementById('sidebar-title');
-    const iconEl = this.shadowRoot.getElementById('sidebar-icon');
-    const saveBtn = this.shadowRoot.getElementById('sidebar-save');
-    const hintEl = this.shadowRoot.getElementById('sidebar-link-hint');
-    if (!enabledEl || !adminEl || !titleEl || !iconEl || !saveBtn || !hintEl) return;
-
-    const sidebar = panel?.sidebar || null;
-    if (!this._sidebarDirty) {
-      enabledEl.checked = Boolean(sidebar?.enabled);
-      adminEl.checked = sidebar ? sidebar.admin_only !== false : true;
-      titleEl.value = sidebar?.title || '';
-      iconEl.value = sidebar?.icon || 'mdi:tablet-dashboard';
-    }
-    titleEl.placeholder = panel?.title ? `${panel.title} (optional)` : 'Title (optional)';
-
-    const inputsDisabled = !panel || !enabledEl.checked || this._sidebarSaving;
-    enabledEl.disabled = !panel || this._sidebarSaving;
-    adminEl.disabled = inputsDisabled;
-    titleEl.disabled = inputsDisabled;
-    iconEl.disabled = inputsDisabled;
-    saveBtn.disabled = !panel || this._sidebarSaving;
-
-    hintEl.replaceChildren();
-    if (sidebar?.enabled && sidebar?.url_path) {
-      const path = `/${sidebar.url_path}`;
-      hintEl.appendChild(document.createTextNode('Open at '));
-      const link = document.createElement('a');
-      link.className = 'sidebar-link';
-      link.href = path;
-      link.textContent = path;
-      hintEl.appendChild(link);
-      hintEl.hidden = false;
-    } else {
-      hintEl.hidden = true;
-    }
-  }
-
   _renderDashboardSelect() {
     const sel = this.shadowRoot.getElementById('dashboard-select');
     if (!sel) return;
@@ -1426,7 +1361,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
 
     const unbound = document.createElement('option');
     unbound.value = '';
-    unbound.textContent = 'Unbound (auto / file)';
+    unbound.textContent = 'Your rooms (no dashboard)';
     sel.appendChild(unbound);
 
     const seen = new Set(['']);
@@ -1449,6 +1384,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
 
     sel.value = current;
     sel.disabled = !panel || this._bindInFlight;
+
+    const edit = this.shadowRoot.getElementById('edit-pages');
+    if (edit) {
+      edit.hidden = !current;
+      edit.setAttribute('href', `/${current === '__default__' ? 'lovelace' : current}?edit=1`);
+    }
   }
 
   _renderDiagnosticList(containerId, items) {
@@ -1523,7 +1464,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       `Allowed entities: ${allowedCount}`,
       `Condition entities: ${conditionCount}`,
     ];
-    if (typeof diag.imported_count === 'number') {
+    if (data.dashboard && typeof diag.imported_count === 'number') {
       parts.push(`Compiled tiles: ${diag.imported_count}`);
     }
     if (typeof diag.truncated_count === 'number' && diag.truncated_count > 0) {
@@ -1684,12 +1625,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._resetRecipeExport();
       this._setNotice(
         dashboardId
-          ? `Bound to ${this._dashboardLabel(dashboardId)} and pushed to panel.`
-          : 'Unbound dashboard. Using auto / file layout.',
+          ? `Now showing ${this._dashboardLabel(dashboardId)}.`
+          : 'Now showing your rooms.',
       );
       await this._loadInspect();
     } catch (err) {
-      this._setNotice(err.message || 'Could not bind dashboard.', true);
+      this._saveFailed(err, 'Could not bind dashboard.');
     } finally {
       this._bindInFlight = false;
       this._renderDashboardSelect();
@@ -1712,70 +1653,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
         this._inspectData = null;
       }
     } catch (err) {
-      this._setNotice(err.message || 'Could not update appearance.', true);
-    }
-  }
-
-  async _saveSidebar() {
-    const panel = this._selectedPanel();
-    if (!panel || this._sidebarSaving) return;
-    const enabledEl = this.shadowRoot.getElementById('sidebar-enabled');
-    const adminEl = this.shadowRoot.getElementById('sidebar-admin-only');
-    const titleEl = this.shadowRoot.getElementById('sidebar-title');
-    const iconEl = this.shadowRoot.getElementById('sidebar-icon');
-    if (!enabledEl || !adminEl || !titleEl || !iconEl) return;
-
-    this._sidebarSaving = true;
-    this._renderSidebarControls(panel);
-    try {
-      const payload = {
-        type: 'flyscreen/set_sidebar',
-        entry_id: panel.entry_id,
-        enabled: Boolean(enabledEl.checked),
-      };
-      if (enabledEl.checked) {
-        payload.admin_only = Boolean(adminEl.checked);
-        payload.title = titleEl.value.trim();
-        payload.icon = iconEl.value.trim();
-      }
-      const updated = await this._hass.callWS(payload);
-      this._sidebarDirty = false;
-      this._replacePanel(updated);
-      if (updated.sidebar?.enabled) {
-        this._setNotice(`Sidebar entry active at /${updated.sidebar.url_path}.`);
-      } else {
-        this._setNotice('Removed panel from HA sidebar.');
-      }
-    } catch (err) {
-      this._setNotice(err.message || 'Could not update sidebar settings.', true);
-    } finally {
-      this._sidebarSaving = false;
-      this._renderSidebarControls(this._selectedPanel());
-    }
-  }
-
-  async _reloadLayout() {
-    const panel = this._selectedPanel();
-    if (!panel) return;
-    try {
-      const updated = await this._hass.callWS({
-        type: 'flyscreen/reload',
-        entry_id: panel.entry_id,
-      });
-      this._replacePanel(updated);
-      this._resetRecipeExport();
-      this._setNotice(
-        updated.dashboard
-          ? `Reloaded ${this._dashboardLabel(updated.dashboard)}.`
-          : `Reloaded layout v${updated.layout.version}.`,
-      );
-      if (this._mode === 'inspect') {
-        await this._loadInspect();
-      } else {
-        this._inspectData = null;
-      }
-    } catch (err) {
-      this._setNotice(err.message || 'Layout reload failed.', true);
+      this._saveFailed(err, 'Could not update appearance.');
     }
   }
 
@@ -1802,93 +1680,110 @@ class FlyscreenPreviewPanel extends HTMLElement {
           display: flex;
           flex-wrap: wrap;
           align-items: center;
-          gap: 8px;
-          padding: 10px 14px;
-          background: var(--card-background-color, #1c1f24);
-          border-bottom: 1px solid var(--divider-color, #2c313a);
+          gap: 12px;
+          padding: 10px 16px;
+          position: relative;
         }
-        .title { font-weight: 700; font-size: 15px; margin-right: 4px; }
-        .pill {
-          font-size: 12px;
-          padding: 3px 9px;
+        #panel-select {
+          border: 0;
+          background: transparent;
+          font-size: 22px;
+          font-weight: 700;
+          min-height: 44px;
+          padding: 0 20px 0 0;
+        }
+        #panel-select:disabled { opacity: 1; cursor: default; }
+        .meta {
+          font-size: 13px;
+          padding: 4px 12px;
           border-radius: 999px;
-          background: rgba(245, 158, 11, 0.18);
-          color: #f59e0b;
-          font-weight: 600;
+          background: var(--secondary-background-color, #2c313a);
         }
-        .pill.is-live {
-          background: rgba(34, 197, 94, 0.18);
-          color: #22c55e;
-        }
-        .pill.is-inspect {
-          background: rgba(59, 130, 246, 0.2);
-          color: #60a5fa;
-        }
-        .meta { font-size: 12px; opacity: 0.78; margin-left: auto; }
+        .meta.is-online { background: rgba(34, 197, 94, 0.18); }
+        .spacer { flex: 1 1 auto; }
         select, button, input[type="text"] {
           font: inherit;
-          font-size: 13px;
-          padding: 6px 10px;
-          border-radius: 6px;
+          font-size: 14px;
+          min-height: 40px;
+          padding: 6px 12px;
+          border-radius: 12px;
           border: 1px solid var(--divider-color, #3a404c);
-          background: var(--primary-background-color, #111315);
+          background: var(--card-background-color, #1c1f24);
           color: inherit;
           box-sizing: border-box;
         }
         button { cursor: pointer; }
         button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: not-allowed; }
-        .check-row {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 13px;
-          cursor: pointer;
-        }
-        .sidebar-link {
-          color: #ffb81c;
-          text-decoration: none;
-        }
-        .sidebar-link:hover { text-decoration: underline; }
-        button.is-active {
-          background: #ffb81c;
-          border-color: #ffb81c;
-          color: #111315;
+        button.is-active, .choice[aria-pressed="true"] {
+          border-color: var(--primary-color, #03a9f4);
+          box-shadow: inset 0 0 0 1px var(--primary-color, #03a9f4);
           font-weight: 700;
         }
+        button.link, a {
+          border: 0;
+          background: none;
+          padding: 0;
+          min-height: 40px;
+          display: inline-flex;
+          align-items: center;
+          align-self: flex-start;
+          color: var(--primary-color, #03a9f4);
+          font-weight: 600;
+          text-decoration: none;
+        }
+        #menu {
+          position: absolute;
+          right: 16px;
+          top: 58px;
+          z-index: 20;
+          display: flex;
+          flex-direction: column;
+          min-width: 240px;
+          max-height: 70vh;
+          overflow-y: auto;
+          padding: 8px;
+          border-radius: 16px;
+          background: var(--card-background-color, #1c1f24);
+          border: 1px solid var(--divider-color, #2c313a);
+          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+        }
+        #menu button { border: 0; background: none; text-align: left; }
+        #back-bar { display: flex; align-items: center; gap: 12px; padding: 0 16px 8px; font-weight: 700; }
         .main {
           flex: 1 1 auto;
           display: flex;
           min-height: 0;
         }
+        #preview-col {
+          flex: 1 1 auto;
+          display: flex;
+          flex-direction: column;
+          min-width: 0;
+          min-height: 0;
+        }
+        .caption { padding: 0 16px 14px; text-align: center; }
+        #page-list { list-style: none; margin: 0; padding: 0; }
+        #page-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--divider-color, #2c313a); }
+        #page-list li { min-height: 44px; }
+        nav button.link { text-align: left; }
         #sidebar {
-          width: 290px;
+          order: 2;
+          width: 340px;
           max-width: 100%;
           flex: 0 0 auto;
           display: flex;
           flex-direction: column;
-          gap: 14px;
-          padding: 14px;
+          gap: 18px;
+          margin: 0 16px 16px 0;
+          padding: 18px;
           overflow-y: auto;
+          box-sizing: border-box;
+          border-radius: 20px;
           background: var(--card-background-color, #1c1f24);
-          border-right: 1px solid var(--divider-color, #2c313a);
+          border: 1px solid var(--divider-color, #2c313a);
         }
-        .section {
-          display: flex;
-          flex-direction: column;
-          gap: 8px;
-          padding-bottom: 12px;
-          border-bottom: 1px solid var(--divider-color, #2c313a);
-        }
-        .section:last-child { border-bottom: 0; }
-        .label {
-          font-size: 11px;
-          text-transform: uppercase;
-          letter-spacing: 0.06em;
-          opacity: 0.72;
-          font-weight: 700;
-        }
-        .row { display: flex; gap: 6px; align-items: center; }
-        .row > select, .row > button { flex: 1 1 auto; min-width: 0; }
+        .field { display: flex; flex-direction: column; gap: 8px; }
+        .label { font-size: 14px; font-weight: 700; }
         .hint { font-size: 12px; opacity: 0.72; line-height: 1.4; }
         .notice {
           font-size: 12px;
@@ -1907,14 +1802,16 @@ class FlyscreenPreviewPanel extends HTMLElement {
           align-items: center;
           justify-content: center;
           overflow: hidden;
-          padding: 16px;
+          min-height: 260px;
+          padding: 0 16px 12px;
         }
         #frame-box {
           position: relative;
           overflow: hidden;
-          border-radius: 12px;
-          border: 2px solid var(--divider-color, #2c313a);
-          box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
+          flex: none;
+          border-radius: 6px;
+          /* A shadow, not a border: a border would crop the scaled tablet screen. */
+          box-shadow: 0 0 0 12px #1d2233, 0 18px 40px 12px rgba(0, 0, 0, 0.3);
           background: #000;
         }
         iframe {
@@ -2050,90 +1947,54 @@ class FlyscreenPreviewPanel extends HTMLElement {
           opacity: 0.8;
         }
         @media (max-width: 820px) {
+          :host { height: auto; min-height: 100vh; }
           .main { flex-direction: column; }
-          #sidebar {
-            width: 100%;
-            max-height: 44vh;
-            border-right: 0;
-            border-bottom: 1px solid var(--divider-color, #2c313a);
-          }
+          #stage { flex: 0 0 auto; height: 62vw; min-height: 220px; }
+          #sidebar { width: auto; margin: 0 12px 16px; overflow: visible; }
         }
       </style>
       <div class="bar">
-        <span class="title">Flyscreen</span>
-        <span id="mode-pill" class="pill">Taps disabled</span>
-        <select id="panel-select" aria-label="Panel" hidden></select>
-        <button id="mode-preview" type="button" class="is-active">Preview</button>
-        <button id="mode-dashboard" type="button">Interactive</button>
-        <button id="mode-overlay" type="button">Overlay</button>
-        <button id="mode-themes" type="button">Themes</button>
-        <button id="mode-widgets" type="button">Widgets</button>
-        <button id="mode-character" type="button">Characters</button>
-        <button id="mode-occasion" type="button">Occasions</button>
-        <button id="mode-art" type="button">Art</button>
-        <button id="mode-inspect" type="button">Inspect</button>
-        <button id="match-tablet" type="button" hidden>Match tablet</button>
-        <button id="reload-btn" type="button">Reload</button>
-        <span id="meta" class="meta"></span>
+        <button id="ha-menu-btn" type="button" aria-label="Open Home Assistant menu" hidden>\u2630</button>
+        <select id="panel-select" aria-label="Tablet"></select>
+        <span id="meta" class="meta" hidden></span>
+        <span class="spacer"></span>
+        <button id="menu-btn" type="button" aria-label="More options" aria-haspopup="true" aria-expanded="false">\u22ef</button>
+        <div id="menu" hidden>
+          <button id="share-btn" type="button">Share this setup</button>
+          <span class="hint">For tinkerers</span>
+          <button id="mode-overlay" type="button">Edit YAML and CSS</button>
+          <button id="mode-widgets" type="button">Custom widgets</button>
+          <button id="mode-themes" type="button">Edit themes</button>
+          <button id="mode-character" type="button">Edit characters</button>
+          <button id="mode-occasion" type="button">Edit holidays</button>
+          <button id="mode-art" type="button">Your pictures</button>
+        </div>
+      </div>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <div id="back-bar" hidden>
+        <button id="mode-preview" type="button">\u2190 Back</button>
+        <span id="back-title"></span>
       </div>
       <div id="empty" hidden>No paired Flyscreen panels yet.</div>
       <div class="main">
         <aside id="sidebar" hidden>
-          <div id="notice" class="notice" hidden></div>
-          <div class="section">
-            <span class="label">HA Dashboard</span>
-            <select id="dashboard-select" aria-label="Bound Home Assistant dashboard"></select>
-            <div class="hint">Edit cards in Home Assistant; changes recompile and push automatically.</div>
-          </div>
-          <div class="section">
-            <span class="label">Appearance</span>
-            <div id="theme-buttons" class="widget-chip-row">
-              <button id="theme-comic" type="button">Comic</button>
-              <button id="theme-minimal" type="button">Minimal</button>
-            </div>
-            <div class="row">
-              <select id="color-mode-select" aria-label="Color mode">
-                <option value="auto">Mode: Auto (sun)</option>
-                <option value="light">Mode: Light</option>
-                <option value="dark">Mode: Dark</option>
-              </select>
-            </div>
-            <div class="row">
-              <select id="season-select" aria-label="Season">
-                <option value="auto">Season: Auto</option>
-                <option value="off">Season: Off</option>
-              </select>
-              <select id="effects-select" aria-label="Seasonal effects">
-                <option value="on">Effects: On</option>
-                <option value="off">Effects: Off</option>
-              </select>
-            </div>
-            <div class="row">
-              <select id="character-select" aria-label="Character">
-                <option value="none">Character: None</option>
-              </select>
-            </div>
-          </div>
-          <div class="section">
-            <span class="label">HA Sidebar</span>
-            <label class="check-row">
-              <input id="sidebar-enabled" type="checkbox">
-              <span>Show in HA sidebar</span>
-            </label>
-            <label class="check-row">
-              <input id="sidebar-admin-only" type="checkbox">
-              <span>Admin only</span>
-            </label>
-            <input id="sidebar-title" type="text" maxlength="40" placeholder="Title (optional)" aria-label="Sidebar title">
-            <input id="sidebar-icon" type="text" maxlength="64" placeholder="mdi:tablet-dashboard" aria-label="Sidebar icon">
-            <button id="sidebar-save" type="button">Apply</button>
-            <div id="sidebar-link-hint" class="hint" hidden></div>
-          </div>
+          <label class="field"><span class="label">Pages from</span><select id="dashboard-select"></select></label>
+          <a id="edit-pages" href="/lovelace" hidden>Edit pages in Home Assistant</a>
+          <ul id="page-list" aria-label="Pages on the tablet"></ul>
+          <a href="${INTEGRATION_PAGE}">+ Add widget page</a>
+          <nav class="field" aria-label="Settings">
+            <a id="device-link" hidden>Look and screen settings</a>
+            <a href="${INTEGRATION_PAGE}">Themes, characters and the menu entry</a>
+            <button id="mode-inspect" type="button" class="link">Troubleshooting</button>
+          </nav>
         </aside>
-        <div id="stage" hidden>
-          <div id="frame-box">
-            <iframe id="frame" src="/flyscreen/?preview=1" title="Flyscreen preview"></iframe>
+        <div id="preview-col" hidden>
+          <div id="stage" hidden>
+            <div id="frame-box">
+              <iframe id="frame" src="/flyscreen/?preview=1" title="Flyscreen preview"></iframe>
+            </div>
           </div>
+          <span class="hint caption">This is what the tablet shows. Taps here control your real devices.</span>
         </div>
         <section id="overlay-pane" class="editor-pane" hidden>
           <div class="inspect-card">
@@ -2307,7 +2168,6 @@ class FlyscreenPreviewPanel extends HTMLElement {
       this._overlayDirty = false;
       this._setOverlayStatus('');
       this._resetRecipeExport();
-      this._sidebarDirty = false;
       this._setNotice('');
       this._updateUI();
       this._pushPreview();
@@ -2317,54 +2177,31 @@ class FlyscreenPreviewPanel extends HTMLElement {
         this._loadOverlaySource(true);
       }
     });
-    this.shadowRoot.getElementById('mode-preview').addEventListener('click', () => {
-      this._mode = 'preview';
+    const on = (id, type, handler) => this.shadowRoot.getElementById(id).addEventListener(type, handler);
+    on('mode-preview', 'click', () => this._openMode('preview'));
+    Object.keys(ADVANCED_TITLES).forEach((mode) => on(`mode-${mode}`, 'click', () => this._openMode(mode)));
+    on('share-btn', 'click', async () => {
+      await this._openMode('inspect');
+      await this._exportRecipe();
+    });
+    on('menu-btn', 'click', () => {
+      this._menuOpen = !this._menuOpen;
       this._updateUI();
-      this._pushPreview();
     });
-    this.shadowRoot.getElementById('mode-dashboard').addEventListener('click', () => {
-      this._mode = 'dashboard';
-      this._updateUI();
-      this._pushPreview();
+    on('ha-menu-btn', 'click', () => {
+      this.dispatchEvent(new CustomEvent('hass-toggle-menu', { bubbles: true, composed: true }));
     });
-    this.shadowRoot.getElementById('mode-overlay').addEventListener('click', () => {
-      this._mode = 'overlay';
-      this._updateUI();
-      this._pushPreview();
-      this._loadOverlaySource(false);
+    this.shadowRoot.getElementById('ha-menu-btn').hidden = !this._narrow;
+    this.shadowRoot.addEventListener('click', (e) => {
+      if (this._menuOpen && !e.target.closest('#menu, #menu-btn')) this._closeMenu();
     });
-    this.shadowRoot.getElementById('mode-themes').addEventListener('click', () => {
-      this._mode = 'themes';
-      this._updateUI();
-      this._pushPreview();
-      this._loadThemesList();
+    this.shadowRoot.addEventListener('keydown', (e) => {
+      if (this._menuOpen && e.key === 'Escape') {
+        this._closeMenu();
+        this.shadowRoot.getElementById('menu-btn').focus();
+      }
     });
-    this.shadowRoot.getElementById('mode-widgets').addEventListener('click', () => {
-      this._mode = 'widgets';
-      this._updateUI();
-      this._pushPreview();
-      this._loadWidgetsList();
-    });
-    Object.keys(PACK_KINDS).forEach((kind) => {
-      this.shadowRoot.getElementById(`mode-${kind}`).addEventListener('click', () => {
-        this._mode = kind;
-        this._updateUI();
-        this._pushPreview();
-        this.shadowRoot.getElementById(`${kind}-editor`).open(this._hass, kind);
-      });
-    });
-    this.shadowRoot.getElementById('mode-art').addEventListener('click', () => {
-      this._mode = 'art';
-      this._updateUI();
-      this._pushPreview();
-      this.shadowRoot.getElementById('art-manager').open(this._hass);
-    });
-    this.shadowRoot.getElementById('mode-inspect').addEventListener('click', () => {
-      this._mode = 'inspect';
-      this._updateUI();
-      this._pushPreview();
-      this._loadInspect();
-    });
+
     this.shadowRoot.getElementById('overlay-yaml-input').addEventListener('input', () => {
       this._overlayDirty = true;
     });
@@ -2435,43 +2272,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
       const nameEl = this.shadowRoot.getElementById('widget-name-input');
       this._copyRecipeText(this._widgetSnippetText(nameEl?.value || this._widgetSelected), 'widget YAML snippet');
     });
-    this.shadowRoot.getElementById('match-tablet').addEventListener('click', () => {
-      this._matchTablet = !this._matchTablet;
-      this._updateUI();
-      this._fitFrame();
-    });
     this.shadowRoot.getElementById('dashboard-select').addEventListener('change', (e) => {
       this._bindDashboard(e.target.value);
     });
-    this.shadowRoot.getElementById('color-mode-select').addEventListener('change', (e) => {
-      this._setAppearance({ color_mode: e.target.value });
-    });
-    this.shadowRoot.getElementById('season-select').addEventListener('change', (e) => {
-      this._setAppearance({ season: e.target.value });
-    });
-    this.shadowRoot.getElementById('effects-select').addEventListener('change', (e) => {
-      this._setAppearance({ effects: e.target.value });
-    });
-    this.shadowRoot.getElementById('character-select').addEventListener('change', (e) => {
-      this._setAppearance({ character: e.target.value });
-    });
-    this.shadowRoot.getElementById('sidebar-enabled').addEventListener('change', () => {
-      this._sidebarDirty = true;
-      this._renderSidebarControls(this._selectedPanel());
-    });
-    this.shadowRoot.getElementById('sidebar-admin-only').addEventListener('change', () => {
-      this._sidebarDirty = true;
-    });
-    this.shadowRoot.getElementById('sidebar-title').addEventListener('input', () => {
-      this._sidebarDirty = true;
-    });
-    this.shadowRoot.getElementById('sidebar-icon').addEventListener('input', () => {
-      this._sidebarDirty = true;
-    });
-    this.shadowRoot.getElementById('sidebar-save').addEventListener('click', () => {
-      this._saveSidebar();
-    });
-    this.shadowRoot.getElementById('reload-btn').addEventListener('click', () => this._reloadLayout());
     this.shadowRoot.getElementById('export-recipe-btn').addEventListener('click', () => this._exportRecipe());
     this.shadowRoot.getElementById('copy-recipe-yaml-btn').addEventListener('click', () => {
       this._copyRecipeText(this._recipeData?.yaml || '', 'recipe YAML');
@@ -2488,7 +2291,19 @@ class FlyscreenPreviewPanel extends HTMLElement {
   }
 }
 
-/* Kinds of user-editable pack. cssScope is the body or container class their CSS targets. */
+const INTEGRATION_PAGE = '/config/integrations/integration/flyscreen';
+
+/* Advanced editors; each has a button with ID mode-<key>. */
+const ADVANCED_TITLES = {
+  overlay: 'YAML and CSS',
+  widgets: 'Custom widgets',
+  themes: 'Themes',
+  character: 'Characters',
+  occasion: 'Holidays',
+  art: 'Your pictures',
+  inspect: 'Troubleshooting',
+};
+
 const PACK_KINDS = {
   occasion: {
     plural: 'occasions',
@@ -2579,7 +2394,7 @@ class FlyscreenPackEditor extends HTMLElement {
         </div>
         <span class="label">Settings (JSON)</span>
         <textarea id="data" spellcheck="false" aria-label="Settings JSON"></textarea>
-        <span class="label">CSS (Chrome 44, local only, target body.season-&lt;id&gt; or body .character-&lt;id&gt;)</span>
+        <span class="label">CSS (Chrome 44, local only, target ${this._kind === 'occasion' ? 'body.season-&lt;id&gt;' : 'body .character-&lt;id&gt;'})</span>
         <textarea id="css" spellcheck="false" aria-label="CSS"></textarea>
       </div>`;
     this._el('new').addEventListener('click', () => {
