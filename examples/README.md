@@ -1,5 +1,7 @@
 # Example page type
 
+A plain **Checklist** page type is built in: choose **Add page** and tick your items. Star chart is a fancier one to copy and change.
+
 `page_types/star-chart.*` is a chore list that follows the panel theme and takes a character.
 
 1. In HA, create an `input_boolean` for each chore.

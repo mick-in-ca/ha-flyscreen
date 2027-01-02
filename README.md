@@ -7,7 +7,7 @@ The tablet only displays and gets tapped. After installing the app once, everyth
 - Shows a Home Assistant dashboard you build with HA's own editor, restyled for a wall tablet.
 - Runs on Android 6 and later.
 - Themes, characters for kids' screens, seasonal decorations and your own artwork.
-- Optional custom page types for screens a dashboard cannot express (see the [example](examples/README.md)).
+- Extra pages from **Add page**, such as the built-in checklist. Write your own page types for screens a dashboard cannot express (see the [example](examples/README.md)).
 
 Early work: there are no releases yet, and the Android app is a test-only debug build.
 

@@ -17,7 +17,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.util import slugify
 
 from .const import MAX_CUSTOM_PAGES, SUBENTRY_CUSTOM_PAGE
-from .overlay import CUSTOM_PAGE_SCHEMA, async_list_installed_page_types
+from .overlay import CUSTOM_PAGE_SCHEMA, async_list_available_page_types
 from .packs import CHARACTER, async_load_catalog
 
 _ANY_TOGGLE_DOMAINS = ["input_boolean", "switch", "light"]
@@ -61,22 +61,20 @@ class CustomPageFlow(ConfigSubentryFlow):
 
     _page_type: dict[str, Any]
 
-    async def _installed(self) -> dict[str, dict[str, Any]]:
-        return {page_type["name"]: page_type for page_type in await async_list_installed_page_types(self.hass)}
+    async def _available(self) -> dict[str, dict[str, Any]]:
+        return {page_type["name"]: page_type for page_type in await async_list_available_page_types(self.hass)}
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
-        """Ask which installed page type the new page shows."""
-        installed = await self._installed()
-        if not installed:
-            return self.async_abort(reason="no_page_types")
+        """Ask which page type the new page shows."""
+        available = await self._available()
         if len(subentry_custom_pages(self._get_entry())) >= MAX_CUSTOM_PAGES:
             return self.async_abort(reason="too_many_pages")
         if user_input is not None:
-            self._page_type = installed[user_input["page_type"]]
+            self._page_type = available[user_input["page_type"]]
             return await self.async_step_settings()
         options = [
             SelectOptionDict(value=name, label=(page_type["manifest"] or {}).get("name") or name)
-            for name, page_type in installed.items()
+            for name, page_type in available.items()
         ]
         return self.async_show_form(
             step_id="user", data_schema=vol.Schema({vol.Required("page_type"): _dropdown(options)})
@@ -84,11 +82,11 @@ class CustomPageFlow(ConfigSubentryFlow):
 
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
         """Change an existing page; its page type stays the same."""
-        installed = await self._installed()
+        available = await self._available()
         name = self._get_reconfigure_subentry().data["page_type"]
-        if name not in installed:
+        if name not in available:
             return self.async_abort(reason="page_type_missing")
-        self._page_type = installed[name]
+        self._page_type = available[name]
         return await self.async_step_settings()
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:

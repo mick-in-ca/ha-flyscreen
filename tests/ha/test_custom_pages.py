@@ -88,9 +88,22 @@ async def test_dialog_adds_changes_and_removes_a_page(hass, entry, page_types):
     assert not [view for view in panel.welcome_payload()["layout"].get("views", []) if view.get("page_type")]
 
 
-async def test_dialog_needs_an_installed_page_type(hass, entry, page_types):
-    """With nothing installed the dialog says so instead of showing an empty list."""
-    assert (await _start(hass, entry))["reason"] == "no_page_types"
+async def test_built_in_checklist_needs_no_files(hass, entry, tmp_path, monkeypatch):
+    """A fresh install can add a checklist without anything under /config/flyscreen."""
+    monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
+    hass.states.async_set("input_boolean.teeth", "off", {"friendly_name": "Teeth"})
+    configure = hass.config_entries.subentries.async_configure
+
+    flow = await _start(hass, entry)
+    flow = await configure(flow["flow_id"], {"page_type": "checklist"})
+    flow = await configure(flow["flow_id"], {"title": "Jobs", "Items": ["input_boolean.teeth"]})
+    assert flow["type"] == "create_entry"
+    await hass.async_block_till_done()
+
+    panel = entry.runtime_data
+    assert [view["path"] for view in panel.welcome_payload()["layout"]["views"] if view.get("page_type")] == ["jobs"]
+    assert "input_boolean.teeth" in panel.page_type_entities
+    assert panel.page_type_script_info("checklist")
 
 
 @pytest.mark.parametrize(

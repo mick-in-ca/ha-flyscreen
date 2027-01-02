@@ -52,7 +52,8 @@
           "title": "Add page",
           "data": {
             "page_type": "PageType"
-          }
+          },
+          "description": "Your dashboard tabs show up on their own. Add a page for anything else."
         },
         "settings": {
           "title": "Custom page",
@@ -66,7 +67,6 @@
         "invalid_page": "That page is too big: use a name of at most 80 characters and fewer entities."
       },
       "abort": {
-        "no_page_types": "No page types are installed. Add one under Custom page types on the Flyscreen page first.",
         "too_many_pages": "This panel already has the most custom pages it can show.",
         "page_type_missing": "This page's page type is no longer installed.",
         "reconfigure_successful": "Saved."
@@ -131,23 +131,46 @@
   },
   "entity": {
     "sensor": {
-      "load": { "name": "Load time" },
-      "tap_feedback": { "name": "Tap feedback time" },
-      "tap_result": { "name": "Tap result time" },
-      "reconnect": { "name": "Reconnect time" },
-      "slow_frames": { "name": "Slow frames" },
-      "memory_mb": { "name": "Memory usage" },
-      "webview": { "name": "WebView version" },
-      "os_version": { "name": "Android version" }
+      "load": {
+        "name": "Load time"
+      },
+      "tap_feedback": {
+        "name": "Tap feedback time"
+      },
+      "tap_result": {
+        "name": "Tap result time"
+      },
+      "reconnect": {
+        "name": "Reconnect time"
+      },
+      "slow_frames": {
+        "name": "Slow frames"
+      },
+      "memory_mb": {
+        "name": "Memory usage"
+      },
+      "webview": {
+        "name": "WebView version"
+      },
+      "os_version": {
+        "name": "Android version"
+      }
     },
     "select": {
       "theme": {
         "name": "Theme",
-        "state": { "comic": "Comic", "minimal": "Minimal" }
+        "state": {
+          "comic": "Comic",
+          "minimal": "Minimal"
+        }
       },
       "color_mode": {
         "name": "Light or dark",
-        "state": { "auto": "Follow the sun", "light": "Light", "dark": "Dark" }
+        "state": {
+          "auto": "Follow the sun",
+          "light": "Light",
+          "dark": "Dark"
+        }
       },
       "season": {
         "name": "Holiday decorations",
@@ -161,28 +184,49 @@
       },
       "character": {
         "name": "Decoration",
-        "state": { "none": "None", "dollhouse": "Dollhouse", "ninja": "Ninja" }
+        "state": {
+          "none": "None",
+          "dollhouse": "Dollhouse",
+          "ninja": "Ninja"
+        }
       },
       "wake_sensor": {
         "name": "Wake on motion from",
-        "state": { "none": "Touch only" }
+        "state": {
+          "none": "Touch only"
+        }
       },
       "effects": {
         "name": "Animations",
-        "state": { "on": "On", "off": "Off" }
+        "state": {
+          "on": "On",
+          "off": "Off"
+        }
       }
     },
     "number": {
-      "brightness": { "name": "Brightness" },
-      "idle_timeout": { "name": "Turn screen off after" },
-      "return_after": { "name": "Come back from app after" }
+      "brightness": {
+        "name": "Brightness"
+      },
+      "idle_timeout": {
+        "name": "Turn screen off after"
+      },
+      "return_after": {
+        "name": "Come back from app after"
+      }
     },
     "text": {
-      "shortcut_package": { "name": "Shortcut to app" }
+      "shortcut_package": {
+        "name": "Shortcut to app"
+      }
     },
     "button": {
-      "reload_layout": { "name": "Reload tablet" },
-      "wake": { "name": "Wake screen" }
+      "reload_layout": {
+        "name": "Reload tablet"
+      },
+      "wake": {
+        "name": "Wake screen"
+      }
     }
   }
 }
