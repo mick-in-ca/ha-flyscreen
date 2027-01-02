@@ -32,7 +32,7 @@ from .const import (
     EFFECT_MODES,
     THEME_BASES,
 )
-from .custom_pages import subentry_custom_pages
+from .custom_pages import async_page_types, async_save_page, delete_page, entry_custom_pages
 from .http import ALLOWED_ACTIONS, strict_int, strict_number
 from .importer import async_list_dashboards
 from .overlay import (
@@ -128,7 +128,7 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
     return {
         "entry_id": entry_id,
         "device_id": devices[0].id if devices else None,
-        "dialog_paths": [view["path"] for view in subentry_custom_pages(panel.entry)],
+        "added_pages": entry_custom_pages(panel.entry),
         "title": title,
         "connected": panel.connected,
         "dashboard": panel.dashboard,
@@ -461,6 +461,77 @@ async def ws_page_type_call(
         context=connection.context(msg),
     )
     connection.send_result(msg["id"], {"ok": ok})
+
+
+def _loaded_entry(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> ConfigEntry | None:
+    """Return the loaded panel a command names, or report that there is none."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
+        return None
+    return entry
+
+
+async def _send_reloaded(
+    connection: websocket_api.ActiveConnection, msg: dict[str, Any], entry: ConfigEntry, path: str | None
+) -> None:
+    """Redraw the panel after its pages changed and answer with its new summary."""
+    await entry.runtime_data.async_reload_overlay()
+    summary = _panel_summary(entry.entry_id, entry.title, entry.runtime_data)
+    connection.send_result(msg["id"], {"panel": summary, "path": path})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): "flyscreen/page_types"})
+@websocket_api.async_response
+async def ws_page_types(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Return the page types a page can be added from."""
+    connection.send_result(msg["id"], {"page_types": await async_page_types(hass)})
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "flyscreen/save_page",
+        vol.Required("entry_id"): str,
+        vol.Required("page_type"): str,
+        vol.Required("title"): vol.All(str, str.strip, vol.Length(min=1, max=80)),
+        vol.Required("config"): dict,
+        vol.Optional("path"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_save_page(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Add or change a page and push it to the panel."""
+    if (entry := _loaded_entry(hass, connection, msg)) is None:
+        return
+    try:
+        path = await async_save_page(
+            hass, entry, page_type=msg["page_type"], title=msg["title"], config=msg["config"], path=msg.get("path")
+        )
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_page", str(err))
+        return
+    await _send_reloaded(connection, msg, entry, path)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): "flyscreen/delete_page", vol.Required("entry_id"): str, vol.Required("path"): str}
+)
+@websocket_api.async_response
+async def ws_delete_page(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Remove a page and push the change to the panel."""
+    if (entry := _loaded_entry(hass, connection, msg)) is None:
+        return
+    try:
+        delete_page(hass, entry, msg["path"])
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_page", str(err))
+        return
+    await _send_reloaded(connection, msg, entry, None)
 
 
 @websocket_api.require_admin
@@ -1218,6 +1289,9 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_command)
     websocket_api.async_register_command(hass, ws_page_type_call)
     websocket_api.async_register_command(hass, ws_set_sidebar)
+    websocket_api.async_register_command(hass, ws_page_types)
+    websocket_api.async_register_command(hass, ws_save_page)
+    websocket_api.async_register_command(hass, ws_delete_page)
     websocket_api.async_register_command(hass, ws_sidebar_panel)
     websocket_api.async_register_command(hass, ws_sidebar_command)
     websocket_api.async_register_command(hass, ws_sidebar_page_type_call)

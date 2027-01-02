@@ -420,7 +420,7 @@ test('flyscreen page lists pages and links to where Home Assistant keeps setting
   const panel = {
     entry_id: 'entry-1',
     device_id: 'device-1',
-    dialog_paths: ['jobs'],
+    added_pages: [{ path: 'jobs', title: 'Jobs', page_type: 'checklist', config: {}, allow: { services: [] } }],
     title: 'Hall panel',
     connected: true,
     dashboard: 'wall-panel',
@@ -431,7 +431,7 @@ test('flyscreen page lists pages and links to where Home Assistant keeps setting
       tiles: [],
       views: [
         { path: 'home', title: 'Home' },
-        { path: 'jobs', title: 'Jobs', page_type: 'star-chart' },
+        { path: 'jobs', title: 'Jobs', page_type: 'checklist' },
         { path: 'yaml', title: 'Hand written', page_type: 'clock' },
       ],
     },
@@ -455,11 +455,11 @@ test('flyscreen page lists pages and links to where Home Assistant keeps setting
 
   const rows = [...byId('page-list').children].map((row) => [
     row.querySelector('span').textContent,
-    row.querySelector('a')?.getAttribute('href') ?? null,
+    row.querySelector('a')?.getAttribute('href') ?? row.querySelector('button')?.textContent ?? null,
   ]);
   assert.deepEqual(rows, [
     ['Home', '/wall-panel?edit=1'],
-    ['Jobs', '/config/integrations/integration/flyscreen'],
+    ['Jobs', 'Edit'],
     ['Hand written', null],
   ]);
   assert.equal(byId('device-link').getAttribute('href'), '/config/devices/device/device-1');
@@ -525,4 +525,77 @@ test('settings page reverts a failed save, closes its menu and keeps the preview
   byId('mode-inspect').click();
   await new Promise((resolve) => { setTimeout(resolve, 10); });
   assert.doesNotMatch(byId('inspect').textContent, /Compiled tiles/);
+});
+
+test('pages are added and removed on the Flyscreen page, keeping the form when a save is refused', async () => {
+  const win = bootPreview();
+  const el = win.document.createElement('flyscreen-preview-panel');
+  const panel = {
+    entry_id: 'entry-1',
+    title: 'Hall panel',
+    viewport: { width: 1280, height: 800 },
+    layout: { version: 1, theme: 'minimal', tiles: [], views: [] },
+    settings: {},
+    states: {},
+  };
+  const page = { path: 'jobs', title: 'Jobs', page_type: 'checklist', config: {}, allow: { services: [] } };
+  const calls = [];
+  let refuse = true;
+  el.hass = {
+    connection: { subscribeEvents: async () => () => {} },
+    states: { 'input_boolean.teeth': { state: 'off', attributes: { friendly_name: 'Teeth' } } },
+    callWS: async (msg) => {
+      calls.push(msg);
+      if (msg.type === 'flyscreen/panels') return { panels: [panel] };
+      if (msg.type === 'flyscreen/dashboards') return { dashboards: [] };
+      if (msg.type === 'flyscreen/page_types') {
+        return {
+          page_types: [{
+            name: 'checklist',
+            title: 'Checklist',
+            description: '',
+            services: ['input_boolean.turn_on'],
+            settings: [{ key: 'items', type: 'toggles', label: 'Items' }],
+          }],
+        };
+      }
+      if (msg.type === 'flyscreen/save_page') {
+        if (refuse) throw new Error('Too big');
+        return { panel: { ...panel, added_pages: [page], layout: { ...panel.layout, views: [{ ...page }] } } };
+      }
+      if (msg.type === 'flyscreen/delete_page') return { panel: { ...panel, added_pages: [] } };
+      return {};
+    },
+  };
+  win.document.body.appendChild(el);
+  const settle = () => new Promise((resolve) => { setTimeout(resolve, 10); });
+  await settle();
+  const byId = (id) => el.shadowRoot.getElementById(id);
+  const submit = () => byId('page-form').dispatchEvent(new win.Event('submit', { cancelable: true }));
+
+  byId('add-page').click();
+  await settle();
+  assert.equal(byId('side-main').hidden, true);
+  byId('page-title').value = 'Jobs';
+  byId('ws-items').querySelector('input[type="checkbox"]').checked = true;
+  submit();
+  await settle();
+  assert.equal(byId('notice').textContent, 'Too big');
+  assert.equal(byId('page-title').value, 'Jobs');
+
+  refuse = false;
+  submit();
+  await settle();
+  const saved = calls.filter((msg) => msg.type === 'flyscreen/save_page').pop();
+  assert.equal(saved.page_type, 'checklist');
+  assert.equal(JSON.stringify(saved.config), '{"items":[{"entity":"input_boolean.teeth","label":"Teeth"}]}');
+  assert.equal(byId('side-main').hidden, false);
+
+  byId('page-list').querySelector('button').click();
+  await settle();
+  byId('page-remove').click();
+  byId('page-remove').click();
+  await settle();
+  assert.equal(calls.filter((msg) => msg.type === 'flyscreen/delete_page')[0].path, 'jobs');
+  assert.equal(byId('page-list').children.length, 0);
 });

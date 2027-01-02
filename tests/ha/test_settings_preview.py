@@ -15,6 +15,12 @@ from homeassistant.helpers import entity_registry as er
 from custom_components.flyscreen.const import DASHBOARD_DEFAULT, DOMAIN
 from custom_components.flyscreen.packs import OCCASION, active_occasion, load_catalog
 from custom_components.flyscreen.panel import Panel
+from custom_components.flyscreen.select import (
+    PanelCharacterSelect,
+    PanelSeasonSelect,
+    PanelThemeSelect,
+    PanelWakeSensorSelect,
+)
 
 from .conftest import KEY
 
@@ -561,3 +567,11 @@ async def test_old_wake_sensor_text_entity_is_removed(hass, entry):
     assert hass.states.get(_entity_id(hass, "select", "wake_sensor")).state == "binary_sensor.hall"
     (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     assert device.configuration_url == "homeassistant://flyscreen"
+
+
+def test_look_entities_are_off_until_asked_for(entry):
+    """Looks are set on the Flyscreen page; only the wake sensor belongs on the device page."""
+    panel = entry.runtime_data
+    for look in (PanelThemeSelect(panel), PanelSeasonSelect(panel), PanelCharacterSelect(panel)):
+        assert look._attr_entity_registry_enabled_default is False
+    assert PanelWakeSensorSelect(panel)._attr_entity_registry_enabled_default is True

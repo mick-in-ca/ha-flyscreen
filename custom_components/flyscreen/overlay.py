@@ -839,7 +839,7 @@ def _load_overlay_and_page_types_sync(
     result = load_overlay_sync(paths, base_dir)
     overlay = result["overlay"]
     custom_pages = list(overlay.get("custom_pages", [])) if isinstance(overlay, dict) else []
-    # Pages made in Home Assistant's dialogs join the ones written in YAML, and share their limits.
+    # Pages added on the Flyscreen page join the ones written in YAML, and share their limits.
     taken = {view["path"].lower() for view in custom_pages}
     for view in added_views:
         path, number = view["path"], 2
@@ -873,9 +873,9 @@ async def async_load_overlay(hass: HomeAssistant, entry: ConfigEntry) -> dict[st
     """Load this panel's optional overlay YAML, custom CSS, and drop-in page types from <config>/flyscreen/."""
     base_dir = Path(hass.config.path(LAYOUT_DIR))
     paths = overlay_candidate_paths(base_dir.parent, entry.unique_id)
-    from .custom_pages import subentry_custom_pages  # custom_pages imports this module
+    from .custom_pages import entry_custom_pages  # custom_pages imports this module
 
-    views = subentry_custom_pages(entry)
+    views = entry_custom_pages(entry)
     return await hass.async_add_executor_job(_load_overlay_and_page_types_sync, paths, base_dir, views)
 
 

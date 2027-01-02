@@ -7,10 +7,8 @@ from pathlib import Path
 
 import pytest
 import voluptuous as vol
-from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER
 
 from custom_components.flyscreen.overlay import PAGE_TYPE_MANIFEST_SCHEMA, _load_overlay_and_page_types_sync
-from custom_components.flyscreen.preview import _panel_summary
 
 MANIFEST = {
     "name": "Star chart",
@@ -37,71 +35,71 @@ def _install(folder: Path, manifest: dict) -> None:
     (folder / "star-chart.json").write_text(json.dumps(manifest))
 
 
-async def _start(hass, entry, source=SOURCE_USER, **context):
-    return await hass.config_entries.subentries.async_init(
-        (entry.entry_id, "custom_page"), context={"source": source, **context}
-    )
+async def _command(ws, message_id, command, **fields):
+    await ws.send_json({"id": message_id, "type": f"flyscreen/{command}", **fields})
+    return await ws.receive_json()
 
 
-async def test_dialog_adds_changes_and_removes_a_page(hass, entry, page_types):
-    """The dialog stores the page, grants what was picked and the panel follows."""
+def _pages(panel):
+    return [view["path"] for view in panel.welcome_payload()["layout"].get("views", []) if view.get("page_type")]
+
+
+async def test_page_is_added_changed_and_removed(hass, entry, page_types, hass_ws_client):
+    """A saved page is stored, grants what was picked and reaches the panel."""
     _install(page_types, MANIFEST)
-    hass.states.async_set("input_boolean.teeth", "off", {"friendly_name": "Teeth"})
-    configure = hass.config_entries.subentries.async_configure
+    ws = await hass_ws_client(hass)
+    page = {"entry_id": entry.entry_id, "page_type": "star-chart"}
+    jobs = [{"entity": "input_boolean.teeth", "label": "Teeth"}]
 
-    flow = await _start(hass, entry)
-    flow = await configure(flow["flow_id"], {"page_type": "star-chart"})
-    assert flow["step_id"] == "settings"
-    assert flow["description_placeholders"]["access"] == "input_boolean.turn_on"
-    flow = await configure(
-        flow["flow_id"],
-        {"title": "My jobs", "Whose chart?": "Sam", "Colour": [255, 0, 16], "Jobs": ["input_boolean.teeth"]},
+    saved = await _command(
+        ws, 1, "save_page", **page, title="My jobs", config={"name": " Sam ", "tint": "#ff0010", "items": jobs}
     )
-    assert flow["type"] == "create_entry"
-    await hass.async_block_till_done()
-
-    (subentry,) = entry.subentries.values()
-    assert subentry.title == "My jobs"
-    assert dict(subentry.data) == {
-        "page_type": "star-chart",
+    assert saved["result"]["path"] == "my_jobs"
+    (stored,) = saved["result"]["panel"]["added_pages"]
+    assert stored == {
         "path": "my_jobs",
-        "config": {"name": "Sam", "tint": "#ff0010", "items": [{"entity": "input_boolean.teeth", "label": "Teeth"}]},
+        "title": "My jobs",
+        "page_type": "star-chart",
+        "config": {"name": "Sam", "tint": "#ff0010", "items": jobs},
         "allow": {"entities": ["input_boolean.teeth"], "services": ["input_boolean.turn_on"]},
     }
     panel = entry.runtime_data
-    assert [view["path"] for view in panel.welcome_payload()["layout"]["views"] if view.get("page_type")] == ["my_jobs"]
+    assert _pages(panel) == ["my_jobs"]
 
     _install(page_types, {**MANIFEST, "services": ["input_boolean.turn_on", "input_boolean.turn_off"]})
-    flow = await _start(hass, entry, SOURCE_RECONFIGURE, subentry_id=subentry.subentry_id)
-    flow = await configure(flow["flow_id"], {"title": "Jobs", "Jobs": []})
-    assert flow["reason"] == "reconfigure_successful"
-    (changed,) = entry.subentries.values()
-    assert changed.data["config"] == {}
-    assert changed.data["allow"] == {"entities": [], "services": ["input_boolean.turn_on"]}
+    saved = await _command(ws, 2, "save_page", **page, path="my_jobs", title="Jobs", config={"items": [], "name": ""})
+    (changed,) = saved["result"]["panel"]["added_pages"]
+    assert changed["config"] == {"tint": "#ff0010"}
+    assert changed["allow"] == {"entities": [], "services": ["input_boolean.turn_on"]}
 
-    summary = _panel_summary(entry.entry_id, entry.title, panel)
-    assert summary["dialog_paths"] == ["my_jobs"]
-    assert summary["device_id"]
+    refused = await _command(ws, 3, "save_page", **page, path="my_jobs", title="Jobs", config={"tint": "red"})
+    assert refused["error"]["code"] == "invalid_page"
 
-    hass.config_entries.async_remove_subentry(entry, subentry.subentry_id)
-    await hass.async_block_till_done()
-    assert not [view for view in panel.welcome_payload()["layout"].get("views", []) if view.get("page_type")]
+    assert (await _command(ws, 4, "delete_page", entry_id=entry.entry_id, path="my_jobs"))["success"]
+    assert _pages(panel) == []
+    assert (await _command(ws, 5, "delete_page", entry_id=entry.entry_id, path="my_jobs"))["error"]
 
 
-async def test_built_in_checklist_needs_no_files(hass, entry, tmp_path, monkeypatch):
+async def test_built_in_checklist_needs_no_files(hass, entry, tmp_path, monkeypatch, hass_ws_client):
     """A fresh install can add a checklist without anything under /config/flyscreen."""
     monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
-    hass.states.async_set("input_boolean.teeth", "off", {"friendly_name": "Teeth"})
-    configure = hass.config_entries.subentries.async_configure
+    ws = await hass_ws_client(hass)
 
-    flow = await _start(hass, entry)
-    flow = await configure(flow["flow_id"], {"page_type": "checklist"})
-    flow = await configure(flow["flow_id"], {"title": "Jobs", "Items": ["input_boolean.teeth"]})
-    assert flow["type"] == "create_entry"
-    await hass.async_block_till_done()
+    listed = await _command(ws, 1, "page_types")
+    assert [item["title"] for item in listed["result"]["page_types"]] == ["Checklist"]
+    saved = await _command(
+        ws,
+        2,
+        "save_page",
+        entry_id=entry.entry_id,
+        page_type="checklist",
+        title="Jobs",
+        config={"items": [{"entity": "input_boolean.teeth", "label": "Teeth"}]},
+    )
+    assert saved["success"]
 
     panel = entry.runtime_data
-    assert [view["path"] for view in panel.welcome_payload()["layout"]["views"] if view.get("page_type")] == ["jobs"]
+    assert _pages(panel) == ["jobs"]
     assert "input_boolean.teeth" in panel.page_type_entities
     assert panel.page_type_script_info("checklist")
 
@@ -129,22 +127,19 @@ def test_manifest_cannot_limit_entities_and_offer_toggles():
         PAGE_TYPE_MANIFEST_SCHEMA({"entities": [], "settings": [{"key": "a", "type": "toggles", "label": "A"}]})
 
 
-async def _add(hass, entry, title):
-    flow = await _start(hass, entry)
-    flow = await hass.config_entries.subentries.async_configure(flow["flow_id"], {"page_type": "star-chart"})
-    return await hass.config_entries.subentries.async_configure(flow["flow_id"], {"title": title})
-
-
-async def test_dialog_keeps_yaml_limits(hass, entry, page_types):
-    """A page YAML would refuse is refused by the dialog, and so is a ninth page."""
+async def test_saving_keeps_yaml_limits(hass, entry, page_types, hass_ws_client):
+    """A page YAML would refuse is refused here too, and so is a ninth page."""
     _install(page_types, MANIFEST)
-    assert (await _add(hass, entry, "x" * 81))["errors"] == {"base": "invalid_page"}
+    ws = await hass_ws_client(hass)
+    page = {"entry_id": entry.entry_id, "page_type": "star-chart", "config": {}}
+
+    assert (await _command(ws, 1, "save_page", **page, title="x" * 81))["error"]
     for number in range(8):
-        assert (await _add(hass, entry, f"Page {number}"))["type"] == "create_entry"
-    assert (await _start(hass, entry))["reason"] == "too_many_pages"
+        assert (await _command(ws, 2 + number, "save_page", **page, title=f"Page {number}"))["success"]
+    assert "at most 8" in (await _command(ws, 10, "save_page", **page, title="Ninth"))["error"]["message"]
 
 
-def test_dialog_pages_share_paths_and_limits_with_yaml(tmp_path):
+def test_added_pages_share_paths_and_limits_with_yaml(tmp_path):
     """Added pages never take a YAML path or push past the page limit, and say so."""
     base = tmp_path / "flyscreen"
     (base / "page_types").mkdir(parents=True)
