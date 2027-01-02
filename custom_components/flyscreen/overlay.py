@@ -39,6 +39,8 @@ from .layout import LAYOUT_DIR, LAYOUT_SCHEMA, VIEW_SCHEMA
 
 _LOGGER = logging.getLogger(__name__)
 
+BUILT_IN_PAGE_TYPES = Path(__file__).parent / PAGE_TYPES_DIR
+
 DEFAULT_OVERLAY_FILE = "overlay.yaml"
 MAX_OVERLAY_YAML_BYTES = 64 * 1024
 MAX_PAGE_TYPE_CONFIG_DEPTH = 6
@@ -671,6 +673,23 @@ def _read_page_type_file(
     return text, [], True
 
 
+def _check_page_types_dir(base_dir: Path) -> tuple[Path, str | None]:
+    """Return the household's resolved page types directory, and why it cannot be used if it cannot."""
+    page_types_dir = base_dir / PAGE_TYPES_DIR
+    try:
+        resolved_base = base_dir.resolve()
+        if not page_types_dir.exists() and not page_types_dir.is_symlink():
+            return page_types_dir, f"Flyscreen page types directory {page_types_dir} not found"
+        resolved = page_types_dir.resolve()
+    except OSError as err:
+        return page_types_dir, f"Could not resolve Flyscreen page types directory: {err}"
+    if resolved == resolved_base or not resolved.is_relative_to(resolved_base):
+        return resolved, f"Flyscreen page types directory escapes {base_dir}"
+    if not resolved.is_dir():
+        return resolved, f"Flyscreen page types path {page_types_dir} is not a directory"
+    return resolved, None
+
+
 def load_page_types_sync(custom_pages: list[dict[str, Any]] | None, base_dir: Path) -> dict[str, Any]:
     """Load, validate, and intersect allowlists for overlay custom_pages from <base_dir>/page_types/."""
     if not custom_pages:
@@ -678,28 +697,7 @@ def load_page_types_sync(custom_pages: list[dict[str, Any]] | None, base_dir: Pa
 
     warnings: list[str] = []
     page_types_dir = base_dir / PAGE_TYPES_DIR
-    try:
-        resolved_base = base_dir.resolve()
-        if not page_types_dir.exists() and not page_types_dir.is_symlink():
-            warning = f"Flyscreen page types directory {page_types_dir} not found"
-            _LOGGER.warning("%s", warning)
-            return {"page_types": [], "custom_pages": [], "page_type_css": "", "warnings": [warning]}
-        resolved_page_types_dir = page_types_dir.resolve()
-    except OSError as err:
-        warning = f"Could not resolve Flyscreen page types directory: {err}"
-        _LOGGER.warning("%s", warning)
-        return {"page_types": [], "custom_pages": [], "page_type_css": "", "warnings": [warning]}
-
-    if resolved_page_types_dir == resolved_base or not resolved_page_types_dir.is_relative_to(resolved_base):
-        warning = f"Flyscreen page types directory escapes {base_dir}"
-        _LOGGER.warning("%s", warning)
-        return {"page_types": [], "custom_pages": [], "page_type_css": "", "warnings": [warning]}
-
-    if not resolved_page_types_dir.is_dir():
-        warning = f"Flyscreen page types path {page_types_dir} is not a directory"
-        _LOGGER.warning("%s", warning)
-        return {"page_types": [], "custom_pages": [], "page_type_css": "", "warnings": [warning]}
-
+    resolved_page_types_dir, dir_problem = _check_page_types_dir(base_dir)
     loaded_page_types: list[dict[str, Any]] = []
     compiled_views: list[dict[str, Any]] = []
     css_by_page_type: dict[str, str] = {}
@@ -712,9 +710,20 @@ def load_page_types_sync(custom_pages: list[dict[str, Any]] | None, base_dir: Pa
             warnings.append(f"Rejected invalid page type name {name!r}")
             continue
 
+        # A household's own .js replaces a built-in one, with its own .json and .css. A broken copy
+        # drops the page rather than quietly showing the built-in.
+        folder, resolved_folder = page_types_dir, resolved_page_types_dir
+        if (BUILT_IN_PAGE_TYPES / f"{name}.js").is_file() and not (folder / f"{name}.js").exists():
+            folder, resolved_folder = BUILT_IN_PAGE_TYPES, BUILT_IN_PAGE_TYPES.resolve()
+        elif dir_problem:
+            if dir_problem not in warnings:
+                _LOGGER.warning("%s", dir_problem)
+                warnings.append(dir_problem)
+            continue
+
         js_text, js_warnings, _ = _read_page_type_file(
-            page_types_dir,
-            resolved_page_types_dir,
+            folder,
+            resolved_folder,
             f"{name}.js",
             max_bytes=MAX_PAGE_TYPE_JS_BYTES,
             required=True,
@@ -724,8 +733,8 @@ def load_page_types_sync(custom_pages: list[dict[str, Any]] | None, base_dir: Pa
             continue
 
         manifest_text, manifest_warnings, manifest_existed = _read_page_type_file(
-            page_types_dir,
-            resolved_page_types_dir,
+            folder,
+            resolved_folder,
             f"{name}.json",
             max_bytes=MAX_PAGE_TYPE_MANIFEST_BYTES,
             required=False,
@@ -762,8 +771,8 @@ def load_page_types_sync(custom_pages: list[dict[str, Any]] | None, base_dir: Pa
             effective_services = panel_services
 
         css_text, css_file_warnings, css_existed = _read_page_type_file(
-            page_types_dir,
-            resolved_page_types_dir,
+            folder,
+            resolved_folder,
             f"{name}.css",
             max_bytes=MAX_PAGE_TYPE_CSS_BYTES,
             required=False,
@@ -2118,6 +2127,12 @@ async def async_save_overlay(
     return await hass.async_add_executor_job(
         lambda: save_overlay_sync(target, base_dir, overlay_yaml, custom_css=custom_css, default_css_file=default_css)
     )
+
+
+async def async_list_available_page_types(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """List built-in page types followed by installed ones; a later name replaces an earlier one."""
+    built_in = await hass.async_add_executor_job(list_installed_page_types_sync, BUILT_IN_PAGE_TYPES.parent)
+    return built_in + await async_list_installed_page_types(hass)
 
 
 async def async_list_installed_page_types(hass: HomeAssistant) -> list[dict[str, Any]]:

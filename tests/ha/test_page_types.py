@@ -1301,3 +1301,33 @@ def test_page_type_attributes_past_the_depth_limit_become_text():
     while isinstance(value, dict):
         value = value["next"]
     assert isinstance(value, str)
+
+
+@pytest.mark.parametrize("household", ["missing", "not_a_directory", "own_copy"])
+def test_built_in_page_type_and_household_override(tmp_path, household):
+    """The built-in works whatever state the household folder is in; their own .js replaces it."""
+    base = tmp_path / "flyscreen"
+    base.mkdir()
+    if household == "not_a_directory":
+        (base / "page_types").write_text("")
+    elif household == "own_copy":
+        (base / "page_types").mkdir()
+        (base / "page_types" / "checklist.js").write_text("/* mine */", encoding="utf-8")
+    services = ["input_boolean.turn_on", "light.turn_on"]
+    views = [
+        {"path": name, "title": name, "page_type": name, "allow": {"entities": [], "services": services}}
+        for name in ("checklist", "absent")
+    ]
+
+    loaded = load_page_types_sync(views, base)
+
+    (page,) = loaded["page_types"]
+    assert loaded["warnings"]
+    if household == "own_copy":
+        assert page["js"] == "/* mine */"
+        assert page["services"] == services
+        assert not page["has_manifest"]
+    else:
+        assert "registerPageType('checklist'" in page["js"]
+        # The built-in manifest narrows what the panel allows.
+        assert page["services"] == ["input_boolean.turn_on"]

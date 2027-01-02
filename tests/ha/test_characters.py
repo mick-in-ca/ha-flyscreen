@@ -8,7 +8,12 @@ import voluptuous as vol
 from homeassistant.core import Context
 
 from custom_components.flyscreen.const import DOMAIN
-from custom_components.flyscreen.overlay import check_page_type_chrome44_compat, export_recipe, validate_custom_css
+from custom_components.flyscreen.overlay import (
+    BUILT_IN_PAGE_TYPES,
+    check_page_type_chrome44_compat,
+    export_recipe,
+    validate_custom_css,
+)
 from custom_components.flyscreen.packs import (
     CHARACTER,
     PackSourceError,
@@ -159,6 +164,14 @@ def test_example_page_type_is_chrome44_safe():
     css = (EXAMPLES / "star-chart.css").read_text(encoding="utf-8")
     assert validate_custom_css(css)[0] is not None
     assert check_page_type_chrome44_compat(js, css) == []
+
+
+def test_built_in_page_types_are_chrome44_safe():
+    """Built-in page types reach the old tablet WebView too."""
+    for path in BUILT_IN_PAGE_TYPES.glob("*.js"):
+        css = path.with_suffix(".css").read_text(encoding="utf-8")
+        assert validate_custom_css(css)[0] is not None
+        assert check_page_type_chrome44_compat(path.read_text(encoding="utf-8"), css) == []
 
 
 def test_recipe_keeps_builtin_character_ids_only():

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "Checklist",
+  "description": "Things to tick off, one input_boolean each.",
+  "services": ["input_boolean.turn_on", "input_boolean.turn_off"],
+  "settings": [{"key": "items", "type": "toggles", "label": "Items"}]
+}

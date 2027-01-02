@@ -12,6 +12,7 @@ module.exports = [
       'custom_components/flyscreen/frontend/icons.js',
       'tools/*.js',
       'examples/page_types/*.js',
+      'custom_components/flyscreen/page_types/*.js',
     ],
     languageOptions: { ecmaVersion: 5, sourceType: 'script', globals: globals.browser },
   },
