@@ -1,5 +1,6 @@
 """Authenticated Home Assistant sidebar preview for Flyscreen panels."""
 
+import logging
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -57,6 +58,8 @@ from .themes import (
     async_save_theme,
     valid_theme_id,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 DATA_PREVIEW: HassKey[bool] = HassKey("flyscreen_preview_setup")
 _BIND_ERROR_MESSAGES: dict[str, str] = {
@@ -478,7 +481,11 @@ async def _send_reloaded(
     connection: websocket_api.ActiveConnection, msg: dict[str, Any], entry: ConfigEntry, path: str | None
 ) -> None:
     """Redraw the panel after its pages changed and answer with its new summary."""
-    await entry.runtime_data.async_reload_overlay()
+    try:
+        await entry.runtime_data.async_reload_overlay()
+    except Exception:
+        # The change is stored; reporting failure would invite a second save and a duplicate page.
+        _LOGGER.exception("Could not redraw %s after its pages changed", entry.title)
     summary = _panel_summary(entry.entry_id, entry.title, entry.runtime_data)
     connection.send_result(msg["id"], {"panel": summary, "path": path})
 

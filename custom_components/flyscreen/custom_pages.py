@@ -118,6 +118,11 @@ async def async_save_page(
         if key not in config:
             continue
         value = vol.Schema(_value_validator(setting))(config[key])
+        if setting["type"] == "toggles":
+            # A blank label would leave a blank button on the tablet.
+            for item in value:
+                state = hass.states.get(item["entity"])
+                item["label"] = item["label"] or (state.name if state else item["entity"])
         if value in ("", []):
             new_config.pop(key, None)
         else:

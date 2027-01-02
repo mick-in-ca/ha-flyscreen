@@ -94,9 +94,9 @@ async def test_built_in_checklist_needs_no_files(hass, entry, tmp_path, monkeypa
         entry_id=entry.entry_id,
         page_type="checklist",
         title="Jobs",
-        config={"items": [{"entity": "input_boolean.teeth", "label": "Teeth"}]},
+        config={"items": [{"entity": "input_boolean.teeth"}]},
     )
-    assert saved["success"]
+    assert saved["result"]["panel"]["added_pages"][0]["config"]["items"][0]["label"] == "input_boolean.teeth"
 
     panel = entry.runtime_data
     assert _pages(panel) == ["jobs"]
