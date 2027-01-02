@@ -69,6 +69,8 @@ class PanelSettingSelect(PanelEntity, SelectEntity):
     def __init__(self, panel: Panel, key: str, values: tuple[str, ...]) -> None:
         """Attach one select setting to a panel."""
         super().__init__(panel, key)
+        # Looks are set on the Flyscreen page; enable an entity to change one from an automation.
+        self._attr_entity_registry_enabled_default = key == CONF_WAKE_SENSOR
         self._key = key
         self._fixed = values
         self._attr_translation_key = key

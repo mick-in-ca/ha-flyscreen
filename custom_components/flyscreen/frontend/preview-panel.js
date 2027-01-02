@@ -9,6 +9,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._mode = 'preview'; // 'preview' is the settings page; any other value is one advanced editor
     this._menuOpen = false;
     this._narrow = false;
+    this._pageTypes = [];
+    this._editingPage = null; // null, or { path } of the page in the form ('' for a new one)
     this._inspectData = null;
     this._inspectError = '';
     this._inspectLoading = false;
@@ -549,8 +551,11 @@ class FlyscreenPreviewPanel extends HTMLElement {
     byId('menu').hidden = !this._menuOpen;
     byId('menu-btn').setAttribute('aria-expanded', String(this._menuOpen));
     byId('sidebar').hidden = !panel || advanced;
+    byId('side-main').hidden = Boolean(this._editingPage);
+    byId('page-form').hidden = !this._editingPage;
     this._renderDashboardSelect();
     this._renderPageList(panel);
+    this._renderSettings(panel);
     this._renderOverlayEditor();
     this._renderThemesEditor();
     this._renderPageTypesEditor();
@@ -558,32 +563,381 @@ class FlyscreenPreviewPanel extends HTMLElement {
   }
 
   /**
-   * Lists the tablet's pages, each with where Home Assistant edits it, and links to its settings.
+   * Lists the tablet's pages: added ones open the form here, dashboard tabs open Home Assistant.
    * @param {Object|null} panel Selected panel summary.
    */
   _renderPageList(panel) {
     if (!panel) return;
     const list = this.shadowRoot.getElementById('page-list');
     const dashboard = this.shadowRoot.getElementById('edit-pages');
-    const added = panel.dialog_paths || [];
+    const added = panel.added_pages || [];
     list.replaceChildren(...(panel.layout?.views || []).map((view) => {
       const row = document.createElement('li');
       const name = document.createElement('span');
       name.textContent = view.title || view.path;
       row.appendChild(name);
-      const href = added.includes(view.path) ? INTEGRATION_PAGE : !view.page_type && panel.dashboard && dashboard.getAttribute('href');
-      if (href) {
-        const link = document.createElement('a');
-        link.href = href;
-        link.textContent = 'Edit';
-        link.setAttribute('aria-label', `Edit ${name.textContent}`);
-        row.appendChild(link);
+      const mine = added.find((page) => page.path === view.path || `${page.path}-page_type` === view.path);
+      let control = null;
+      if (mine) {
+        control = document.createElement('button');
+        control.type = 'button';
+        control.className = 'link';
+        control.addEventListener('click', () => this._openPageForm(mine));
+      } else if (!view.page_type && panel.dashboard) {
+        control = document.createElement('a');
+        control.href = dashboard.getAttribute('href');
+      }
+      if (control) {
+        control.textContent = 'Edit';
+        control.setAttribute('aria-label', `Edit ${name.textContent}`);
+        row.appendChild(control);
       }
       return row;
     }));
     const device = this.shadowRoot.getElementById('device-link');
     device.hidden = !panel.device_id;
-    device.href = `/config/devices/device/${panel.device_id}`;
+    if (panel.device_id) device.href = `/config/devices/device/${panel.device_id}`;
+  }
+
+  /**
+   * Fills a select and chooses the current value, adding it when the list lacks it.
+   * @param {string} id Element ID of the select.
+   * @param {Array<[string, string]>} options Value and label pairs.
+   * @param {string} current Value to select.
+   */
+  _renderOptions(id, options, current) {
+    const sel = this.shadowRoot.getElementById(id);
+    if (this.shadowRoot.activeElement === sel) return;
+    const all = options.some(([value]) => value === current) ? options : [...options, [current, current]];
+    sel.replaceChildren(...all.map(([value, label]) => {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = label;
+      return opt;
+    }));
+    sel.value = current;
+  }
+
+  /** @param {Object|null} panel Selected panel summary, whose look and menu entry are shown. */
+  _renderSettings(panel) {
+    if (!panel) return;
+    const settings = panel.settings || {};
+    const themes = panel.available_themes?.length
+      ? panel.available_themes
+      : [{ id: 'comic', name: 'Comic' }, { id: 'minimal', name: 'Minimal' }];
+    this._renderOptions('theme-select', themes.map((t) => [t.id, t.name || t.id]), settings.theme || panel.layout?.theme || 'minimal');
+    this._renderOptions('color-select', [['auto', 'Follow the sun'], ['light', 'Light'], ['dark', 'Dark']], settings.color_mode || 'auto');
+    this._renderOptions(
+      'season-select',
+      [['auto', 'By date'], ...(panel.available_occasions || []).map((o) => [o.id, o.name]), ['off', 'Off']],
+      settings.season || 'auto',
+    );
+    this._renderOptions(
+      'decor-select',
+      [['none', 'None'], ...(panel.available_characters || []).map((c) => [c.id, c.name])],
+      settings.character || 'none',
+    );
+    this.shadowRoot.getElementById('effects-toggle').checked = settings.effects !== 'off';
+    const menu = panel.sidebar || {};
+    this.shadowRoot.getElementById('menu-enabled').checked = Boolean(menu.enabled);
+    this.shadowRoot.getElementById('menu-admin').checked = menu.admin_only !== false;
+    ['title', 'icon'].forEach((key) => {
+      const input = this.shadowRoot.getElementById(`menu-${key}`);
+      if (this.shadowRoot.activeElement !== input) input.value = menu[key] || '';
+    });
+  }
+
+  /**
+   * Saves the Home Assistant menu entry for the selected tablet.
+   * @param {Object} changes Fields accepted by flyscreen/set_sidebar.
+   */
+  async _setSidebar(changes) {
+    const panel = this._selectedPanel();
+    if (!panel) return;
+    try {
+      this._replacePanel(await this._hass.callWS({ type: 'flyscreen/set_sidebar', entry_id: panel.entry_id, ...changes }));
+      this._setNotice('');
+    } catch (err) {
+      this._saveFailed(err, 'Could not change the menu entry.');
+    }
+  }
+
+  /**
+   * Shows the add or edit form in place of the settings.
+   * @param {Object|null} page Added page to change, or null for a new one.
+   */
+  async _openPageForm(page) {
+    try {
+      this._pageTypes = (await this._hass.callWS({ type: 'flyscreen/page_types' })).page_types || [];
+    } catch (err) {
+      this._setNotice(err.message || 'Could not list the kinds of page.', true);
+      return;
+    }
+    this._editingPage = { path: page?.path || '' };
+    this._buildPageForm(page, page?.page_type || this._pageTypes[0]?.name);
+    this._updateUI();
+  }
+
+  _closePageForm() {
+    this._editingPage = null;
+    this._updateUI();
+  }
+
+  /**
+   * Draws the form a page type's manifest declares. Nothing is saved until Save is pressed.
+   * @param {Object|null} page Page being changed, or null for a new one.
+   * @param {string} typeName Page type whose settings to show.
+   */
+  _buildPageForm(page, typeName) {
+    const form = this.shadowRoot.getElementById('page-form');
+    const el = (tag, props = {}, ...children) => {
+      const node = Object.assign(document.createElement(tag), props);
+      node.append(...children);
+      return node;
+    };
+    const field = (label, control) => el('label', { className: 'field' }, el('span', { className: 'label' }, label), control);
+    const kind = this._pageTypes.find((t) => t.name === typeName) || { name: typeName, title: typeName, settings: [], services: [] };
+    const title = el('input', { type: 'text', id: 'page-title', maxLength: 80, value: page?.title || '', placeholder: kind.title });
+    const back = el('button', { type: 'button', id: 'page-back', className: 'link' }, '\u2190 Back');
+    back.addEventListener('click', () => this._closePageForm());
+    form.replaceChildren(back, el('span', { className: 'label' }, page ? 'Edit page' : 'Add page'));
+
+    if (!page) {
+      const picker = el('select', { id: 'page-type' }, ...this._pageTypes.map((t) => el('option', { value: t.name }, t.title)));
+      picker.value = kind.name;
+      picker.addEventListener('change', () => this._buildPageForm(null, picker.value));
+      form.append(field('What kind?', picker));
+    }
+    if (kind.description) form.append(el('span', { className: 'hint' }, kind.description));
+    form.append(field('Name', title));
+
+    const readers = kind.settings.map((setting) => {
+      const current = page?.config?.[setting.key];
+      const id = `ws-${setting.key}`;
+      if (setting.type === 'toggles') {
+        const { node, read } = this._toggleList(id, current, kind.services, el);
+        form.append(el('div', { className: 'field' }, el('span', { className: 'label' }, setting.label), node));
+        return [setting.key, read];
+      }
+      if (setting.type === 'select' || setting.type === 'character') {
+        const options = setting.type === 'select'
+          ? setting.options
+          : (this._selectedPanel().available_characters || []).map((c) => ({ value: c.id, label: c.name }));
+        // A value that is no longer offered stays selectable, so saving another field does not wipe it.
+        const all = !current || options.some((o) => o.value === current)
+          ? options
+          : [...options, { value: current, label: `${current} (missing)` }];
+        const input = el('select', { id }, el('option', { value: '' }, 'Default'),
+          ...all.map((o) => el('option', { value: o.value }, o.label)));
+        input.value = current || '';
+        form.append(field(setting.label, input));
+        return [setting.key, () => input.value];
+      }
+      if (setting.type === 'color') {
+        // A colour input cannot be empty, so "not set" is tracked beside it.
+        const input = el('input', { type: 'color', id, value: current || '#888888' });
+        let chosen = Boolean(current);
+        input.addEventListener('input', () => { chosen = true; });
+        const clear = el('button', { type: 'button', id: `${id}-clear`, className: 'link' }, 'Use the default colour');
+        clear.addEventListener('click', () => {
+          chosen = false;
+          input.value = '#888888';
+        });
+        form.append(field(setting.label, input), clear);
+        return [setting.key, () => (chosen ? input.value : '')];
+      }
+      const input = el('input', { type: 'text', id, maxLength: 120, value: current || '' });
+      form.append(field(setting.label, input));
+      return [setting.key, () => input.value.trim()];
+    });
+
+    const services = page ? page.allow?.services : kind.services;
+    if (services?.length) {
+      form.append(el('span', { className: 'hint' }, `Taps on this page may run: ${services.join(', ')}.`));
+    }
+    const save = el('button', { type: 'submit', id: 'page-save', className: 'is-active' }, page ? 'Save' : 'Add page');
+    form.append(save);
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      this._changePage('save_page', {
+        ...(page ? { path: page.path } : {}),
+        page_type: kind.name,
+        title: title.value.trim() || page?.title || kind.title,
+        config: Object.fromEntries(readers.map(([key, read]) => [key, read()])),
+      }).then(() => { save.disabled = false; });
+    };
+    if (page) {
+      const remove = el('button', { type: 'button', id: 'page-remove', className: 'danger' }, 'Remove this page');
+      remove.addEventListener('click', () => {
+        if (remove.dataset.armed) this._changePage('delete_page', { path: page.path });
+        else {
+          remove.dataset.armed = '1';
+          remove.textContent = 'Tap again to remove';
+        }
+      });
+      form.append(remove);
+    }
+  }
+
+  /**
+   * Builds the checklist for a toggles setting.
+   * @param {string} id Element ID of the list.
+   * @param {Array<{entity: string, label: string}>} current Items already chosen.
+   * @param {string[]} services Services the page calls, which decide what can be picked.
+   * @param {Function} el Element builder.
+   * @returns {{node: HTMLElement, read: Function}} The list and a reader for the chosen items.
+   */
+  _toggleList(id, current, services, el) {
+    const states = this._hass?.states || {};
+    const chosen = new Map((Array.isArray(current) ? current : []).map((i) => [i.entity, i.label]));
+    let domains = [...new Set(services.map((s) => s.split('.')[0]))];
+    if (!domains.length || domains.includes('homeassistant')) domains = ['input_boolean', 'switch', 'light'];
+    const ids = [...chosen.keys(), ...Object.keys(states)
+      .filter((eid) => domains.includes(eid.split('.')[0]) && !chosen.has(eid)).sort()];
+    const rows = ids.map((eid) => {
+      const name = states[eid]?.attributes?.friendly_name || eid;
+      const box = el('input', { type: 'checkbox', checked: chosen.has(eid) });
+      box.setAttribute('aria-label', name);
+      const label = el('input', { type: 'text', maxLength: 120, value: chosen.get(eid) ?? name });
+      label.setAttribute('aria-label', `Label for ${name}`);
+      return { eid, box, label, node: el('div', { className: 'toggle-row' }, box, label) };
+    });
+    const node = el('div', { id, className: 'toggle-list' }, ...rows.map((r) => r.node));
+    if (!rows.length) {
+      node.append(el('span', { className: 'hint' }, `No ${domains.join(' or ')} entities yet. Make a Toggle helper in Home Assistant first.`));
+    }
+    return {
+      node,
+      read: () => rows.filter((r) => r.box.checked).map((r) => ({ entity: r.eid, label: r.label.value.trim() })),
+    };
+  }
+
+  /**
+   * Saves or removes an added page, then returns to the settings.
+   * @param {string} command 'save_page' or 'delete_page'.
+   * @param {Object} fields Fields of that command.
+   */
+  async _changePage(command, fields) {
+    const panel = this._selectedPanel();
+    try {
+      const res = await this._hass.callWS({ type: `flyscreen/${command}`, entry_id: panel.entry_id, ...fields });
+      this._setNotice('');
+      this._editingPage = null;
+      this._replacePanel(res.panel);
+    } catch (err) {
+      // The form stays as typed, so the problem can be put right.
+      this._setNotice(err.message || 'Could not save that page.', true);
+    }
+  }
+
+  /**
+   * Opens or closes a "Make your own" form under the control it belongs to.
+   * @param {HTMLElement} host Container the form is drawn in.
+   * @param {string} kind 'theme' or 'character'.
+   * @param {Function} use Called with the new ID and name to put it into use.
+   */
+  _toggleMaker(host, kind, use) {
+    if (host.firstChild) {
+      host.replaceChildren();
+      return;
+    }
+    const inputs = {};
+    MAKERS[kind].fields.forEach((field) => {
+      const label = Object.assign(document.createElement('label'), { className: 'field' });
+      const input = document.createElement(field.options ? 'select' : 'input');
+      (field.options || []).forEach(([value, text]) => input.append(new Option(text, value)));
+      if (!field.options) input.type = field.type || 'text';
+      input.id = `make-${kind}-${field.key}`;
+      input.value = field.value;
+      inputs[field.key] = input;
+      label.append(Object.assign(document.createElement('span'), { className: 'hint', textContent: field.label }), input);
+      host.append(label);
+    });
+    const create = Object.assign(document.createElement('button'), {
+      type: 'button', id: `make-${kind}-save`, textContent: `Create ${kind}`,
+    });
+    create.addEventListener('click', async () => {
+      const values = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
+      if (!values.name) {
+        this._setNotice('Give it a name first.', true);
+        inputs.name.focus();
+        return;
+      }
+      create.disabled = true;
+      try {
+        const id = await this._createPack(kind, values);
+        // Not every use of a new pack refreshes the tablet summary, and a stale list would reuse the ID.
+        const panel = this._selectedPanel();
+        const list = kind === 'theme' ? 'available_themes' : 'available_characters';
+        panel[list] = [...(panel[list] || []), { id, name: values.name }];
+        host.replaceChildren();
+        await use(id, values.name);
+      } catch (err) {
+        create.disabled = false;
+        this._setNotice(err.message || `Could not create the ${kind}.`, true);
+      }
+    });
+    const full = Object.assign(document.createElement('button'), {
+      type: 'button', className: 'link', textContent: 'More control: open the editor',
+    });
+    full.addEventListener('click', () => this._openMode(kind === 'theme' ? 'themes' : 'character'));
+    host.append(create, full);
+    inputs.name.focus();
+  }
+
+  /**
+   * Saves a theme or character built from the short form.
+   * @param {string} kind 'theme' or 'character'.
+   * @param {Object<string, string>} v Form values by field key.
+   * @returns {Promise<string>} The new ID.
+   */
+  async _createPack(kind, v) {
+    const panel = this._selectedPanel();
+    const known = kind === 'theme' ? panel.available_themes : panel.available_characters;
+    const id = freeId(v.name, (known || []).map((item) => item.id));
+    if (kind === 'theme') {
+      // [class] outranks the base theme's light-mode rules without needing !important.
+      const at = `body.theme-${id}[class]`;
+      await this._hass.callWS({
+        type: 'flyscreen/save_theme',
+        theme_id: id,
+        name: v.name,
+        base: v.base,
+        css: [
+          `${at} { background: ${v.background}; color: ${v.text}; }`,
+          `${at} .tile, ${at} .chip, ${at} .fs-card, ${at} .fs-btn, ${at} .view-nav-btn, ${at} .pop-btn, ${at} .pop-close, `
+            + `${at} .drawer-btn { background: ${v.card}; color: ${v.text}; }`,
+          `${at} .tile .state { color: ${v.text}; }`,
+          `${at} .section, ${at} .view-nav, ${at} .pop, ${at} .drawer { background: ${v.background}; color: ${v.text}; }`,
+          `${at} .tile-icon { background: transparent; color: inherit; }`,
+          `${at} .tile.is-on, ${at} .chip.is-on, ${at} .fs-btn.is-on, ${at} .view-nav-btn.is-active { background: ${v.accent}; `
+            + `border-color: ${v.accent}; color: ${readableOn(v.accent)}; }`,
+          `${at} .tile.is-on .state { color: ${readableOn(v.accent)}; }`,
+        ].join('\n'),
+      });
+      return id;
+    }
+    const list = (text) => text.split(',').map((item) => item.trim()).filter(Boolean);
+    const at = `body .character-${id}`;
+    await this._hass.callWS({
+      type: 'flyscreen/save_pack',
+      kind: 'character',
+      pack_id: id,
+      name: v.name,
+      css: [
+        `${at} .fs-title, ${at} .section-heading { color: ${v.accent}; }`,
+        `${at} .tile.is-on { border-color: ${v.accent}; }`,
+        `${at} .fs-bar-fill { background: ${v.accent}; }`,
+      ].join('\n'),
+      data: JSON.stringify({
+        accent: v.accent,
+        words: { title: v.title, empty: v.empty },
+        ranks: list(v.ranks),
+        celebrations: list(v.cheers),
+      }),
+    });
+    return id;
   }
 
   /**
@@ -1783,6 +2137,14 @@ class FlyscreenPreviewPanel extends HTMLElement {
           border: 1px solid var(--divider-color, #2c313a);
         }
         .field { display: flex; flex-direction: column; gap: 8px; }
+        .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .row select, .row input[type="text"] { width: 55%; }
+        #side-main { display: flex; flex-direction: column; gap: 22px; }
+        summary { cursor: pointer; min-height: 40px; font-weight: 700; font-size: 14px; }
+        .toggle-list { max-height: 240px; overflow-y: auto; }
+        .toggle-row { display: flex; align-items: center; gap: 10px; }
+        .toggle-row input[type="text"] { flex: 1 1 auto; min-width: 0; }
+        input[type="color"] { width: 56px; height: 36px; padding: 2px; }
         .label { font-size: 14px; font-weight: 700; }
         .hint { font-size: 12px; opacity: 0.72; line-height: 1.4; }
         .notice {
@@ -1978,15 +2340,41 @@ class FlyscreenPreviewPanel extends HTMLElement {
       <div id="empty" hidden>No paired Flyscreen panels yet.</div>
       <div class="main">
         <aside id="sidebar" hidden>
-          <label class="field"><span class="label">Pages from</span><select id="dashboard-select"></select></label>
-          <a id="edit-pages" href="/lovelace" hidden>Edit pages in Home Assistant</a>
-          <ul id="page-list" aria-label="Pages on the tablet"></ul>
-          <a href="${INTEGRATION_PAGE}">+ Add page</a>
-          <nav class="field" aria-label="Settings">
-            <a id="device-link" hidden>Look and screen settings</a>
-            <a href="${INTEGRATION_PAGE}">Themes, characters and the menu entry</a>
-            <button id="mode-inspect" type="button" class="link">Troubleshooting</button>
-          </nav>
+          <div id="side-main">
+            <section class="field" aria-label="Pages">
+              <span class="label">Pages</span>
+              <label class="field"><span class="hint">Dashboard tabs come from</span><select id="dashboard-select"></select></label>
+              <a id="edit-pages" href="/lovelace" hidden>Edit dashboard tabs in Home Assistant</a>
+              <ul id="page-list" aria-label="Pages on the tablet"></ul>
+              <button id="add-page" type="button">+ Add page</button>
+            </section>
+            <section class="field" aria-label="Look">
+              <span class="label">Look</span>
+              <label class="row"><span>Theme</span><select id="theme-select"></select></label>
+              <button id="theme-own" type="button" class="link">+ Make your own theme</button>
+              <div id="theme-maker" class="field"></div>
+              <label class="row"><span>Light or dark</span><select id="color-select"></select></label>
+              <label class="row"><span>Holiday decorations</span><select id="season-select"></select></label>
+              <label class="row"><span>Decoration</span><select id="decor-select"></select></label>
+              <button id="character-own" type="button" class="link">+ Make your own decoration</button>
+              <div id="character-maker" class="field"></div>
+              <label class="row"><span>Animations</span><input id="effects-toggle" type="checkbox"></label>
+            </section>
+            <details>
+              <summary>Home Assistant menu entry</summary>
+              <div class="field">
+                <label class="row"><span>Show in the left menu</span><input id="menu-enabled" type="checkbox"></label>
+                <label class="row"><span>Admins only</span><input id="menu-admin" type="checkbox"></label>
+                <label class="row"><span>Name</span><input id="menu-title" type="text" maxlength="40"></label>
+                <label class="row"><span>Icon</span><input id="menu-icon" type="text" maxlength="64"></label>
+              </div>
+            </details>
+            <nav class="field" aria-label="More">
+              <a id="device-link" hidden>Screen and sleep settings</a>
+              <button id="mode-inspect" type="button" class="link">Troubleshooting</button>
+            </nav>
+          </div>
+          <form id="page-form" class="field" hidden></form>
         </aside>
         <div id="preview-col" hidden>
           <div id="stage" hidden>
@@ -2161,6 +2549,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
     });
     this.shadowRoot.getElementById('panel-select').addEventListener('change', (e) => {
       this._selectedId = e.target.value;
+      this._editingPage = null;
+      ['theme-maker', 'character-maker'].forEach((id) => this.shadowRoot.getElementById(id).replaceChildren());
       this._inspectData = null;
       this._inspectError = '';
       this._overlaySource = null;
@@ -2179,6 +2569,20 @@ class FlyscreenPreviewPanel extends HTMLElement {
     });
     const on = (id, type, handler) => this.shadowRoot.getElementById(id).addEventListener(type, handler);
     on('mode-preview', 'click', () => this._openMode('preview'));
+    on('add-page', 'click', () => this._openPageForm(null));
+    on('theme-select', 'change', (e) => this._setAppearance({ theme: e.target.value }));
+    on('color-select', 'change', (e) => this._setAppearance({ color_mode: e.target.value }));
+    on('season-select', 'change', (e) => this._setAppearance({ season: e.target.value }));
+    on('decor-select', 'change', (e) => this._setAppearance({ character: e.target.value }));
+    on('effects-toggle', 'change', (e) => this._setAppearance({ effects: e.target.checked ? 'on' : 'off' }));
+    on('theme-own', 'click', () => this._toggleMaker(
+      this.shadowRoot.getElementById('theme-maker'), 'theme', (id) => this._setAppearance({ theme: id })));
+    on('character-own', 'click', () => this._toggleMaker(
+      this.shadowRoot.getElementById('character-maker'), 'character', (id) => this._setAppearance({ character: id })));
+    on('menu-enabled', 'change', (e) => this._setSidebar({ enabled: e.target.checked }));
+    on('menu-admin', 'change', (e) => this._setSidebar({ admin_only: e.target.checked }));
+    on('menu-title', 'change', (e) => this._setSidebar({ title: e.target.value }));
+    on('menu-icon', 'change', (e) => this._setSidebar({ icon: e.target.value.trim() }));
     Object.keys(ADVANCED_TITLES).forEach((mode) => on(`mode-${mode}`, 'click', () => this._openMode(mode)));
     on('share-btn', 'click', async () => {
       await this._openMode('inspect');
@@ -2291,8 +2695,6 @@ class FlyscreenPreviewPanel extends HTMLElement {
   }
 }
 
-const INTEGRATION_PAGE = '/config/integrations/integration/flyscreen';
-
 /* Advanced editors; each has a button with ID mode-<key>. */
 const ADVANCED_TITLES = {
   overlay: 'YAML and CSS',
@@ -2303,6 +2705,49 @@ const ADVANCED_TITLES = {
   art: 'Your pictures',
   inspect: 'Troubleshooting',
 };
+
+/* The short forms behind "Make your own"; the full editors remain for anything finer. */
+const MAKERS = {
+  theme: {
+    fields: [
+      { key: 'name', label: 'Name', value: '' },
+      { key: 'base', label: 'Start from', value: 'minimal', options: [['minimal', 'Minimal'], ['comic', 'Comic']] },
+      { key: 'background', label: 'Background', type: 'color', value: '#101522' },
+      { key: 'card', label: 'Buttons', type: 'color', value: '#1d2436' },
+      { key: 'text', label: 'Text', type: 'color', value: '#f4f1ea' },
+      { key: 'accent', label: 'Switched on', type: 'color', value: '#ffb81c' },
+    ],
+  },
+  character: {
+    fields: [
+      { key: 'name', label: 'Name', value: '' },
+      { key: 'accent', label: 'Colour', type: 'color', value: '#2f7fd1' },
+      { key: 'title', label: 'Heading ({name} is the child\'s name)', value: "{name}'s corner" },
+      { key: 'empty', label: 'When everything is done', value: 'All done!' },
+      { key: 'ranks', label: 'Ranks, lowest first, separated by commas', value: 'Beginner, Helper, Expert' },
+      { key: 'cheers', label: 'Cheers, separated by commas', value: 'Well done!, Great job!' },
+    ],
+  },
+};
+
+/** Picks black or white, whichever reads better on a #rrggbb colour. */
+function readableOn(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return r * 299 + g * 587 + b * 114 > 128000 ? '#111111' : '#ffffff';
+}
+
+/**
+ * Makes a pack ID from a display name, numbered if it is already taken.
+ * @param {string} name Name the user typed.
+ * @param {string[]} taken IDs in use.
+ * @returns {string} A lowercase slug.
+ */
+function freeId(name, taken) {
+  const stem = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 56) || 'custom';
+  let id = stem;
+  for (let n = 2; taken.includes(id) || id === 'none'; n += 1) id = `${stem}-${n}`;
+  return id;
+}
 
 const PACK_KINDS = {
   occasion: {

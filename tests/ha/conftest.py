@@ -7,6 +7,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.flyscreen.const import CONF_KEY_HASH, CONF_LIGHT, DOMAIN
 from custom_components.flyscreen.pairing import hash_key
+from custom_components.flyscreen.select import PanelSettingSelect
 
 KEY = "test-panel-key"
 LIGHT = "light.sofa"
@@ -18,7 +19,13 @@ def _custom_integrations(enable_custom_integrations):
 
 
 @pytest.fixture
-async def entry(hass):
+def _look_entities_enabled(monkeypatch):
+    """Turn the off-by-default look selects on, so their behaviour can be tested."""
+    monkeypatch.setattr(PanelSettingSelect, "entity_registry_enabled_default", True)
+
+
+@pytest.fixture
+async def entry(hass, _look_entities_enabled):
     """Return a paired, loaded panel showing one light."""
     hass.states.async_set(LIGHT, "off", {"friendly_name": "Sofa"})
     entry = MockConfigEntry(

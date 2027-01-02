@@ -12,7 +12,6 @@ from homeassistant.loader import async_get_integration
 
 from .compiler import async_load_lovelace_dashboard, compile_lovelace_dashboard
 from .const import CONF_DASHBOARD, DEFAULT_THEME, DOMAIN
-from .custom_pages import subentry_custom_pages
 from .http import async_serve_page
 from .layout import async_load_layout
 from .overlay import apply_overlay, async_load_overlay
@@ -154,17 +153,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
     await panel.async_load_packs()
     entry.runtime_data = panel
     entry.async_on_unload(panel.async_start())
-    pages = subentry_custom_pages(entry)
-
-    async def _async_entry_updated(hass: HomeAssistant, entry: FlyscreenConfigEntry) -> None:
-        """Redraw the panel when a custom page is added, changed or removed."""
-        nonlocal pages
-        # Settings changes update the entry too, and the panel already pushes those itself.
-        if (now := subentry_custom_pages(entry)) != pages:
-            pages = now
-            await panel.async_reload_overlay()
-
-    entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await async_sync_sidebar_panel(hass, entry)
     return True
