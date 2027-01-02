@@ -41,21 +41,21 @@
     }
   },
   "config_subentries": {
-    "widget_page": {
+    "custom_page": {
       "initiate_flow": {
-        "user": "Add widget page",
-        "reconfigure": "Edit widget page"
+        "user": "Add page",
+        "reconfigure": "Edit page"
       },
-      "entry_type": "Widget page",
+      "entry_type": "Custom page",
       "step": {
         "user": {
-          "title": "Add widget page",
+          "title": "Add page",
           "data": {
-            "widget": "Widget"
+            "page_type": "PageType"
           }
         },
         "settings": {
-          "title": "Widget page",
+          "title": "Custom page",
           "description": "Saving lets this page use: {access}, and the entities you pick.",
           "data": {
             "title": "Page name"
@@ -66,9 +66,9 @@
         "invalid_page": "That page is too big: use a name of at most 80 characters and fewer entities."
       },
       "abort": {
-        "no_widgets": "No widgets are installed. Add one under Custom widgets on the Flyscreen page first.",
-        "too_many_pages": "This panel already has the most widget pages it can show.",
-        "widget_missing": "This page's widget is no longer installed.",
+        "no_page_types": "No page types are installed. Add one under Custom page types on the Flyscreen page first.",
+        "too_many_pages": "This panel already has the most custom pages it can show.",
+        "page_type_missing": "This page's page type is no longer installed.",
         "reconfigure_successful": "Saved."
       }
     }

@@ -21,14 +21,14 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._overlayStatusError = false;
     this._overlaySeq = 0;
     this._importRecipeOpen = false;
-    this._widgetsList = [];
-    this._widgetsLoaded = false;
-    this._widgetSelected = '';
-    this._widgetDirty = false;
-    this._widgetSaving = false;
-    this._widgetStatus = '';
-    this._widgetStatusError = false;
-    this._widgetSeq = 0;
+    this._pageTypesList = [];
+    this._pageTypesLoaded = false;
+    this._pageTypeSelected = '';
+    this._pageTypeDirty = false;
+    this._pageTypeSaving = false;
+    this._pageTypeStatus = '';
+    this._pageTypeStatusError = false;
+    this._pageTypeSeq = 0;
     this._themesList = [];
     this._themesLoaded = false;
     this._themeSelected = '';
@@ -214,13 +214,13 @@ class FlyscreenPreviewPanel extends HTMLElement {
         const condEntities = Array.isArray(panel.condition_entities)
           ? panel.condition_entities
           : this._inspectData?.condition_entities || [];
-        const widgetEntities = Array.isArray(panel.widget_entities)
-          ? panel.widget_entities
-          : this._inspectData?.widget_entities || [];
+        const pageTypeEntities = Array.isArray(panel.page_type_entities)
+          ? panel.page_type_entities
+          : this._inspectData?.page_type_entities || [];
         if (
           !tiles.some((t) => t.entity === entityId) &&
           !condEntities.includes(entityId) &&
-          !widgetEntities.includes(entityId)
+          !pageTypeEntities.includes(entityId)
         ) {
           return;
         }
@@ -375,15 +375,15 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const panel = this._selectedPanel();
     if (!panel) return;
 
-    if (event.data.type === 'flyscreen-widget-call') {
+    if (event.data.type === 'flyscreen-page-type-call') {
       const cmd = event.data.payload;
-      if (!cmd || cmd.type !== 'widget_call') return;
+      if (!cmd || cmd.type !== 'page_type_call') return;
       let ok = false;
       try {
         const res = await this._hass.callWS({
-          type: 'flyscreen/widget_call',
+          type: 'flyscreen/page_type_call',
           entry_id: panel.entry_id,
-          widget: cmd.widget,
+          page_type: cmd.page_type,
           domain: cmd.domain,
           service: cmd.service,
           data: cmd.data && typeof cmd.data === 'object' && !Array.isArray(cmd.data) ? cmd.data : {},
@@ -432,7 +432,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     const inspect = this.shadowRoot.getElementById('inspect');
     const overlayPane = this.shadowRoot.getElementById('overlay-pane');
     const themesPane = this.shadowRoot.getElementById('themes-pane');
-    const widgetsPane = this.shadowRoot.getElementById('widgets-pane');
+    const pageTypesPane = this.shadowRoot.getElementById('page-types-pane');
     const empty = this.shadowRoot.getElementById('empty');
     const frame = this.shadowRoot.getElementById('frame');
     if (!panel) {
@@ -440,7 +440,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       if (inspect) inspect.hidden = true;
       if (overlayPane) overlayPane.hidden = true;
       if (themesPane) themesPane.hidden = true;
-      if (widgetsPane) widgetsPane.hidden = true;
+      if (pageTypesPane) pageTypesPane.hidden = true;
       this._showPackPanes('');
       if (empty) empty.hidden = false;
       return;
@@ -453,7 +453,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     if (inspect) inspect.hidden = this._mode !== 'inspect';
     if (overlayPane) overlayPane.hidden = this._mode !== 'overlay';
     if (themesPane) themesPane.hidden = this._mode !== 'themes';
-    if (widgetsPane) widgetsPane.hidden = this._mode !== 'widgets';
+    if (pageTypesPane) pageTypesPane.hidden = this._mode !== 'page_types';
     this._showPackPanes(this._mode);
     if (!inStage) return;
 
@@ -475,9 +475,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
           states: this._mergedStates(),
           trends: panel.trends || {},
           custom_css: panel.custom_css || '',
-          widget_states: panel.widget_states || {},
-          widget_css: panel.widget_css || '',
-          widget_urls: panel.widget_urls || {},
+          page_type_states: panel.page_type_states || {},
+          page_type_css: panel.page_type_css || '',
+          page_type_urls: panel.page_type_urls || {},
         },
         window.location.origin,
       );
@@ -553,7 +553,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._renderPageList(panel);
     this._renderOverlayEditor();
     this._renderThemesEditor();
-    this._renderWidgetsEditor();
+    this._renderPageTypesEditor();
     this._renderInspect();
   }
 
@@ -571,7 +571,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
       const name = document.createElement('span');
       name.textContent = view.title || view.path;
       row.appendChild(name);
-      const href = added.includes(view.path) ? INTEGRATION_PAGE : !view.widget && panel.dashboard && dashboard.getAttribute('href');
+      const href = added.includes(view.path) ? INTEGRATION_PAGE : !view.page_type && panel.dashboard && dashboard.getAttribute('href');
       if (href) {
         const link = document.createElement('a');
         link.href = href;
@@ -615,7 +615,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this._pushPreview();
     if (mode === 'overlay') this._loadOverlaySource(false);
     else if (mode === 'themes') this._loadThemesList();
-    else if (mode === 'widgets') this._loadWidgetsList();
+    else if (mode === 'page_types') this._loadPageTypesList();
     else if (mode === 'art') this.shadowRoot.getElementById('art-manager').open(this._hass);
     else if (PACK_KINDS[mode]) this.shadowRoot.getElementById(`${mode}-editor`).open(this._hass, mode);
     else if (mode === 'inspect') return this._loadInspect();
@@ -788,96 +788,96 @@ class FlyscreenPreviewPanel extends HTMLElement {
     }
   }
 
-  _setWidgetStatus(text, isError = false) {
-    this._widgetStatus = text;
-    this._widgetStatusError = isError;
-    const el = this.shadowRoot.getElementById('widget-status');
+  _setPageTypeStatus(text, isError = false) {
+    this._pageTypeStatus = text;
+    this._pageTypeStatusError = isError;
+    const el = this.shadowRoot.getElementById('page-type-status');
     if (!el) return;
     el.textContent = text;
     el.hidden = !text;
     el.classList.toggle('is-error', isError);
   }
 
-  _clearWidgetForm() {
-    this._widgetSelected = '';
-    this._widgetDirty = false;
-    const nameEl = this.shadowRoot.getElementById('widget-name-input');
-    const jsEl = this.shadowRoot.getElementById('widget-js-input');
-    const cssEl = this.shadowRoot.getElementById('widget-css-input');
-    const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+  _clearPageTypeForm() {
+    this._pageTypeSelected = '';
+    this._pageTypeDirty = false;
+    const nameEl = this.shadowRoot.getElementById('page-type-name-input');
+    const jsEl = this.shadowRoot.getElementById('page-type-js-input');
+    const cssEl = this.shadowRoot.getElementById('page-type-css-input');
+    const manifestEl = this.shadowRoot.getElementById('page-type-manifest-input');
     if (nameEl) nameEl.value = '';
     if (jsEl) jsEl.value = '';
     if (cssEl) cssEl.value = '';
     if (manifestEl) manifestEl.value = '';
   }
 
-  async _loadWidgetsList() {
-    const seq = ++this._widgetSeq;
+  async _loadPageTypesList() {
+    const seq = ++this._pageTypeSeq;
     try {
-      const res = await this._hass.callWS({ type: 'flyscreen/list_widgets' });
-      if (this._disconnected || seq !== this._widgetSeq) return;
-      this._widgetsList = Array.isArray(res.widgets) ? res.widgets : [];
-      this._widgetsLoaded = true;
-      if (this._widgetSelected && !this._widgetDirty) {
-        const stillExists = this._widgetsList.some((w) => w.name === this._widgetSelected);
+      const res = await this._hass.callWS({ type: 'flyscreen/list_page_types' });
+      if (this._disconnected || seq !== this._pageTypeSeq) return;
+      this._pageTypesList = Array.isArray(res.page_types) ? res.page_types : [];
+      this._pageTypesLoaded = true;
+      if (this._pageTypeSelected && !this._pageTypeDirty) {
+        const stillExists = this._pageTypesList.some((w) => w.name === this._pageTypeSelected);
         if (stillExists) {
-          this._renderWidgetsEditor();
-          await this._selectWidget(this._widgetSelected);
+          this._renderPageTypesEditor();
+          await this._selectPageType(this._pageTypeSelected);
           return;
         }
-        this._clearWidgetForm();
+        this._clearPageTypeForm();
       }
-      this._renderWidgetsEditor();
+      this._renderPageTypesEditor();
     } catch (err) {
-      if (this._disconnected || seq !== this._widgetSeq) return;
-      this._setWidgetStatus(err.message || 'Could not list widgets.', true);
+      if (this._disconnected || seq !== this._pageTypeSeq) return;
+      this._setPageTypeStatus(err.message || 'Could not list page types.', true);
     }
   }
 
-  async _selectWidget(name) {
-    const seq = ++this._widgetSeq;
+  async _selectPageType(name) {
+    const seq = ++this._pageTypeSeq;
     try {
-      const src = await this._hass.callWS({ type: 'flyscreen/get_widget', name });
-      if (this._disconnected || seq !== this._widgetSeq) return;
-      this._widgetSelected = src.name;
-      this._widgetDirty = false;
-      const nameEl = this.shadowRoot.getElementById('widget-name-input');
-      const jsEl = this.shadowRoot.getElementById('widget-js-input');
-      const cssEl = this.shadowRoot.getElementById('widget-css-input');
-      const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+      const src = await this._hass.callWS({ type: 'flyscreen/get_page_type', name });
+      if (this._disconnected || seq !== this._pageTypeSeq) return;
+      this._pageTypeSelected = src.name;
+      this._pageTypeDirty = false;
+      const nameEl = this.shadowRoot.getElementById('page-type-name-input');
+      const jsEl = this.shadowRoot.getElementById('page-type-js-input');
+      const cssEl = this.shadowRoot.getElementById('page-type-css-input');
+      const manifestEl = this.shadowRoot.getElementById('page-type-manifest-input');
       if (nameEl) nameEl.value = src.name || '';
       if (jsEl) jsEl.value = src.js || '';
       if (cssEl) cssEl.value = src.css || '';
       if (manifestEl) manifestEl.value = src.manifest || '';
-      this._setWidgetStatus('');
-      this._renderWidgetsEditor();
+      this._setPageTypeStatus('');
+      this._renderPageTypesEditor();
     } catch (err) {
-      if (this._disconnected || seq !== this._widgetSeq) return;
-      if (err?.code === 'widget_not_found' && this._widgetSelected === name) {
-        this._clearWidgetForm();
-        this._renderWidgetsEditor();
+      if (this._disconnected || seq !== this._pageTypeSeq) return;
+      if (err?.code === 'page_type_not_found' && this._pageTypeSelected === name) {
+        this._clearPageTypeForm();
+        this._renderPageTypesEditor();
       }
-      this._setWidgetStatus(err.message || 'Could not load widget.', true);
+      this._setPageTypeStatus(err.message || 'Could not load page type.', true);
     }
   }
 
-  _newWidgetForm() {
-    this._widgetSelected = '';
-    this._widgetDirty = false;
-    const nameEl = this.shadowRoot.getElementById('widget-name-input');
-    const jsEl = this.shadowRoot.getElementById('widget-js-input');
-    const cssEl = this.shadowRoot.getElementById('widget-css-input');
-    const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+  _newPageTypeForm() {
+    this._pageTypeSelected = '';
+    this._pageTypeDirty = false;
+    const nameEl = this.shadowRoot.getElementById('page-type-name-input');
+    const jsEl = this.shadowRoot.getElementById('page-type-js-input');
+    const cssEl = this.shadowRoot.getElementById('page-type-css-input');
+    const manifestEl = this.shadowRoot.getElementById('page-type-manifest-input');
     if (nameEl) nameEl.value = '';
     if (jsEl) {
       jsEl.value = [
         '(function () {',
         "  'use strict';",
-        "  window.Flyscreen.registerWidget('my-widget', {",
+        "  window.Flyscreen.registerPageType('my-page', {",
         '    mount: function (container, config, api) {',
         "      var el = document.createElement('div');",
-        "      el.className = 'my-widget-box fs-card';",
-        "      el.textContent = (config && config.title) || 'Hello from widget';",
+        "      el.className = 'my-page-type-box fs-card';",
+        "      el.textContent = (config && config.title) || 'Hello from page type';",
         '      container.appendChild(el);',
         '    },',
         '    update: function (states, config, api) {}',
@@ -888,12 +888,12 @@ class FlyscreenPreviewPanel extends HTMLElement {
     }
     if (cssEl) cssEl.value = '';
     if (manifestEl) manifestEl.value = '';
-    this._setWidgetStatus('Enter a lowercase widget slug (e.g. my-widget) and click Save widget.');
-    this._renderWidgetsEditor();
+    this._setPageTypeStatus('Enter a lowercase page type slug (e.g. my-page) and click Save page type.');
+    this._renderPageTypesEditor();
   }
 
-  _widgetAllowFromManifest(slug) {
-    const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+  _pageTypeAllowFromManifest(slug) {
+    const manifestEl = this.shadowRoot.getElementById('page-type-manifest-input');
     let parsed = null;
     if (manifestEl) {
       const rawText = manifestEl.value.trim();
@@ -908,7 +908,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
         }
       }
     } else if (slug) {
-      const listed = this._widgetsList.find((w) => w.name === slug);
+      const listed = this._pageTypesList.find((w) => w.name === slug);
       if (listed && listed.manifest && typeof listed.manifest === 'object') {
         parsed = listed.manifest;
       }
@@ -930,14 +930,14 @@ class FlyscreenPreviewPanel extends HTMLElement {
     };
   }
 
-  _widgetSnippetText(name) {
-    const slug = (name || 'my-widget').trim() || 'my-widget';
-    const allow = this._widgetAllowFromManifest(slug);
+  _pageTypeSnippetText(name) {
+    const slug = (name || 'my-page').trim() || 'my-page';
+    const allow = this._pageTypeAllowFromManifest(slug);
     const lines = [
-      'widget_views:',
+      'custom_pages:',
       `  - path: ${slug}`,
       `    title: ${slug}`,
-      `    widget: ${slug}`,
+      `    page_type: ${slug}`,
       '    config: {}',
       '    allow:',
     ];
@@ -956,64 +956,64 @@ class FlyscreenPreviewPanel extends HTMLElement {
     return lines.join('\n');
   }
 
-  _updateWidgetSnippet() {
-    const nameEl = this.shadowRoot.getElementById('widget-name-input');
-    const snippetEl = this.shadowRoot.getElementById('widget-snippet');
-    if (snippetEl) snippetEl.textContent = this._widgetSnippetText(nameEl?.value || this._widgetSelected);
+  _updatePageTypeSnippet() {
+    const nameEl = this.shadowRoot.getElementById('page-type-name-input');
+    const snippetEl = this.shadowRoot.getElementById('page-type-snippet');
+    if (snippetEl) snippetEl.textContent = this._pageTypeSnippetText(nameEl?.value || this._pageTypeSelected);
   }
 
-  _renderWidgetsEditor() {
-    const listEl = this.shadowRoot.getElementById('widgets-list');
-    const saveBtn = this.shadowRoot.getElementById('widget-save-btn');
-    const delBtn = this.shadowRoot.getElementById('widget-delete-btn');
-    const nameEl = this.shadowRoot.getElementById('widget-name-input');
-    const snippetEl = this.shadowRoot.getElementById('widget-snippet');
-    const statusEl = this.shadowRoot.getElementById('widget-status');
+  _renderPageTypesEditor() {
+    const listEl = this.shadowRoot.getElementById('page-types-list');
+    const saveBtn = this.shadowRoot.getElementById('page-type-save-btn');
+    const delBtn = this.shadowRoot.getElementById('page-type-delete-btn');
+    const nameEl = this.shadowRoot.getElementById('page-type-name-input');
+    const snippetEl = this.shadowRoot.getElementById('page-type-snippet');
+    const statusEl = this.shadowRoot.getElementById('page-type-status');
 
     if (listEl) {
       listEl.replaceChildren();
-      if (!this._widgetsList.length) {
+      if (!this._pageTypesList.length) {
         const empty = document.createElement('div');
         empty.className = 'diag-empty';
-        empty.textContent = 'No widgets installed yet.';
+        empty.textContent = 'No page types installed yet.';
         listEl.appendChild(empty);
       } else {
-        this._widgetsList.forEach((w) => {
+        this._pageTypesList.forEach((w) => {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = w.name === this._widgetSelected ? 'is-active' : '';
+          btn.className = w.name === this._pageTypeSelected ? 'is-active' : '';
           const badges = [`${Math.max(1, Math.round(w.js_bytes / 1024))} KB`];
           if (w.has_css) badges.push('CSS');
           if (w.has_manifest) badges.push('Manifest');
           btn.textContent = `${w.name} (${badges.join(' · ')})`;
-          btn.addEventListener('click', () => this._selectWidget(w.name));
+          btn.addEventListener('click', () => this._selectPageType(w.name));
           listEl.appendChild(btn);
         });
       }
     }
-    if (saveBtn) saveBtn.disabled = this._widgetSaving;
-    if (delBtn) delBtn.disabled = this._widgetSaving || !this._widgetSelected;
-    if (snippetEl) snippetEl.textContent = this._widgetSnippetText(nameEl?.value || this._widgetSelected);
+    if (saveBtn) saveBtn.disabled = this._pageTypeSaving;
+    if (delBtn) delBtn.disabled = this._pageTypeSaving || !this._pageTypeSelected;
+    if (snippetEl) snippetEl.textContent = this._pageTypeSnippetText(nameEl?.value || this._pageTypeSelected);
     if (statusEl) {
-      statusEl.textContent = this._widgetStatus;
-      statusEl.hidden = !this._widgetStatus;
-      statusEl.classList.toggle('is-error', this._widgetStatusError);
+      statusEl.textContent = this._pageTypeStatus;
+      statusEl.hidden = !this._pageTypeStatus;
+      statusEl.classList.toggle('is-error', this._pageTypeStatusError);
     }
   }
 
-  async _saveWidget() {
-    const nameEl = this.shadowRoot.getElementById('widget-name-input');
-    const jsEl = this.shadowRoot.getElementById('widget-js-input');
-    const cssEl = this.shadowRoot.getElementById('widget-css-input');
-    const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
-    if (!nameEl || !jsEl || !cssEl || !manifestEl || this._widgetSaving) return;
+  async _savePageType() {
+    const nameEl = this.shadowRoot.getElementById('page-type-name-input');
+    const jsEl = this.shadowRoot.getElementById('page-type-js-input');
+    const cssEl = this.shadowRoot.getElementById('page-type-css-input');
+    const manifestEl = this.shadowRoot.getElementById('page-type-manifest-input');
+    if (!nameEl || !jsEl || !cssEl || !manifestEl || this._pageTypeSaving) return;
     const name = nameEl.value.trim();
     const panel = this._selectedPanel();
-    this._widgetSaving = true;
-    this._renderWidgetsEditor();
+    this._pageTypeSaving = true;
+    this._renderPageTypesEditor();
     try {
       const payload = {
-        type: 'flyscreen/save_widget',
+        type: 'flyscreen/save_page_type',
         name,
         js: jsEl.value,
         css: cssEl.value,
@@ -1021,9 +1021,9 @@ class FlyscreenPreviewPanel extends HTMLElement {
       };
       if (panel) payload.entry_id = panel.entry_id;
       const res = await this._hass.callWS(payload);
-      this._widgetsList = Array.isArray(res.widgets) ? res.widgets : [];
-      this._widgetSelected = res.saved?.name || name;
-      this._widgetDirty = false;
+      this._pageTypesList = Array.isArray(res.page_types) ? res.page_types : [];
+      this._pageTypeSelected = res.saved?.name || name;
+      this._pageTypeDirty = false;
       if (res.panel) this._replacePanel(res.panel);
       const warns = Array.isArray(res.saved?.warnings) ? res.saved.warnings : [];
       const failed = Array.isArray(res.failed_panels) ? res.failed_panels : [];
@@ -1031,35 +1031,35 @@ class FlyscreenPreviewPanel extends HTMLElement {
         const notes = [];
         if (failed.length) notes.push(`${failed.length} panel(s) failed to reload`);
         if (warns.length) notes.push(warns.join(' '));
-        this._setWidgetStatus(`Saved widget '${this._widgetSelected}' with warnings: ${notes.join('; ')}`, true);
+        this._setPageTypeStatus(`Saved page type '${this._pageTypeSelected}' with warnings: ${notes.join('; ')}`, true);
       } else {
-        this._setWidgetStatus(`Saved widget '${this._widgetSelected}' and reloaded panels.`);
+        this._setPageTypeStatus(`Saved page type '${this._pageTypeSelected}' and reloaded panels.`);
       }
     } catch (err) {
-      this._setWidgetStatus(err.message || 'Could not save widget.', true);
+      this._setPageTypeStatus(err.message || 'Could not save page type.', true);
     } finally {
-      this._widgetSaving = false;
-      this._renderWidgetsEditor();
+      this._pageTypeSaving = false;
+      this._renderPageTypesEditor();
     }
   }
 
-  async _deleteWidget() {
-    const name = this._widgetSelected;
-    if (!name || this._widgetSaving) return;
+  async _deletePageType() {
+    const name = this._pageTypeSelected;
+    if (!name || this._pageTypeSaving) return;
     const panel = this._selectedPanel();
-    this._widgetSaving = true;
-    this._renderWidgetsEditor();
+    this._pageTypeSaving = true;
+    this._renderPageTypesEditor();
     try {
-      const payload = { type: 'flyscreen/delete_widget', name };
+      const payload = { type: 'flyscreen/delete_page_type', name };
       if (panel) payload.entry_id = panel.entry_id;
       const res = await this._hass.callWS(payload);
-      this._widgetsList = Array.isArray(res.widgets) ? res.widgets : [];
-      this._widgetSelected = '';
-      this._widgetDirty = false;
-      const nameEl = this.shadowRoot.getElementById('widget-name-input');
-      const jsEl = this.shadowRoot.getElementById('widget-js-input');
-      const cssEl = this.shadowRoot.getElementById('widget-css-input');
-      const manifestEl = this.shadowRoot.getElementById('widget-manifest-input');
+      this._pageTypesList = Array.isArray(res.page_types) ? res.page_types : [];
+      this._pageTypeSelected = '';
+      this._pageTypeDirty = false;
+      const nameEl = this.shadowRoot.getElementById('page-type-name-input');
+      const jsEl = this.shadowRoot.getElementById('page-type-js-input');
+      const cssEl = this.shadowRoot.getElementById('page-type-css-input');
+      const manifestEl = this.shadowRoot.getElementById('page-type-manifest-input');
       if (nameEl) nameEl.value = '';
       if (jsEl) jsEl.value = '';
       if (cssEl) cssEl.value = '';
@@ -1067,18 +1067,18 @@ class FlyscreenPreviewPanel extends HTMLElement {
       if (res.panel) this._replacePanel(res.panel);
       const failed = Array.isArray(res.failed_panels) ? res.failed_panels : [];
       if (failed.length) {
-        this._setWidgetStatus(
-          `Deleted widget '${name}', but ${failed.length} panel(s) failed to reload.`,
+        this._setPageTypeStatus(
+          `Deleted page type '${name}', but ${failed.length} panel(s) failed to reload.`,
           true,
         );
       } else {
-        this._setWidgetStatus(`Deleted widget '${name}' and reloaded panels.`);
+        this._setPageTypeStatus(`Deleted page type '${name}' and reloaded panels.`);
       }
     } catch (err) {
-      this._setWidgetStatus(err.message || 'Could not delete widget.', true);
+      this._setPageTypeStatus(err.message || 'Could not delete page type.', true);
     } finally {
-      this._widgetSaving = false;
-      this._renderWidgetsEditor();
+      this._pageTypeSaving = false;
+      this._renderPageTypesEditor();
     }
   }
 
@@ -1471,8 +1471,8 @@ class FlyscreenPreviewPanel extends HTMLElement {
       parts.push(`Truncated: ${diag.truncated_count}`);
     }
     parts.push(data.has_custom_css ? 'Custom CSS: Active' : 'Custom CSS: None');
-    if (Array.isArray(data.widgets) && data.widgets.length > 0) {
-      parts.push(`Widgets: ${data.widgets.length}`);
+    if (Array.isArray(data.page_types) && data.page_types.length > 0) {
+      parts.push(`PageTypes: ${data.page_types.length}`);
     }
     parts.forEach((text) => {
       const chip = document.createElement('span');
@@ -1929,7 +1929,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           box-sizing: border-box;
         }
         .code-input.is-short { min-height: 110px; }
-        .widget-chip-row {
+        .chip-row {
           display: flex;
           flex-wrap: wrap;
           gap: 8px;
@@ -1963,7 +1963,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           <button id="share-btn" type="button">Share this setup</button>
           <span class="hint">For tinkerers</span>
           <button id="mode-overlay" type="button">Edit YAML and CSS</button>
-          <button id="mode-widgets" type="button">Custom widgets</button>
+          <button id="mode-page_types" type="button">Custom page types</button>
           <button id="mode-themes" type="button">Edit themes</button>
           <button id="mode-character" type="button">Edit characters</button>
           <button id="mode-occasion" type="button">Edit holidays</button>
@@ -1981,7 +1981,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
           <label class="field"><span class="label">Pages from</span><select id="dashboard-select"></select></label>
           <a id="edit-pages" href="/lovelace" hidden>Edit pages in Home Assistant</a>
           <ul id="page-list" aria-label="Pages on the tablet"></ul>
-          <a href="${INTEGRATION_PAGE}">+ Add widget page</a>
+          <a href="${INTEGRATION_PAGE}">+ Add page</a>
           <nav class="field" aria-label="Settings">
             <a id="device-link" hidden>Look and screen settings</a>
             <a href="${INTEGRATION_PAGE}">Themes, characters and the menu entry</a>
@@ -2039,7 +2039,7 @@ class FlyscreenPreviewPanel extends HTMLElement {
               </div>
             </div>
             <div id="theme-status" class="notice" hidden></div>
-            <div id="themes-list" class="widget-chip-row"></div>
+            <div id="themes-list" class="chip-row"></div>
           </div>
           <div class="inspect-card">
             <div class="row">
@@ -2067,35 +2067,35 @@ class FlyscreenPreviewPanel extends HTMLElement {
         <section id="character-pane" class="editor-pane" hidden>
           <flyscreen-pack-editor id="character-editor"></flyscreen-pack-editor>
         </section>
-        <section id="widgets-pane" class="editor-pane" hidden>
+        <section id="page-types-pane" class="editor-pane" hidden>
           <div class="inspect-card">
             <div class="inspect-header-row">
-              <span class="label">Installed Drop-in Widgets (/config/flyscreen/widgets/)</span>
+              <span class="label">Installed Drop-in PageTypes (/config/flyscreen/page_types/)</span>
               <div class="inspect-actions">
-                <button id="widget-new-btn" type="button">+ New widget</button>
-                <button id="widget-delete-btn" type="button" class="danger" disabled>Delete</button>
-                <button id="widget-save-btn" type="button" class="is-active">Save widget</button>
+                <button id="page-type-new-btn" type="button">+ New page_type</button>
+                <button id="page-type-delete-btn" type="button" class="danger" disabled>Delete</button>
+                <button id="page-type-save-btn" type="button" class="is-active">Save page_type</button>
               </div>
             </div>
-            <div id="widget-status" class="notice" hidden></div>
-            <div id="widgets-list" class="widget-chip-row"></div>
+            <div id="page-type-status" class="notice" hidden></div>
+            <div id="page-types-list" class="chip-row"></div>
           </div>
           <div class="inspect-card">
-            <span class="label">Widget Slug</span>
-            <input id="widget-name-input" type="text" maxlength="64" placeholder="e.g. taskmate-kid" aria-label="Widget name">
+            <span class="label">PageType Slug</span>
+            <input id="page-type-name-input" type="text" maxlength="64" placeholder="e.g. taskmate-kid" aria-label="PageType name">
             <span class="label">JavaScript (Chrome 44 ES5)</span>
-            <textarea id="widget-js-input" class="code-input" spellcheck="false" aria-label="Widget JavaScript"></textarea>
+            <textarea id="page-type-js-input" class="code-input" spellcheck="false" aria-label="PageType JavaScript"></textarea>
             <span class="label">CSS (optional, Chrome 44 local-only)</span>
-            <textarea id="widget-css-input" class="code-input is-short" spellcheck="false" aria-label="Widget CSS"></textarea>
+            <textarea id="page-type-css-input" class="code-input is-short" spellcheck="false" aria-label="PageType CSS"></textarea>
             <span class="label">Manifest JSON (optional, narrows allowlist only)</span>
-            <textarea id="widget-manifest-input" class="code-input is-short" spellcheck="false" aria-label="Widget manifest JSON" placeholder='{"services": []}'></textarea>
+            <textarea id="page-type-manifest-input" class="code-input is-short" spellcheck="false" aria-label="PageType manifest JSON" placeholder='{"services": []}'></textarea>
           </div>
           <div class="inspect-card">
             <div class="inspect-header-row">
-              <span class="label">Overlay widget_views snippet</span>
-              <button id="widget-copy-snippet-btn" type="button">Copy snippet</button>
+              <span class="label">Overlay custom_pages snippet</span>
+              <button id="page-type-copy-snippet-btn" type="button">Copy snippet</button>
             </div>
-            <pre id="widget-snippet" class="yaml-pre"></pre>
+            <pre id="page-type-snippet" class="yaml-pre"></pre>
           </div>
         </section>
         <section id="inspect" hidden>
@@ -2251,26 +2251,26 @@ class FlyscreenPreviewPanel extends HTMLElement {
     this.shadowRoot.getElementById('theme-art-slots-input').addEventListener('input', () => {
       this._themeDirty = true;
     });
-    this.shadowRoot.getElementById('widget-new-btn').addEventListener('click', () => this._newWidgetForm());
-    this.shadowRoot.getElementById('widget-save-btn').addEventListener('click', () => this._saveWidget());
-    this.shadowRoot.getElementById('widget-delete-btn').addEventListener('click', () => this._deleteWidget());
-    this.shadowRoot.getElementById('widget-name-input').addEventListener('input', () => {
-      this._widgetDirty = true;
-      this._updateWidgetSnippet();
+    this.shadowRoot.getElementById('page-type-new-btn').addEventListener('click', () => this._newPageTypeForm());
+    this.shadowRoot.getElementById('page-type-save-btn').addEventListener('click', () => this._savePageType());
+    this.shadowRoot.getElementById('page-type-delete-btn').addEventListener('click', () => this._deletePageType());
+    this.shadowRoot.getElementById('page-type-name-input').addEventListener('input', () => {
+      this._pageTypeDirty = true;
+      this._updatePageTypeSnippet();
     });
-    this.shadowRoot.getElementById('widget-js-input').addEventListener('input', () => {
-      this._widgetDirty = true;
+    this.shadowRoot.getElementById('page-type-js-input').addEventListener('input', () => {
+      this._pageTypeDirty = true;
     });
-    this.shadowRoot.getElementById('widget-css-input').addEventListener('input', () => {
-      this._widgetDirty = true;
+    this.shadowRoot.getElementById('page-type-css-input').addEventListener('input', () => {
+      this._pageTypeDirty = true;
     });
-    this.shadowRoot.getElementById('widget-manifest-input').addEventListener('input', () => {
-      this._widgetDirty = true;
-      this._updateWidgetSnippet();
+    this.shadowRoot.getElementById('page-type-manifest-input').addEventListener('input', () => {
+      this._pageTypeDirty = true;
+      this._updatePageTypeSnippet();
     });
-    this.shadowRoot.getElementById('widget-copy-snippet-btn').addEventListener('click', () => {
-      const nameEl = this.shadowRoot.getElementById('widget-name-input');
-      this._copyRecipeText(this._widgetSnippetText(nameEl?.value || this._widgetSelected), 'widget YAML snippet');
+    this.shadowRoot.getElementById('page-type-copy-snippet-btn').addEventListener('click', () => {
+      const nameEl = this.shadowRoot.getElementById('page-type-name-input');
+      this._copyRecipeText(this._pageTypeSnippetText(nameEl?.value || this._pageTypeSelected), 'page_type YAML snippet');
     });
     this.shadowRoot.getElementById('dashboard-select').addEventListener('change', (e) => {
       this._bindDashboard(e.target.value);
@@ -2296,7 +2296,7 @@ const INTEGRATION_PAGE = '/config/integrations/integration/flyscreen';
 /* Advanced editors; each has a button with ID mode-<key>. */
 const ADVANCED_TITLES = {
   overlay: 'YAML and CSS',
-  widgets: 'Custom widgets',
+  page_types: 'Custom page types',
   themes: 'Themes',
   character: 'Characters',
   occasion: 'Holidays',

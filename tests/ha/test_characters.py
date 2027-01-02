@@ -8,7 +8,7 @@ import voluptuous as vol
 from homeassistant.core import Context
 
 from custom_components.flyscreen.const import DOMAIN
-from custom_components.flyscreen.overlay import check_widget_chrome44_compat, export_recipe, validate_custom_css
+from custom_components.flyscreen.overlay import check_page_type_chrome44_compat, export_recipe, validate_custom_css
 from custom_components.flyscreen.packs import (
     CHARACTER,
     PackSourceError,
@@ -19,7 +19,7 @@ from custom_components.flyscreen.packs import (
     save_pack,
 )
 
-EXAMPLES = Path(__file__).parents[2] / "examples" / "widgets"
+EXAMPLES = Path(__file__).parents[2] / "examples" / "page_types"
 
 
 @pytest.fixture(autouse=True)
@@ -35,7 +35,7 @@ def test_builtin_characters_load_and_are_protected(tmp_path):
     for pack_id, pack in catalog.items():
         assert pack["builtin"] is True
         assert f".character-{pack_id}" in pack["css"]
-        assert check_widget_chrome44_compat("window.Flyscreen.registerWidget('x', {});", pack["css"]) == []
+        assert check_page_type_chrome44_compat("window.Flyscreen.registerPageType('x', {});", pack["css"]) == []
     with pytest.raises(vol.Invalid, match="Built-in"):
         save_pack(tmp_path, CHARACTER, "ninja", name="Mine")
     with pytest.raises(vol.Invalid, match="Built-in"):
@@ -73,12 +73,12 @@ def test_custom_character_round_trip_and_guards(tmp_path):
         read_pack(tmp_path, CHARACTER, "space")
 
 
-def test_apply_characters_only_touches_widget_views_that_name_one(tmp_path):
+def test_apply_characters_only_touches_custom_pages_that_name_one(tmp_path):
     """Views get the character's data, and only the CSS in use is returned once."""
     views = [
-        {"path": "a", "widget": "w", "config": {"character": "ninja"}},
-        {"path": "b", "widget": "w", "config": {"character": "ninja"}},
-        {"path": "c", "widget": "w", "config": {"character": "nobody"}},
+        {"path": "a", "page_type": "w", "config": {"character": "ninja"}},
+        {"path": "b", "page_type": "w", "config": {"character": "ninja"}},
+        {"path": "c", "page_type": "w", "config": {"character": "nobody"}},
         {"path": "d", "sections": []},
     ]
     result, css = apply_characters(views, load_catalog(tmp_path, CHARACTER))
@@ -91,14 +91,14 @@ def test_apply_characters_only_touches_widget_views_that_name_one(tmp_path):
 
 
 def test_apply_characters_gives_the_panel_character_to_views_that_name_none(tmp_path):
-    """A view's own character wins, and the panel's CSS is returned even with no widget view."""
+    """A view's own character wins, and the panel's CSS is returned even with no page type view."""
     catalog = load_catalog(tmp_path, CHARACTER)
-    views = [{"widget": "w", "config": {}}, {"widget": "w", "config": {"character": "ninja"}}]
+    views = [{"page_type": "w", "config": {}}, {"page_type": "w", "config": {"character": "ninja"}}]
     result, css = apply_characters(views, catalog, "dollhouse")
     assert [view["character"]["id"] for view in result] == ["dollhouse", "ninja"]
     assert "/* dollhouse:" in css and "/* ninja:" in css
     assert "/* dollhouse:" in apply_characters([], catalog, "dollhouse")[1]
-    empty = [{"widget": "w", "config": {"character": None}}]
+    empty = [{"page_type": "w", "config": {"character": None}}]
     assert apply_characters(empty, catalog, "dollhouse")[0][0]["character"]["id"] == "dollhouse"
 
 
@@ -112,7 +112,7 @@ async def test_panel_character_setting(hass, entry):
     panel.async_update_settings(character="ninja")
     welcome = panel.welcome_payload()
     assert welcome["layout"]["character"] == "ninja"
-    assert ".character-ninja" in welcome["widget_css"]
+    assert ".character-ninja" in welcome["page_type_css"]
     assert ".character-ninja" in panel.default_character_css()
 
 
@@ -153,21 +153,21 @@ async def test_character_services_and_ws(hass, entry, tmp_path, hass_ws_client, 
     assert (await client.receive_json())["result"]["deleted"] is True
 
 
-def test_example_widget_is_chrome44_safe():
-    """The shipped example passes the same checks as an installed widget."""
+def test_example_page_type_is_chrome44_safe():
+    """The shipped example passes the same checks as an installed page type."""
     js = (EXAMPLES / "star-chart.js").read_text(encoding="utf-8")
     css = (EXAMPLES / "star-chart.css").read_text(encoding="utf-8")
     assert validate_custom_css(css)[0] is not None
-    assert check_widget_chrome44_compat(js, css) == []
+    assert check_page_type_chrome44_compat(js, css) == []
 
 
 def test_recipe_keeps_builtin_character_ids_only():
     """A shared recipe keeps a built-in character but redacts a household's own."""
     overlay = {
         "version": 1,
-        "widget_views": [
-            {"path": "a", "title": "A", "widget": "w", "config": {"character": "ninja", "name": "Sky"}},
-            {"path": "b", "title": "B", "widget": "w", "config": {"character": "our-dog"}},
+        "custom_pages": [
+            {"path": "a", "title": "A", "page_type": "w", "config": {"character": "ninja", "name": "Sky"}},
+            {"path": "b", "title": "B", "page_type": "w", "config": {"character": "our-dog"}},
         ],
     }
     recipe = export_recipe({"layout": {"version": 1, "tiles": []}}, overlay)["yaml"]

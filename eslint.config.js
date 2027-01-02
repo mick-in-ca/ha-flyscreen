@@ -11,7 +11,7 @@ module.exports = [
       'custom_components/flyscreen/frontend/panel.js',
       'custom_components/flyscreen/frontend/icons.js',
       'tools/*.js',
-      'examples/widgets/*.js',
+      'examples/page_types/*.js',
     ],
     languageOptions: { ecmaVersion: 5, sourceType: 'script', globals: globals.browser },
   },

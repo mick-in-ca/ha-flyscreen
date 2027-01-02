@@ -32,20 +32,21 @@ from .const import (
     EFFECT_MODES,
     THEME_BASES,
 )
+from .custom_pages import subentry_custom_pages
 from .http import ALLOWED_ACTIONS, strict_int, strict_number
 from .importer import async_list_dashboards
 from .overlay import (
-    WidgetSourceError,
-    async_delete_widget,
-    async_list_installed_widgets,
+    PageTypeSourceError,
+    async_delete_page_type,
+    async_list_installed_page_types,
     async_read_overlay_source,
-    async_read_widget_source,
+    async_read_page_type_source,
     async_save_overlay,
-    async_save_widget,
+    async_save_page_type,
     parse_recipe_import_sync,
 )
 from .packs import KINDS, PackSourceError, delete_pack, list_packs, read_pack, save_pack
-from .panel import SIDEBAR_ICON_RE, extract_widget_call_entities, sidebar_url_path
+from .panel import SIDEBAR_ICON_RE, extract_page_type_call_entities, sidebar_url_path
 from .services import async_reload_all_panel_overlays, async_reload_all_panel_packs, async_reload_all_panel_themes
 from .signing import sign_slots
 from .themes import (
@@ -56,7 +57,6 @@ from .themes import (
     async_save_theme,
     valid_theme_id,
 )
-from .widget_pages import subentry_widget_views
 
 DATA_PREVIEW: HassKey[bool] = HassKey("flyscreen_preview_setup")
 _BIND_ERROR_MESSAGES: dict[str, str] = {
@@ -88,13 +88,15 @@ def _filter_views_for_read(
     *,
     panel: Any = None,
 ) -> list[dict[str, Any]]:
-    """Filter layout views/sections/groups/items and widget views down to entities the user may read."""
+    """Filter layout views/sections/groups/items and page type views down to entities the user may read."""
     filtered_views: list[dict[str, Any]] = []
     for view in views:
         if not isinstance(view, dict):
             continue
-        if isinstance(view.get("widget"), str):
-            allowed = panel.widget_view_entities(str(view.get("path", "")), view["widget"]) if panel is not None else []
+        if isinstance(view.get("page_type"), str):
+            allowed = (
+                panel.custom_page_entities(str(view.get("path", "")), view["page_type"]) if panel is not None else []
+            )
             if allowed and any(can_read(entity_id) for entity_id in allowed):
                 filtered_views.append(view)
             continue
@@ -126,13 +128,13 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
     return {
         "entry_id": entry_id,
         "device_id": devices[0].id if devices else None,
-        "dialog_paths": [view["path"] for view in subentry_widget_views(panel.entry)],
+        "dialog_paths": [view["path"] for view in subentry_custom_pages(panel.entry)],
         "title": title,
         "connected": panel.connected,
         "dashboard": panel.dashboard,
         "dashboard_url_path": panel.dashboard_event_url_path if panel.dashboard else None,
         "condition_entities": list(panel.condition_entities),
-        "widget_entities": list(panel.widget_entities),
+        "page_type_entities": list(panel.page_type_entities),
         "viewport": panel.viewport,
         "sidebar": panel.sidebar_config,
         "layout": welcome["layout"],
@@ -148,9 +150,9 @@ def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
         "states": welcome["states"],
         "trends": welcome.get("trends", {}),
         "custom_css": welcome.get("custom_css", ""),
-        "widget_states": welcome.get("widget_states", {}),
-        "widget_css": welcome.get("widget_css", ""),
-        "widget_urls": welcome.get("widget_urls", {}),
+        "page_type_states": welcome.get("page_type_states", {}),
+        "page_type_css": welcome.get("page_type_css", ""),
+        "page_type_urls": welcome.get("page_type_urls", {}),
     }
 
 
@@ -432,27 +434,27 @@ async def ws_command(
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): "flyscreen/widget_call",
+        vol.Required("type"): "flyscreen/page_type_call",
         vol.Required("entry_id"): str,
-        vol.Required("widget"): str,
+        vol.Required("page_type"): str,
         vol.Required("domain"): str,
         vol.Required("service"): str,
         vol.Optional("data", default=dict): dict,
     }
 )
 @websocket_api.async_response
-async def ws_widget_call(
+async def ws_page_type_call(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Run one allowed widget service call from the admin interactive HA dashboard view."""
+    """Run one allowed page type service call from the admin interactive HA dashboard view."""
     entry = hass.config_entries.async_get_entry(msg["entry_id"])
     if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
         connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
         return
-    ok = await entry.runtime_data.async_widget_call(
-        msg["widget"],
+    ok = await entry.runtime_data.async_page_type_call(
+        msg["page_type"],
         msg["domain"],
         msg["service"],
         msg["data"],
@@ -530,10 +532,10 @@ def ws_sidebar_panel(
     states = welcome["states"]
     trends = welcome.get("trends", {})
     condition_entities = list(panel.condition_entities)
-    widget_entities = list(panel.widget_entities)
-    widget_states = welcome.get("widget_states", {})
-    widget_css = welcome.get("widget_css", "")
-    widget_urls = welcome.get("widget_urls", {})
+    page_type_entities = list(panel.page_type_entities)
+    page_type_states = welcome.get("page_type_states", {})
+    page_type_css = welcome.get("page_type_css", "")
+    page_type_urls = welcome.get("page_type_urls", {})
 
     if not user.is_admin:
         perms = user.permissions
@@ -543,8 +545,8 @@ def ws_sidebar_panel(
 
         states = {entity_id: state for entity_id, state in states.items() if can_read(entity_id)}
         trends = {entity_id: trend for entity_id, trend in trends.items() if can_read(entity_id)}
-        widget_states = {entity_id: state for entity_id, state in widget_states.items() if can_read(entity_id)}
-        widget_entities = [entity_id for entity_id in widget_entities if can_read(entity_id)]
+        page_type_states = {entity_id: state for entity_id, state in page_type_states.items() if can_read(entity_id)}
+        page_type_entities = [entity_id for entity_id in page_type_entities if can_read(entity_id)]
         filtered_layout: dict[str, Any] = {
             **layout,
             "tiles": [tile for tile in layout.get("tiles", ()) if can_read(tile["entity"])],
@@ -552,9 +554,9 @@ def ws_sidebar_panel(
         if "views" in layout and isinstance(layout["views"], list):
             filtered_views = _filter_views_for_read(layout["views"], can_read, panel=panel)
             filtered_layout["views"] = filtered_views
-            if not any(isinstance(v, dict) and isinstance(v.get("widget"), str) for v in filtered_views):
-                widget_css = panel.default_character_css()
-                widget_urls = {}
+            if not any(isinstance(v, dict) and isinstance(v.get("page_type"), str) for v in filtered_views):
+                page_type_css = panel.default_character_css()
+                page_type_urls = {}
         layout = filtered_layout
         condition_entities = [entity_id for entity_id in condition_entities if can_read(entity_id)]
 
@@ -566,7 +568,7 @@ def ws_sidebar_panel(
             "dashboard": panel.dashboard,
             "dashboard_url_path": panel.dashboard_event_url_path if panel.dashboard else None,
             "condition_entities": condition_entities,
-            "widget_entities": widget_entities,
+            "page_type_entities": page_type_entities,
             "viewport": panel.viewport,
             "layout": layout,
             "theme": welcome["theme"],
@@ -579,9 +581,9 @@ def ws_sidebar_panel(
             "states": states,
             "trends": trends,
             "custom_css": welcome.get("custom_css", ""),
-            "widget_states": widget_states,
-            "widget_css": widget_css,
-            "widget_urls": widget_urls,
+            "page_type_states": page_type_states,
+            "page_type_css": page_type_css,
+            "page_type_urls": page_type_urls,
         },
     )
 
@@ -655,21 +657,21 @@ async def ws_sidebar_command(
 
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): "flyscreen/sidebar_widget_call",
+        vol.Required("type"): "flyscreen/sidebar_page_type_call",
         vol.Required("entry_id"): str,
-        vol.Required("widget"): str,
+        vol.Required("page_type"): str,
         vol.Required("domain"): str,
         vol.Required("service"): str,
         vol.Optional("data", default=dict): dict,
     }
 )
 @websocket_api.async_response
-async def ws_sidebar_widget_call(
+async def ws_sidebar_page_type_call(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Run one sidebar widget service call enforcing sidebar auth, HA permissions, and widget allowlist."""
+    """Run one sidebar page type service call enforcing sidebar auth, HA permissions, and page type allowlist."""
     entry = hass.config_entries.async_get_entry(msg["entry_id"])
     if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
         connection.send_error(msg["id"], "not_found", "Panel not found or not loaded")
@@ -685,13 +687,13 @@ async def ws_sidebar_widget_call(
         return
 
     if not user.is_admin:
-        target_entities, _clean_data = extract_widget_call_entities(msg["data"])
+        target_entities, _clean_data = extract_page_type_call_entities(msg["data"])
         if target_entities is None:
-            connection.send_error(msg["id"], "unauthorized", "Invalid or disallowed target in widget service call")
+            connection.send_error(msg["id"], "unauthorized", "Invalid or disallowed target in page type service call")
             return
         if not target_entities:
             connection.send_error(
-                msg["id"], "unauthorized", "Entity-less widget service calls require an administrator"
+                msg["id"], "unauthorized", "Entity-less page type service calls require an administrator"
             )
             return
         for entity_id in target_entities:
@@ -699,8 +701,8 @@ async def ws_sidebar_widget_call(
                 connection.send_error(msg["id"], "unauthorized", "Unauthorized to control entity")
                 return
 
-    ok = await panel.async_widget_call(
-        msg["widget"],
+    ok = await panel.async_page_type_call(
+        msg["page_type"],
         msg["domain"],
         msg["service"],
         msg["data"],
@@ -813,35 +815,35 @@ async def ws_import_recipe(
 
 
 @websocket_api.require_admin
-@websocket_api.websocket_command({vol.Required("type"): "flyscreen/list_widgets"})
+@websocket_api.websocket_command({vol.Required("type"): "flyscreen/list_page_types"})
 @websocket_api.async_response
-async def ws_list_widgets(
+async def ws_list_page_types(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """List installed drop-in widgets under /config/flyscreen/widgets/."""
-    widgets = await async_list_installed_widgets(hass)
-    connection.send_result(msg["id"], {"widgets": widgets})
+    """List installed drop-in page types under /config/flyscreen/page_types/."""
+    page_types = await async_list_installed_page_types(hass)
+    connection.send_result(msg["id"], {"page_types": page_types})
 
 
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): "flyscreen/get_widget",
+        vol.Required("type"): "flyscreen/get_page_type",
         vol.Required("name"): str,
     }
 )
 @websocket_api.async_response
-async def ws_get_widget(
+async def ws_get_page_type(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Return one installed drop-in widget's JS, CSS and manifest text."""
+    """Return one installed drop-in page type's JS, CSS and manifest text."""
     try:
-        source = await async_read_widget_source(hass, msg["name"])
-    except WidgetSourceError as err:
+        source = await async_read_page_type_source(hass, msg["name"])
+    except PageTypeSourceError as err:
         connection.send_error(msg["id"], err.code, str(err))
         return
     connection.send_result(msg["id"], source)
@@ -850,7 +852,7 @@ async def ws_get_widget(
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): "flyscreen/save_widget",
+        vol.Required("type"): "flyscreen/save_page_type",
         vol.Required("name"): str,
         vol.Required("js"): str,
         vol.Optional("css"): str,
@@ -859,14 +861,14 @@ async def ws_get_widget(
     }
 )
 @websocket_api.async_response
-async def ws_save_widget(
+async def ws_save_page_type(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Validate and save one drop-in widget, then reload overlays across loaded panels."""
+    """Validate and save one drop-in page type, then reload overlays across loaded panels."""
     try:
-        saved = await async_save_widget(
+        saved = await async_save_page_type(
             hass,
             msg["name"],
             msg["js"],
@@ -874,16 +876,16 @@ async def ws_save_widget(
             manifest=msg.get("manifest"),
         )
     except vol.Invalid as err:
-        connection.send_error(msg["id"], "invalid_widget", str(err))
+        connection.send_error(msg["id"], "invalid_page_type", str(err))
         return
     except OSError as err:
         connection.send_error(msg["id"], "save_failed", str(err))
         return
     reloaded, failed = await async_reload_all_panel_overlays(hass)
-    widgets = await async_list_installed_widgets(hass)
+    page_types = await async_list_installed_page_types(hass)
     result: dict[str, Any] = {
         "saved": saved,
-        "widgets": widgets,
+        "page_types": page_types,
         "reloaded_panels": reloaded,
         "failed_panels": failed,
     }
@@ -898,32 +900,32 @@ async def ws_save_widget(
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): "flyscreen/delete_widget",
+        vol.Required("type"): "flyscreen/delete_page_type",
         vol.Required("name"): str,
         vol.Optional("entry_id"): str,
     }
 )
 @websocket_api.async_response
-async def ws_delete_widget(
+async def ws_delete_page_type(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Delete one drop-in widget and reload overlays across loaded panels."""
+    """Delete one drop-in page type and reload overlays across loaded panels."""
     try:
-        deleted = await async_delete_widget(hass, msg["name"])
+        deleted = await async_delete_page_type(hass, msg["name"])
     except vol.Invalid as err:
-        connection.send_error(msg["id"], "invalid_widget", str(err))
+        connection.send_error(msg["id"], "invalid_page_type", str(err))
         return
     except OSError as err:
         connection.send_error(msg["id"], "delete_failed", str(err))
         return
     reloaded, failed = await async_reload_all_panel_overlays(hass) if deleted else ([], [])
-    widgets = await async_list_installed_widgets(hass)
+    page_types = await async_list_installed_page_types(hass)
     result: dict[str, Any] = {
         "name": msg["name"],
         "deleted": deleted,
-        "widgets": widgets,
+        "page_types": page_types,
         "reloaded_panels": reloaded,
         "failed_panels": failed,
     }
@@ -1214,18 +1216,18 @@ async def async_setup_preview(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_inspect)
     websocket_api.async_register_command(hass, ws_export_recipe)
     websocket_api.async_register_command(hass, ws_command)
-    websocket_api.async_register_command(hass, ws_widget_call)
+    websocket_api.async_register_command(hass, ws_page_type_call)
     websocket_api.async_register_command(hass, ws_set_sidebar)
     websocket_api.async_register_command(hass, ws_sidebar_panel)
     websocket_api.async_register_command(hass, ws_sidebar_command)
-    websocket_api.async_register_command(hass, ws_sidebar_widget_call)
+    websocket_api.async_register_command(hass, ws_sidebar_page_type_call)
     websocket_api.async_register_command(hass, ws_get_overlay)
     websocket_api.async_register_command(hass, ws_save_overlay)
     websocket_api.async_register_command(hass, ws_import_recipe)
-    websocket_api.async_register_command(hass, ws_list_widgets)
-    websocket_api.async_register_command(hass, ws_get_widget)
-    websocket_api.async_register_command(hass, ws_save_widget)
-    websocket_api.async_register_command(hass, ws_delete_widget)
+    websocket_api.async_register_command(hass, ws_list_page_types)
+    websocket_api.async_register_command(hass, ws_get_page_type)
+    websocket_api.async_register_command(hass, ws_save_page_type)
+    websocket_api.async_register_command(hass, ws_delete_page_type)
     websocket_api.async_register_command(hass, ws_list_themes)
     websocket_api.async_register_command(hass, ws_get_theme)
     websocket_api.async_register_command(hass, ws_save_theme)

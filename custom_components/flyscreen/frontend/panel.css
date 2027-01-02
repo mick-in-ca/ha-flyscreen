@@ -21,20 +21,20 @@ body.has-view-nav { padding-top: 0; padding-bottom: 66px; }
   align-items: flex-start;
   width: 100%;
 }
-.view-page.is-widget-view {
+.view-page.is-custom-page {
   display: block;
 }
-.widget-container {
+.page-type-container {
   width: 100%;
   padding: 6px;
 }
-.widget-status {
+.page-type-status {
   padding: 16px;
   font-size: 16px;
   opacity: 0.78;
 }
 
-/* Shared widget classes: themes style these, so widget CSS keeps only layout and artwork. */
+/* Shared page type classes: themes style these, so page type CSS keeps only layout and artwork. */
 .fs-card { padding: 12px; }
 .fs-title { font-size: 26px; font-weight: 800; }
 .fs-heading {
@@ -1425,7 +1425,7 @@ body.theme-comic.mode-dark .view-nav-btn.is-active {
   box-shadow: 1px 1px 0 #0d0e11;
 }
 
-/* Shared widget classes per built-in theme. */
+/* Shared page type classes per built-in theme. */
 body.theme-minimal .fs-card {
   background: #16191e;
   border: 1px solid #262b33;

@@ -158,7 +158,7 @@ test('sidebar panel shows error once without retrying on every hass tick, and re
   assert.equal(el.shadowRoot.getElementById('frame').hidden, false);
 });
 
-test('sidebar panel forwards widget_states/widget_css, subscribes to widget_entities, and bridges flyscreen-widget-call', async () => {
+test('sidebar panel forwards page_type_states/page_type_css, subscribes to page_type_entities, and bridges flyscreen-page-type-call', async () => {
   const win = bootSidebar();
   const el = win.document.createElement('flyscreen-sidebar-panel');
 
@@ -181,7 +181,7 @@ test('sidebar panel forwards widget_states/widget_css, subscribes to widget_enti
             version: 1,
             theme: 'minimal',
             tiles: [],
-            views: [{ path: 'chores', title: 'Chores', widget: 'chores', config: {} }],
+            views: [{ path: 'chores', title: 'Chores', page_type: 'chores', config: {} }],
           },
           theme: { id: 'ocean', name: 'Ocean', version: 1, base: 'minimal', builtin: false },
           theme_css: 'body.theme-ocean { background: #0c1926; }',
@@ -195,12 +195,12 @@ test('sidebar panel forwards widget_states/widget_css, subscribes to widget_enti
           states: {},
           trends: {},
           custom_css: '',
-          widget_entities: ['sensor.chores'],
-          widget_states: { 'sensor.chores': { state: '2', attributes: { points: 10 } } },
-          widget_css: '.chore { padding: 8px; }',
+          page_type_entities: ['sensor.chores'],
+          page_type_states: { 'sensor.chores': { state: '2', attributes: { points: 10 } } },
+          page_type_css: '.chore { padding: 8px; }',
         };
       }
-      if (msg.type === 'flyscreen/sidebar_widget_call') {
+      if (msg.type === 'flyscreen/sidebar_page_type_call') {
         return { ok: true };
       }
       return {};
@@ -226,19 +226,19 @@ test('sidebar panel forwards widget_states/widget_css, subscribes to widget_enti
   assert.equal(posted.length, 1);
   assert.equal(posted[0].msg.theme_css, 'body.theme-ocean { background: #0c1926; }');
   assert.equal(posted[0].msg.available_themes.length, 3);
-  assert.deepEqual(posted[0].msg.widget_states, { 'sensor.chores': { state: '2', attributes: { points: 10 } } });
-  assert.equal(posted[0].msg.widget_css, '.chore { padding: 8px; }');
+  assert.deepEqual(posted[0].msg.page_type_states, { 'sensor.chores': { state: '2', attributes: { points: 10 } } });
+  assert.equal(posted[0].msg.page_type_css, '.chore { padding: 8px; }');
 
-  // Widget call message from iframe forwards to flyscreen/sidebar_widget_call and posts result back
+  // Page type call message from iframe forwards to flyscreen/sidebar_page_type_call and posts result back
   win.dispatchEvent(new win.MessageEvent('message', {
     origin: 'http://192.0.2.10:8123',
     source: fakeContentWindow,
     data: {
-      type: 'flyscreen-widget-call',
+      type: 'flyscreen-page-type-call',
       payload: {
-        type: 'widget_call',
+        type: 'page_type_call',
         id: 7,
-        widget: 'chores',
+        page_type: 'chores',
         domain: 'input_boolean',
         service: 'turn_on',
         data: { entity_id: 'input_boolean.chore_1' },
@@ -247,11 +247,11 @@ test('sidebar panel forwards widget_states/widget_css, subscribes to widget_enti
   }));
   await new Promise((resolve) => { setTimeout(resolve, 0); });
 
-  const widgetWsCall = wsCalls.find((c) => c.type === 'flyscreen/sidebar_widget_call');
-  assert.deepEqual(JSON.parse(JSON.stringify(widgetWsCall)), {
-    type: 'flyscreen/sidebar_widget_call',
+  const pageTypeWsCall = wsCalls.find((c) => c.type === 'flyscreen/sidebar_page_type_call');
+  assert.deepEqual(JSON.parse(JSON.stringify(pageTypeWsCall)), {
+    type: 'flyscreen/sidebar_page_type_call',
     entry_id: 'entry-1',
-    widget: 'chores',
+    page_type: 'chores',
     domain: 'input_boolean',
     service: 'turn_on',
     data: { entity_id: 'input_boolean.chore_1' },
@@ -261,7 +261,7 @@ test('sidebar panel forwards widget_states/widget_css, subscribes to widget_enti
     origin: 'http://192.0.2.10:8123',
   });
 
-  // State change on subscribed widget_entities triggers debounced panel refresh
+  // State change on subscribed page_type_entities triggers debounced panel refresh
   assert.ok(stateCallback, 'subscribed to state_changed');
   const countBefore = wsCalls.filter((c) => c.type === 'flyscreen/sidebar_panel').length;
   stateCallback({ data: { entity_id: 'sensor.chores' } });

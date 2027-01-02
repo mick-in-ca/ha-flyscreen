@@ -650,31 +650,31 @@ async def test_compiled_tap_action_and_readonly_status_domains(hass, entry, hass
     assert await panel.async_set("camera.front_door", action="tap_action") is False
 
 
-async def test_widget_state_cap_supports_large_taskmate_payload(hass, entry):
-    """Widget state serialization preserves payloads up to 64 KB and enforces aggregate total cap."""
+async def test_page_type_state_cap_supports_large_taskmate_payload(hass, entry):
+    """Page type state serialization preserves payloads up to 64 KB and enforces aggregate total cap."""
     import json
 
-    from custom_components.flyscreen.const import MAX_WIDGET_STATE_BYTES, MAX_WIDGET_STATES_TOTAL_BYTES
-    from custom_components.flyscreen.panel import describe_widget_state
+    from custom_components.flyscreen.const import MAX_PAGE_TYPE_STATE_BYTES, MAX_PAGE_TYPE_STATES_TOTAL_BYTES
+    from custom_components.flyscreen.panel import describe_page_type_state
 
-    assert MAX_WIDGET_STATE_BYTES == 64 * 1024
-    assert MAX_WIDGET_STATES_TOTAL_BYTES == 256 * 1024
+    assert MAX_PAGE_TYPE_STATE_BYTES == 64 * 1024
+    assert MAX_PAGE_TYPE_STATES_TOTAL_BYTES == 256 * 1024
     chores = [{"id": f"c{i}", "name": f"Chore number {i}", "points": 5, "time_category": "morning"} for i in range(120)]
     hass.states.async_set("sensor.taskmate_chores", "120", {"chores": chores})
-    described = describe_widget_state(hass.states.get("sensor.taskmate_chores"))
+    described = describe_page_type_state(hass.states.get("sensor.taskmate_chores"))
     assert len(described["attributes"]["chores"]) == 120
 
-    # Aggregate total cap bounds welcome.widget_states when many near-cap entities are present
+    # Aggregate total cap bounds welcome.page_type_states when many near-cap entities are present
     panel = entry.runtime_data
-    entity_ids = [f"sensor.big_widget_{i}" for i in range(8)]
+    entity_ids = [f"sensor.big_page_type_{i}" for i in range(8)]
     for eid in entity_ids:
         hass.states.async_set(eid, "ok", {"blob": "x" * (50 * 1024)})
-    panel._widget_entities = entity_ids
-    bundled = panel._widget_states()
+    panel._page_type_entities = entity_ids
+    bundled = panel._page_type_states()
     assert len(bundled) == 8
-    assert bundled["sensor.big_widget_0"]["attributes"]["blob"] == "x" * (50 * 1024)
-    assert bundled["sensor.big_widget_7"] == {"state": "ok", "attributes": {}, "truncated": True}
-    assert len(json.dumps(bundled, separators=(",", ":")).encode("utf-8")) <= MAX_WIDGET_STATES_TOTAL_BYTES + 2048
+    assert bundled["sensor.big_page_type_0"]["attributes"]["blob"] == "x" * (50 * 1024)
+    assert bundled["sensor.big_page_type_7"] == {"state": "ok", "attributes": {}, "truncated": True}
+    assert len(json.dumps(bundled, separators=(",", ":")).encode("utf-8")) <= MAX_PAGE_TYPE_STATES_TOTAL_BYTES + 2048
 
 
 def test_describe_scene_and_script_unknown_stays_ready(hass):

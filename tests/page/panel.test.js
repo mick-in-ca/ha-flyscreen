@@ -67,7 +67,7 @@ function connected(welcome = WELCOME) {
 beforeEach(() => boot());
 afterEach(() => window.close());
 
-test('every shared widget class is styled plain and by both built-in themes', () => {
+test('every shared page type class is styled plain and by both built-in themes', () => {
   ['fs-card', 'fs-title', 'fs-heading', 'fs-btn', 'fs-badge', 'fs-muted', 'fs-bar', 'fs-bar-fill'].forEach((name) => {
     assert.match(cssSource, new RegExp('^\\.' + name + ' \\{', 'm'), name + ' base');
   });
@@ -1519,8 +1519,8 @@ test('injects custom_css into #custom-css on welcome and clears it when omitted'
   assert.equal(styleEl.textContent, '');
 });
 
-test('Flyscreen.registerWidget loads script once, mounts alongside normal views, updates in place on widget_state, and unmounts before welcome rebuild', () => {
-  const widgetWelcome = {
+test('Flyscreen.registerPageType loads script once, mounts alongside normal views, updates in place on page_type_state, and unmounts before welcome rebuild', () => {
+  const pageTypeWelcome = {
     type: 'welcome',
     layout: {
       version: 1,
@@ -1540,26 +1540,26 @@ test('Flyscreen.registerWidget loads script once, mounts alongside normal views,
         {
           path: 'chores',
           title: 'Chores',
-          widget: 'chore_board',
+          page_type: 'chore_board',
           config: { header: 'Daily Chores', columns: 2 },
         },
       ],
     },
     theme: { id: 'minimal', name: 'Minimal dark', version: 1 },
     states: { [LIGHT]: { state: 'off' } },
-    widget_states: {
+    page_type_states: {
       'sensor.chores': { state: '2', attributes: { points: 10 } },
     },
-    widget_css: '.chore-card { padding: 8px; }',
+    page_type_css: '.chore-card { padding: 8px; }',
   };
 
-  const { socket } = connected(widgetWelcome);
+  const { socket } = connected(pageTypeWelcome);
   const doc = window.document;
 
-  // widget_css injected into #widget-css via textContent
-  const widgetCssEl = doc.getElementById('widget-css');
-  assert.ok(widgetCssEl);
-  assert.equal(widgetCssEl.textContent, '.chore-card { padding: 8px; }');
+  // page_type_css injected into #page-type-css via textContent
+  const pageTypeCssEl = doc.getElementById('page-type-css');
+  assert.ok(pageTypeCssEl);
+  assert.equal(pageTypeCssEl.textContent, '.chore-card { padding: 8px; }');
 
   // Bottom nav shows both Home and Chores tabs
   const navBtns = doc.querySelectorAll('.view-nav-btn');
@@ -1567,20 +1567,20 @@ test('Flyscreen.registerWidget loads script once, mounts alongside normal views,
   assert.equal(navBtns[0].textContent, 'Home');
   assert.equal(navBtns[1].textContent, 'Chores');
 
-  // Script tag injected once for /flyscreen/widgets/chore_board.js
-  const scriptsBefore = doc.querySelectorAll('script[src="/flyscreen/widgets/chore_board.js"]');
+  // Script tag injected once for /flyscreen/page_types/chore_board.js
+  const scriptsBefore = doc.querySelectorAll('script[src="/flyscreen/page_types/chore_board.js"]');
   assert.equal(scriptsBefore.length, 1);
 
-  // Switch to Chores widget tab
+  // Switch to Chores page type tab
   navBtns[1].click();
-  const widgetPage = doc.querySelector('.view-page.is-widget-view[data-widget="chore_board"]');
-  assert.ok(widgetPage);
-  assert.equal(widgetPage.hidden, false);
+  const customPage = doc.querySelector('.view-page.is-custom-page[data-page_type="chore_board"]');
+  assert.ok(customPage);
+  assert.equal(customPage.hidden, false);
 
   const events = [];
   let labelEl = null;
   let capturedApi = null;
-  window.Flyscreen.registerWidget('chore_board', {
+  window.Flyscreen.registerPageType('chore_board', {
     mount(container, config, api) {
       capturedApi = api;
       events.push({ kind: 'mount', header: config.header, initial: api.getState('sensor.chores') });
@@ -1608,10 +1608,10 @@ test('Flyscreen.registerWidget loads script once, mounts alongside normal views,
   assert.equal(labelEl.textContent, 'Daily Chores: 2 (10)');
   assert.equal(capturedApi.readOnly, false);
 
-  // Live widget_state updates mounted DOM in place without rebuilding container
+  // Live page_type_state updates mounted DOM in place without rebuilding container
   const originalLabelEl = labelEl;
   socket.receive({
-    type: 'widget_state',
+    type: 'page_type_state',
     entity: 'sensor.chores',
     state: { state: '3', attributes: { points: 25 } },
   });
@@ -1619,14 +1619,14 @@ test('Flyscreen.registerWidget loads script once, mounts alongside normal views,
   assert.equal(labelEl.textContent, 'Daily Chores: 3 (25)');
   assert.equal(capturedApi.getState('sensor.chores').attributes.points, 25);
 
-  // Mutating getState() output does not corrupt shared widget state
+  // Mutating getState() output does not corrupt shared page type state
   const mutated = capturedApi.getState('sensor.chores');
   mutated.attributes.points = 9999;
   mutated.state = 'tampered';
   assert.equal(capturedApi.getState('sensor.chores').state, '3');
   assert.equal(capturedApi.getState('sensor.chores').attributes.points, 25);
 
-  // api.call sends widget_call over WebSocket and delivers result to callback + onResult listener
+  // api.call sends page_type_call over WebSocket and delivers result to callback + onResult listener
   const results = [];
   const cbResults = [];
   const unsub = capturedApi.onResult((res) => results.push(res));
@@ -1634,11 +1634,11 @@ test('Flyscreen.registerWidget loads script once, mounts alongside normal views,
     cbResults.push({ ok, id });
   });
   assert.equal(typeof callId, 'number');
-  const sentCall = socket.last('widget_call');
+  const sentCall = socket.last('page_type_call');
   assert.deepEqual(sentCall, {
-    type: 'widget_call',
+    type: 'page_type_call',
     id: callId,
-    widget: 'chore_board',
+    page_type: 'chore_board',
     domain: 'input_boolean',
     service: 'turn_on',
     data: { entity_id: 'input_boolean.chore_1' },
@@ -1654,19 +1654,19 @@ test('Flyscreen.registerWidget loads script once, mounts alongside normal views,
   socket.receive({ type: 'result', id: callId2, ok: false });
   assert.equal(results.length, 1);
 
-  // Subsequent welcome calls unmount cleanly before rebuilding, clears widget_css when omitted,
+  // Subsequent welcome calls unmount cleanly before rebuilding, clears page_type_css when omitted,
   // and does not load a duplicate <script> tag
   socket.receive({
-    ...widgetWelcome,
-    widget_css: undefined,
+    ...pageTypeWelcome,
+    page_type_css: undefined,
   });
-  assert.equal(widgetCssEl.textContent, '');
+  assert.equal(pageTypeCssEl.textContent, '');
   assert.equal(events.filter((e) => e.kind === 'unmount').length, 1);
   assert.equal(events.filter((e) => e.kind === 'mount').length, 2);
-  assert.equal(doc.querySelectorAll('script[src="/flyscreen/widgets/chore_board.js"]').length, 1);
+  assert.equal(doc.querySelectorAll('script[src="/flyscreen/page_types/chore_board.js"]').length, 1);
 });
 
-test('widget api.call is a safe no-op in read-only preview mode and bridges flyscreen-widget-call in interactive mode', () => {
+test('page_type api.call is a safe no-op in read-only preview mode and bridges flyscreen-page-type-call in interactive mode', () => {
   boot('http://192.0.2.10:8123/flyscreen/?preview=1');
   const posted = [];
   const fakeParent = {
@@ -1676,15 +1676,15 @@ test('widget api.call is a safe no-op in read-only preview mode and bridges flys
   };
   Object.defineProperty(window, 'parent', { value: fakeParent, configurable: true });
 
-  let widgetApi = null;
+  let pageTypeApi = null;
   let mountCount = 0;
   let unmountCount = 0;
   let lastRenderedState = '';
   let nodeRef = null;
-  window.Flyscreen.registerWidget('chores', {
+  window.Flyscreen.registerPageType('chores', {
     mount(container, _config, api) {
       mountCount += 1;
-      widgetApi = api;
+      pageTypeApi = api;
       nodeRef = window.document.createElement('div');
       nodeRef.className = 'preview-chore';
       container.appendChild(nodeRef);
@@ -1704,14 +1704,14 @@ test('widget api.call is a safe no-op in read-only preview mode and bridges flys
       version: 1,
       theme: 'minimal',
       tiles: [],
-      views: [{ path: 'chores', title: 'Chores', widget: 'chores', config: {} }],
+      views: [{ path: 'chores', title: 'Chores', page_type: 'chores', config: {} }],
     },
     theme: WELCOME.theme,
     settings: { theme: 'minimal' },
     page_version: '0.3.0',
     states: {},
-    widget_states: { 'sensor.chores': { state: '1', attributes: {} } },
-    widget_css: '.chore { color: #fff; }',
+    page_type_states: { 'sensor.chores': { state: '1', attributes: {} } },
+    page_type_css: '.chore { color: #fff; }',
   };
 
   // 1. Read-only preview mode blocks api.call cleanly
@@ -1719,29 +1719,29 @@ test('widget api.call is a safe no-op in read-only preview mode and bridges flys
     origin: 'http://192.0.2.10:8123',
     data: { ...baseMsg, interactive: false },
   }));
-  assert.ok(widgetApi);
-  assert.equal(widgetApi.readOnly, true);
-  assert.equal(widgetApi.getState('sensor.chores').state, '1');
-  assert.equal(widgetApi.call('input_boolean', 'turn_on', { entity_id: 'input_boolean.chore_1' }), null);
+  assert.ok(pageTypeApi);
+  assert.equal(pageTypeApi.readOnly, true);
+  assert.equal(pageTypeApi.getState('sensor.chores').state, '1');
+  assert.equal(pageTypeApi.call('input_boolean', 'turn_on', { entity_id: 'input_boolean.chore_1' }), null);
   assert.equal(posted.length, 0);
 
-  // 2. Interactive mode forwards flyscreen-widget-call to parent and delivers flyscreen-result back
+  // 2. Interactive mode forwards flyscreen-page-type-call to parent and delivers flyscreen-result back
   window.dispatchEvent(new window.MessageEvent('message', {
     origin: 'http://192.0.2.10:8123',
     data: { ...baseMsg, interactive: true },
   }));
-  assert.equal(widgetApi.readOnly, false);
+  assert.equal(pageTypeApi.readOnly, false);
   const outcomes = [];
-  widgetApi.onResult((res) => outcomes.push(res));
-  const id = widgetApi.call('input_boolean', 'turn_on', { entity_id: 'input_boolean.chore_1' });
+  pageTypeApi.onResult((res) => outcomes.push(res));
+  const id = pageTypeApi.call('input_boolean', 'turn_on', { entity_id: 'input_boolean.chore_1' });
   assert.equal(typeof id, 'number');
   assert.equal(posted.length, 1);
   assert.equal(posted[0].origin, 'http://192.0.2.10:8123');
-  assert.equal(posted[0].data.type, 'flyscreen-widget-call');
+  assert.equal(posted[0].data.type, 'flyscreen-page-type-call');
   assert.deepEqual(JSON.parse(JSON.stringify(posted[0].data.payload)), {
-    type: 'widget_call',
+    type: 'page_type_call',
     id,
-    widget: 'chores',
+    page_type: 'chores',
     domain: 'input_boolean',
     service: 'turn_on',
     data: { entity_id: 'input_boolean.chore_1' },
@@ -1754,26 +1754,26 @@ test('widget api.call is a safe no-op in read-only preview mode and bridges flys
   }));
   assert.deepEqual(JSON.parse(JSON.stringify(outcomes)), [{ id, ok: true }]);
 
-  // 3. State-only flyscreen-preview refresh updates mounted widget in place without unmounting
+  // 3. State-only flyscreen-preview refresh updates mounted page type in place without unmounting
   //    or cancelling an in-flight api.call
   const mountsBeforeRefresh = mountCount;
   const unmountsBeforeRefresh = unmountCount;
   const originalNode = nodeRef;
-  const inflightId = widgetApi.call('input_boolean', 'turn_on', { entity_id: 'input_boolean.chore_1' });
+  const inflightId = pageTypeApi.call('input_boolean', 'turn_on', { entity_id: 'input_boolean.chore_1' });
 
   window.dispatchEvent(new window.MessageEvent('message', {
     origin: 'http://192.0.2.10:8123',
     data: {
       ...baseMsg,
       interactive: true,
-      widget_states: { 'sensor.chores': { state: '5', attributes: { points: 50 } } },
+      page_type_states: { 'sensor.chores': { state: '5', attributes: { points: 50 } } },
     },
   }));
   assert.equal(mountCount, mountsBeforeRefresh);
   assert.equal(unmountCount, unmountsBeforeRefresh);
   assert.equal(window.document.querySelector('.preview-chore'), originalNode);
   assert.equal(lastRenderedState, '5');
-  assert.equal(widgetApi.getState('sensor.chores').attributes.points, 50);
+  assert.equal(pageTypeApi.getState('sensor.chores').attributes.points, 50);
 
   // In-flight call still resolves cleanly after the in-place preview refresh
   window.dispatchEvent(new window.MessageEvent('message', {
@@ -1787,7 +1787,7 @@ test('widget api.call is a safe no-op in read-only preview mode and bridges flys
   ]);
 });
 
-test('widget load error and throwing lifecycle callbacks degrade gracefully without breaking panel.js', () => {
+test('page_type load error and throwing lifecycle callbacks degrade gracefully without breaking panel.js', () => {
   const { socket } = connected({
     type: 'welcome',
     layout: {
@@ -1795,31 +1795,31 @@ test('widget load error and throwing lifecycle callbacks degrade gracefully with
       theme: 'minimal',
       tiles: [{ entity: LIGHT, type: 'light', name: 'Sofa' }],
       views: [
-        { path: 'broken', title: 'Broken', widget: 'missing_script' },
-        { path: 'crashy', title: 'Crashy', widget: 'crash_widget' },
+        { path: 'broken', title: 'Broken', page_type: 'missing_script' },
+        { path: 'crashy', title: 'Crashy', page_type: 'crash_page_type' },
       ],
     },
     theme: WELCOME.theme,
     states: { [LIGHT]: { state: 'off' } },
-    widget_states: { 'sensor.x': { state: '1', attributes: {} } },
+    page_type_states: { 'sensor.x': { state: '1', attributes: {} } },
   });
 
   const doc = window.document;
-  const missingScriptEl = doc.querySelector('script[src="/flyscreen/widgets/missing_script.js"]');
+  const missingScriptEl = doc.querySelector('script[src="/flyscreen/page_types/missing_script.js"]');
   assert.ok(missingScriptEl);
   missingScriptEl.onerror();
-  const brokenStatus = doc.querySelector('[data-widget="missing_script"] .widget-status');
+  const brokenStatus = doc.querySelector('[data-page_type="missing_script"] .page-type-status');
   assert.ok(brokenStatus);
-  assert.match(brokenStatus.textContent, /Could not load widget/);
+  assert.match(brokenStatus.textContent, /Could not load page type/);
 
-  window.Flyscreen.registerWidget('crash_widget', {
+  window.Flyscreen.registerPageType('crash_page_type', {
     mount() { throw new Error('mount boom'); },
     update() { throw new Error('update boom'); },
     unmount() { throw new Error('unmount boom'); },
   });
 
-  // Live widget_state and subsequent welcome must still succeed cleanly
-  socket.receive({ type: 'widget_state', entity: 'sensor.x', state: { state: '2', attributes: {} } });
+  // Live page_type_state and subsequent welcome must still succeed cleanly
+  socket.receive({ type: 'page_type_state', entity: 'sensor.x', state: { state: '2', attributes: {} } });
   socket.receive(WELCOME);
   assert.equal(doc.querySelector('.tile .name').textContent, 'Sofa');
 });
@@ -2142,7 +2142,7 @@ test('switching back to an edited custom theme in the drawer refetches its CSS',
   assert.equal(doc.getElementById('theme-css').textContent, served);
 });
 
-test('a widget view with a character gets its class and api.character', () => {
+test('a page type view with a character gets its class and api.character', () => {
   let seen;
   const { socket } = connected({
     type: 'welcome',
@@ -2151,12 +2151,12 @@ test('a widget view with a character gets its class and api.character', () => {
       version: 1,
       theme: 'minimal',
       tiles: [],
-      views: [{ path: 'kid', title: 'Kid', widget: 'probe', character: { id: 'ninja', name: 'Ninja', words: { title: 'Dojo' } } }],
+      views: [{ path: 'kid', title: 'Kid', page_type: 'probe', character: { id: 'ninja', name: 'Ninja', words: { title: 'Dojo' } } }],
     },
     states: {},
   });
-  window.Flyscreen.registerWidget('probe', { mount: (container, config, api) => { seen = { container, api }; } });
-  // The stubbed script tag never loads, so deliver the welcome again to mount the registered widget.
+  window.Flyscreen.registerPageType('probe', { mount: (container, config, api) => { seen = { container, api }; } });
+  // The stubbed script tag never loads, so deliver the welcome again to mount the registered page type.
   socket.receive({
     type: 'welcome',
     theme: { id: 'minimal', name: 'Minimal', version: 1 },
@@ -2164,10 +2164,10 @@ test('a widget view with a character gets its class and api.character', () => {
       version: 1,
       theme: 'minimal',
       tiles: [],
-      views: [{ path: 'kid', title: 'Kid', widget: 'probe', character: { id: 'ninja', name: 'Ninja', words: { title: 'Hall' } } }],
+      views: [{ path: 'kid', title: 'Kid', page_type: 'probe', character: { id: 'ninja', name: 'Ninja', words: { title: 'Hall' } } }],
     },
     states: {},
-    art: { 'widget-probe': { scene: '/w', sticker: '/s' }, 'character-ninja': { scene: '/c' } },
+    art: { 'page-type-probe': { scene: '/w', sticker: '/s' }, 'character-ninja': { scene: '/c' } },
   });
   assert.ok(seen.container.classList.contains('character-ninja'));
   assert.equal(seen.api.art.scene, '/c');
@@ -2175,14 +2175,14 @@ test('a widget view with a character gets its class and api.character', () => {
   assert.equal(seen.api.character.words.title, 'Hall');
 });
 
-test('a widget script loads from the signed address the server sends', () => {
-  const url = '/flyscreen/widgets/signed_probe.js?authSig=abc';
+test('a page type script loads from the signed address the server sends', () => {
+  const url = '/flyscreen/page_types/signed_probe.js?authSig=abc';
   connected({
     type: 'welcome',
     theme: { id: 'minimal', name: 'Minimal', version: 1 },
-    layout: { version: 1, theme: 'minimal', tiles: [], views: [{ path: 'kid', title: 'Kid', widget: 'signed_probe' }] },
+    layout: { version: 1, theme: 'minimal', tiles: [], views: [{ path: 'kid', title: 'Kid', page_type: 'signed_probe' }] },
     states: {},
-    widget_urls: { signed_probe: url },
+    page_type_urls: { signed_probe: url },
   });
   assert.ok(window.document.querySelector(`script[src="${url}"]`));
 });

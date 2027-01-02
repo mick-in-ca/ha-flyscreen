@@ -15,14 +15,14 @@
   var ALLOWED_MODES = { light: true, dark: true };
   var ALLOWED_EFFECTS = { on: true, off: true };
   var ALLOWED_SPARKLINES = { hourly_line: true, daily_bars: true };
-  var WIDGET_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-  var WIDGET_CALL_TIMEOUT_MS = 10000;
+  var PAGE_TYPE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+  var PAGE_TYPE_CALL_TIMEOUT_MS = 10000;
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
   var app = window.FlyscreenApp;
   var themeCssEl = document.getElementById('theme-css');
   var customCssEl = document.getElementById('custom-css');
-  var widgetCssEl = document.getElementById('widget-css');
+  var pageTypeCssEl = document.getElementById('page-type-css');
   var list = document.getElementById('tiles');
   var characterClass = '';
   var message = document.getElementById('message');
@@ -39,11 +39,11 @@
   var pullIndicator = document.getElementById('pull-indicator');
   var tiles = {};
   var pending = {};
-  var widgetRegistry = {};
-  var widgetScripts = {};
-  var widgetStates = {};
-  var mountedWidgets = [];
-  var pendingWidgetCalls = {};
+  var pageTypeRegistry = {};
+  var pageTypeScripts = {};
+  var pageTypeStates = {};
+  var mountedPageTypes = [];
+  var pendingPageTypeCalls = {};
   var armed = null;
   var activePopup = null;
   var timerInterval = null;
@@ -71,7 +71,7 @@
   var activeColorMode = 'dark';
   var activeSeason = 'off';
   var artMap = {};
-  var widgetUrls = {};
+  var pageTypeUrls = {};
   var activeEffects = 'on';
   var activeLayoutVersion = 1;
   var activePageVersion = '';
@@ -448,8 +448,8 @@
         window.parent.postMessage({ type: 'flyscreen-command', payload: data }, location.origin);
         return true;
       }
-      if (data.type === 'widget_call') {
-        window.parent.postMessage({ type: 'flyscreen-widget-call', payload: data }, location.origin);
+      if (data.type === 'page_type_call') {
+        window.parent.postMessage({ type: 'flyscreen-page-type-call', payload: data }, location.origin);
         return true;
       }
       return false;
@@ -1859,15 +1859,15 @@
   }
 
   /**
-   * Resolves a pending widget_call by id, invoking its callback and any onResult listeners.
+   * Resolves a pending page_type_call by id, invoking its callback and any onResult listeners.
    * @param {number} id
    * @param {boolean} ok
-   * @returns {boolean} True if the id belonged to a pending widget call.
+   * @returns {boolean} True if the id belonged to a pending page type call.
    */
-  function resolveWidgetCall(id, ok) {
-    var entry = pendingWidgetCalls[id];
+  function resolvePageTypeCall(id, ok) {
+    var entry = pendingPageTypeCalls[id];
     if (!entry) return false;
-    delete pendingWidgetCalls[id];
+    delete pendingPageTypeCalls[id];
     clearTimeout(entry.timer);
     var res = { id: id, ok: !!ok };
     if (entry.callback) {
@@ -1889,19 +1889,19 @@
   }
 
   /**
-   * Fails all pending widget calls (e.g. on disconnect or welcome rebuild).
+   * Fails all pending page type calls (e.g. on disconnect or welcome rebuild).
    */
-  function clearPendingWidgetCalls() {
-    var ids = Object.keys(pendingWidgetCalls);
+  function clearPendingPageTypeCalls() {
+    var ids = Object.keys(pendingPageTypeCalls);
     for (var i = 0; i < ids.length; i += 1) {
       var id = Number(ids[i]);
-      resolveWidgetCall(isNaN(id) ? ids[i] : id, false);
+      resolvePageTypeCall(isNaN(id) ? ids[i] : id, false);
     }
-    pendingWidgetCalls = {};
+    pendingPageTypeCalls = {};
   }
 
   /**
-   * Deep-copies a JSON-safe widget state object so one widget cannot mutate shared state.
+   * Deep-copies a JSON-safe page type state object so one page type cannot mutate shared state.
    * @param {*} value
    * @returns {*}
    */
@@ -1917,10 +1917,10 @@
 
   /**
    * @param {Object} inst
-   * @returns {Object} Uploaded image URLs by slot; the character's win over the widget's own.
+   * @returns {Object} Uploaded image URLs by slot; the character's win over the page type's own.
    */
-  function widgetArt(inst) {
-    var keys = ['widget-' + inst.name];
+  function pageTypeArt(inst) {
+    var keys = ['page-type-' + inst.name];
     var out = {};
     var i, slot, images;
     if (inst.character) keys.push('character-' + inst.character.id);
@@ -1934,19 +1934,19 @@
   }
 
   /**
-   * Creates the widget API handle bound to one mounted widget view instance.
+   * Creates the page type API handle bound to one mounted page type view instance.
    * @param {Object} inst
    * @returns {Object}
    */
-  function createWidgetApi(inst) {
+  function createPageTypeApi(inst) {
     return {
       readOnly: previewMode && !previewInteractive,
       character: inst.character ? cloneJsonValue(inst.character) : null,
-      art: widgetArt(inst),
+      art: pageTypeArt(inst),
       getState: function (entityId) {
         if (typeof entityId !== 'string') return null;
-        return Object.prototype.hasOwnProperty.call(widgetStates, entityId)
-          ? cloneJsonValue(widgetStates[entityId])
+        return Object.prototype.hasOwnProperty.call(pageTypeStates, entityId)
+          ? cloneJsonValue(pageTypeStates[entityId])
           : null;
       },
       call: function (domain, service, data, callback) {
@@ -1955,18 +1955,18 @@
         if (typeof domain !== 'string' || !domain || typeof service !== 'string' || !service) return null;
         var id = ++lastId;
         var payload = {
-          type: 'widget_call',
+          type: 'page_type_call',
           id: id,
-          widget: inst.name,
+          page_type: inst.name,
           domain: domain,
           service: service,
           data: (data && typeof data === 'object' && !Array.isArray(data)) ? data : {}
         };
         if (!send(payload)) return null;
-        pendingWidgetCalls[id] = {
+        pendingPageTypeCalls[id] = {
           inst: inst,
           callback: typeof callback === 'function' ? callback : null,
-          timer: setTimeout(function () { resolveWidgetCall(id, false); }, WIDGET_CALL_TIMEOUT_MS)
+          timer: setTimeout(function () { resolvePageTypeCall(id, false); }, PAGE_TYPE_CALL_TIMEOUT_MS)
         };
         return id;
       },
@@ -1984,32 +1984,32 @@
   }
 
   /**
-   * Sets a plain text status placeholder inside an unmounted widget container.
+   * Sets a plain text status placeholder inside an unmounted page type container.
    * @param {HTMLElement} container
    * @param {string} text
    */
-  function setWidgetStatus(container, text) {
+  function setPageTypeStatus(container, text) {
     while (container.firstChild) container.removeChild(container.firstChild);
     var statusEl = document.createElement('div');
-    statusEl.className = 'widget-status';
+    statusEl.className = 'page-type-status';
     statusEl.textContent = text;
     container.appendChild(statusEl);
   }
 
   /**
-   * Returns a deep copy of widgetStates so a widget cannot mutate shared state objects.
+   * Returns a deep copy of pageTypeStates so a page type cannot mutate shared state objects.
    * @returns {Object}
    */
-  function snapshotWidgetStates() {
-    return cloneJsonValue(widgetStates) || {};
+  function snapshotPageTypeStates() {
+    return cloneJsonValue(pageTypeStates) || {};
   }
 
   /**
-   * Mounts one widget instance using its registered definition and delivers initial states.
+   * Mounts one page type instance using its registered definition and delivers initial states.
    * @param {Object} inst
    * @param {Object} def
    */
-  function mountWidgetInstance(inst, def) {
+  function mountPageTypeInstance(inst, def) {
     if (inst.mounted || !def) return;
     inst.def = def;
     inst.mounted = true;
@@ -2023,7 +2023,7 @@
     }
     if (typeof def.update === 'function') {
       try {
-        def.update(snapshotWidgetStates(), inst.config, inst.api);
+        def.update(snapshotPageTypeStates(), inst.config, inst.api);
       } catch (err2) {
         void err2;
       }
@@ -2031,48 +2031,48 @@
   }
 
   /**
-   * Mounts any waiting widget view instances matching name once registered.
+   * Mounts any waiting page type view instances matching name once registered.
    * @param {string} name
    */
-  function mountRegisteredWidgets(name) {
-    var def = widgetRegistry[name];
+  function mountRegisteredPageTypes(name) {
+    var def = pageTypeRegistry[name];
     if (!def) return;
-    for (var i = 0; i < mountedWidgets.length; i += 1) {
-      var inst = mountedWidgets[i];
+    for (var i = 0; i < mountedPageTypes.length; i += 1) {
+      var inst = mountedPageTypes[i];
       if (inst.name === name && !inst.mounted) {
-        mountWidgetInstance(inst, def);
+        mountPageTypeInstance(inst, def);
       }
     }
   }
 
   /**
-   * Loads /flyscreen/widgets/<name>.js at most once via a classic script tag.
+   * Loads /flyscreen/page_types/<name>.js at most once via a classic script tag.
    * @param {string} name
    */
-  function loadWidgetScript(name) {
-    if (!WIDGET_NAME_RE.test(name)) return;
-    if (widgetScripts[name]) return;
-    widgetScripts[name] = 'loading';
+  function loadPageTypeScript(name) {
+    if (!PAGE_TYPE_NAME_RE.test(name)) return;
+    if (pageTypeScripts[name]) return;
+    pageTypeScripts[name] = 'loading';
     var script = document.createElement('script');
-    script.src = widgetUrls[name] || '/flyscreen/widgets/' + name + '.js';
+    script.src = pageTypeUrls[name] || '/flyscreen/page_types/' + name + '.js';
     script.async = false;
     script.onload = function () {
-      widgetScripts[name] = 'loaded';
-      if (widgetRegistry[name]) {
-        mountRegisteredWidgets(name);
+      pageTypeScripts[name] = 'loaded';
+      if (pageTypeRegistry[name]) {
+        mountRegisteredPageTypes(name);
       } else {
-        for (var i = 0; i < mountedWidgets.length; i += 1) {
-          if (mountedWidgets[i].name === name && !mountedWidgets[i].mounted) {
-            setWidgetStatus(mountedWidgets[i].container, 'Widget "' + name + '" did not register.');
+        for (var i = 0; i < mountedPageTypes.length; i += 1) {
+          if (mountedPageTypes[i].name === name && !mountedPageTypes[i].mounted) {
+            setPageTypeStatus(mountedPageTypes[i].container, 'Page type "' + name + '" did not register.');
           }
         }
       }
     };
     script.onerror = function () {
-      widgetScripts[name] = 'error';
-      for (var i = 0; i < mountedWidgets.length; i += 1) {
-        if (mountedWidgets[i].name === name && !mountedWidgets[i].mounted) {
-          setWidgetStatus(mountedWidgets[i].container, 'Could not load widget "' + name + '".');
+      pageTypeScripts[name] = 'error';
+      for (var i = 0; i < mountedPageTypes.length; i += 1) {
+        if (mountedPageTypes[i].name === name && !mountedPageTypes[i].mounted) {
+          setPageTypeStatus(mountedPageTypes[i].container, 'Could not load page type "' + name + '".');
         }
       }
     };
@@ -2081,12 +2081,12 @@
   }
 
   /**
-   * Calls unmount on all mounted widget instances cleanly before rebuilding views.
+   * Calls unmount on all mounted page type instances cleanly before rebuilding views.
    */
-  function unmountWidgets() {
-    clearPendingWidgetCalls();
-    for (var i = 0; i < mountedWidgets.length; i += 1) {
-      var inst = mountedWidgets[i];
+  function unmountPageTypes() {
+    clearPendingPageTypeCalls();
+    for (var i = 0; i < mountedPageTypes.length; i += 1) {
+      var inst = mountedPageTypes[i];
       if (inst.mounted && inst.def && typeof inst.def.unmount === 'function') {
         try {
           inst.def.unmount(inst.container);
@@ -2097,18 +2097,18 @@
       inst.mounted = false;
       inst.onResultListeners = [];
     }
-    mountedWidgets = [];
+    mountedPageTypes = [];
   }
 
   /**
-   * Pushes updated widget_states in place to all currently mounted widgets.
+   * Pushes updated page_type_states in place to all currently mounted page types.
    */
-  function updateMountedWidgets() {
-    for (var i = 0; i < mountedWidgets.length; i += 1) {
-      var inst = mountedWidgets[i];
+  function updateMountedPageTypes() {
+    for (var i = 0; i < mountedPageTypes.length; i += 1) {
+      var inst = mountedPageTypes[i];
       if (inst.mounted && inst.def && typeof inst.def.update === 'function') {
         try {
-          inst.def.update(snapshotWidgetStates(), inst.config, inst.api);
+          inst.def.update(snapshotPageTypeStates(), inst.config, inst.api);
         } catch (err) {
           void err;
         }
@@ -2117,16 +2117,16 @@
   }
 
   window.Flyscreen = {
-    registerWidget: function (name, def) {
-      if (typeof name !== 'string' || !WIDGET_NAME_RE.test(name)) return;
+    registerPageType: function (name, def) {
+      if (typeof name !== 'string' || !PAGE_TYPE_NAME_RE.test(name)) return;
       if (!def || typeof def !== 'object') return;
-      widgetRegistry[name] = def;
-      mountRegisteredWidgets(name);
+      pageTypeRegistry[name] = def;
+      mountRegisteredPageTypes(name);
     }
   };
 
   /**
-   * Renders grouped views, sections, headings, tile slots, widget views, and bottom view navigation.
+   * Renders grouped views, sections, headings, tile slots, page type views, and bottom view navigation.
    * @param {Array} views
    */
   function renderViews(views) {
@@ -2139,12 +2139,12 @@
       var page = document.createElement('div');
       page.hidden = i !== activeViewIndex;
 
-      if (typeof view.widget === 'string' && WIDGET_NAME_RE.test(view.widget)) {
-        page.className = 'view-page is-widget-view';
-        page.setAttribute('data-widget', view.widget);
+      if (typeof view.page_type === 'string' && PAGE_TYPE_NAME_RE.test(view.page_type)) {
+        page.className = 'view-page is-custom-page';
+        page.setAttribute('data-page_type', view.page_type);
         if (view.path) page.setAttribute('data-view-path', view.path);
         var container = document.createElement('div');
-        container.className = 'widget-container';
+        container.className = 'page-type-container';
         var character = (view.character && isValidThemeId(view.character.id)) ? view.character : null;
         if (character) container.className += ' character-' + character.id;
         page.appendChild(container);
@@ -2153,7 +2153,7 @@
         viewSpecs.push(view);
 
         var inst = {
-          name: view.widget,
+          name: view.page_type,
           container: container,
           config: (view.config && typeof view.config === 'object') ? view.config : {},
           character: character,
@@ -2162,16 +2162,16 @@
           mounted: false,
           onResultListeners: []
         };
-        inst.api = createWidgetApi(inst);
-        mountedWidgets.push(inst);
+        inst.api = createPageTypeApi(inst);
+        mountedPageTypes.push(inst);
 
-        if (widgetRegistry[view.widget]) {
-          mountWidgetInstance(inst, widgetRegistry[view.widget]);
-        } else if (widgetScripts[view.widget] === 'error') {
-          setWidgetStatus(container, 'Could not load widget "' + view.widget + '".');
+        if (pageTypeRegistry[view.page_type]) {
+          mountPageTypeInstance(inst, pageTypeRegistry[view.page_type]);
+        } else if (pageTypeScripts[view.page_type] === 'error') {
+          setPageTypeStatus(container, 'Could not load page type "' + view.page_type + '".');
         } else {
-          setWidgetStatus(container, 'Loading widget\u2026');
-          loadWidgetScript(view.widget);
+          setPageTypeStatus(container, 'Loading page type\u2026');
+          loadPageTypeScript(view.page_type);
         }
         continue;
       }
@@ -2334,11 +2334,11 @@
   /** @param {Object} data A welcome or preview payload carrying the current file addresses. */
   function takeSignedUrls(data) {
     artMap = (data.art && typeof data.art === 'object') ? data.art : {};
-    widgetUrls = (data.widget_urls && typeof data.widget_urls === 'object') ? data.widget_urls : {};
+    pageTypeUrls = (data.page_type_urls && typeof data.page_type_urls === 'object') ? data.page_type_urls : {};
   }
 
   /**
-   * Applies CSS, appearance, states, widget_states, and trends in place without rebuilding DOM.
+   * Applies CSS, appearance, states, page_type_states, and trends in place without rebuilding DOM.
    * Used by preview/sidebar refreshes when the layout structure has not changed.
    * @param {Object} data
    */
@@ -2350,8 +2350,8 @@
     if (customCssEl) {
       customCssEl.textContent = (typeof data.custom_css === 'string') ? data.custom_css : '';
     }
-    if (widgetCssEl) {
-      widgetCssEl.textContent = (typeof data.widget_css === 'string') ? data.widget_css : '';
+    if (pageTypeCssEl) {
+      pageTypeCssEl.textContent = (typeof data.page_type_css === 'string') ? data.page_type_css : '';
     }
     applySeasonCss(data);
     if (data.settings) applyAppearance(data.settings);
@@ -2377,13 +2377,13 @@
     });
     if (data.trends) drawTrends(data.trends);
 
-    widgetStates = {};
-    if (data.widget_states && typeof data.widget_states === 'object') {
-      Object.keys(data.widget_states).forEach(function (eid) {
-        widgetStates[eid] = data.widget_states[eid];
+    pageTypeStates = {};
+    if (data.page_type_states && typeof data.page_type_states === 'object') {
+      Object.keys(data.page_type_states).forEach(function (eid) {
+        pageTypeStates[eid] = data.page_type_states[eid];
       });
     }
-    updateMountedWidgets();
+    updateMountedPageTypes();
   }
 
   /**
@@ -2394,7 +2394,7 @@
     takeSignedUrls(data);
     disarm();
     stopTimerInterval();
-    unmountWidgets();
+    unmountPageTypes();
     if (previewMode && !previewInteractive) closePopup();
     activeLayoutVersion = data.layout.version || 1;
     activePageVersion = data.page_version || '';
@@ -2407,18 +2407,18 @@
     if (customCssEl) {
       customCssEl.textContent = (typeof data.custom_css === 'string') ? data.custom_css : '';
     }
-    if (!widgetCssEl && document.head) {
-      widgetCssEl = document.createElement('style');
-      widgetCssEl.id = 'widget-css';
-      document.head.appendChild(widgetCssEl);
+    if (!pageTypeCssEl && document.head) {
+      pageTypeCssEl = document.createElement('style');
+      pageTypeCssEl.id = 'page-type-css';
+      document.head.appendChild(pageTypeCssEl);
     }
-    if (widgetCssEl) {
-      widgetCssEl.textContent = (typeof data.widget_css === 'string') ? data.widget_css : '';
+    if (pageTypeCssEl) {
+      pageTypeCssEl.textContent = (typeof data.page_type_css === 'string') ? data.page_type_css : '';
     }
-    widgetStates = {};
-    if (data.widget_states && typeof data.widget_states === 'object') {
-      Object.keys(data.widget_states).forEach(function (eid) {
-        widgetStates[eid] = data.widget_states[eid];
+    pageTypeStates = {};
+    if (data.page_type_states && typeof data.page_type_states === 'object') {
+      Object.keys(data.page_type_states).forEach(function (eid) {
+        pageTypeStates[eid] = data.page_type_states[eid];
       });
     }
     if (Array.isArray(data.available_themes)) {
@@ -2526,15 +2526,15 @@
       if (app && app.wake) app.wake();
     } else if (data.type === 'state') {
       confirm(data.entity, data.state);
-    } else if (data.type === 'widget_state') {
+    } else if (data.type === 'page_type_state') {
       if (typeof data.entity === 'string' && data.state && typeof data.state === 'object') {
-        widgetStates[data.entity] = data.state;
-        updateMountedWidgets();
+        pageTypeStates[data.entity] = data.state;
+        updateMountedPageTypes();
       }
     } else if (data.type === 'trends') {
       drawTrends(data.trends || {});
     } else if (data.type === 'result') {
-      if (resolveWidgetCall(data.id, !!data.ok)) {
+      if (resolvePageTypeCall(data.id, !!data.ok)) {
         return;
       }
       if (!data.ok) {
@@ -2573,7 +2573,7 @@
       stopTimerInterval();
       disarm();
       closePopup();
-      clearPendingWidgetCalls();
+      clearPendingPageTypeCalls();
       if (stopped) return;
       if (loaded && disconnectedAt === 0) disconnectedAt = performance.now();
       setStatus('connecting');
