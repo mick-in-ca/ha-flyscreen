@@ -122,10 +122,10 @@ def _filter_views_for_read(
 
 def _panel_summary(entry_id: str, title: str, panel: Any) -> dict[str, Any]:
     welcome = panel.welcome_payload()
-    device = dr.async_get(panel.hass).async_get_device(identifiers={(DOMAIN, panel.entry.unique_id)})
+    devices = dr.async_entries_for_config_entry(dr.async_get(panel.hass), panel.entry.entry_id)
     return {
         "entry_id": entry_id,
-        "device_id": device.id if device else None,
+        "device_id": devices[0].id if devices else None,
         "dialog_paths": [view["path"] for view in subentry_widget_views(panel.entry)],
         "title": title,
         "connected": panel.connected,
