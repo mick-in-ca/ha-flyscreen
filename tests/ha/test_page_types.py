@@ -70,6 +70,12 @@ async def _recv_with_timeout(socket, wait_seconds=0.35):
         return await socket.receive_json()
 
 
+def test_overlay_schema_says_how_to_move_off_widget_views():
+    """An overlay from before the rename is told what to change."""
+    with pytest.raises(vol.Invalid, match="widget_views is now custom_pages"):
+        OVERLAY_SCHEMA({"version": 1, "widget_views": []})
+
+
 def test_overlay_schema_custom_pages_valid_and_invalid():
     """OVERLAY_SCHEMA validates custom_pages strictly and rejects unsafe names, services, configs, and duplicates."""
     valid = OVERLAY_SCHEMA(
