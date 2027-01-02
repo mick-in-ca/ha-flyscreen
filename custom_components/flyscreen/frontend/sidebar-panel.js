@@ -306,13 +306,13 @@ class FlyscreenSidebarPanel extends HTMLElement {
         const condEntities = Array.isArray(this._data.condition_entities)
           ? this._data.condition_entities
           : [];
-        const widgetEntities = Array.isArray(this._data.widget_entities)
-          ? this._data.widget_entities
+        const pageTypeEntities = Array.isArray(this._data.page_type_entities)
+          ? this._data.page_type_entities
           : [];
         if (
           !tiles.some((t) => t.entity === entityId) &&
           !condEntities.includes(entityId) &&
-          !widgetEntities.includes(entityId)
+          !pageTypeEntities.includes(entityId)
         ) {
           return;
         }
@@ -371,9 +371,9 @@ class FlyscreenSidebarPanel extends HTMLElement {
         states: data.states || {},
         trends: data.trends || {},
         custom_css: data.custom_css || '',
-        widget_states: data.widget_states || {},
-        widget_css: data.widget_css || '',
-        widget_urls: data.widget_urls || {},
+        page_type_states: data.page_type_states || {},
+        page_type_css: data.page_type_css || '',
+        page_type_urls: data.page_type_urls || {},
       },
       window.location.origin,
     );
@@ -385,15 +385,15 @@ class FlyscreenSidebarPanel extends HTMLElement {
     if (!frame || event.source !== frame.contentWindow) return;
     if (!event.data || !this._hass || !this._entryId) return;
 
-    if (event.data.type === 'flyscreen-widget-call') {
+    if (event.data.type === 'flyscreen-page-type-call') {
       const cmd = event.data.payload;
-      if (!cmd || cmd.type !== 'widget_call') return;
+      if (!cmd || cmd.type !== 'page_type_call') return;
       let ok = false;
       try {
         const res = await this._hass.callWS({
-          type: 'flyscreen/sidebar_widget_call',
+          type: 'flyscreen/sidebar_page_type_call',
           entry_id: this._entryId,
-          widget: cmd.widget,
+          page_type: cmd.page_type,
           domain: cmd.domain,
           service: cmd.service,
           data: cmd.data && typeof cmd.data === 'object' && !Array.isArray(cmd.data) ? cmd.data : {},

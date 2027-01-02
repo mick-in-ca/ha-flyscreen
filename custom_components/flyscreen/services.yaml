@@ -1,6 +1,6 @@
 list_panels:
   name: List panels
-  description: Return all loaded Flyscreen panels with their entry IDs, bound dashboards, viewports, sidebar config, and active widgets (admin only).
+  description: Return all loaded Flyscreen panels with their entry IDs, bound dashboards, viewports, sidebar config, and active page types (admin only).
 
 bind_dashboard:
   name: Bind dashboard
@@ -66,34 +66,34 @@ set_overlay:
         text:
           multiline: true
 
-list_widgets:
-  name: List widgets
-  description: List installed drop-in widgets under /config/flyscreen/widgets/ (admin only).
+list_page_types:
+  name: List page types
+  description: List installed drop-in page types under /config/flyscreen/page_types/ (admin only).
 
-get_widget:
-  name: Get widget
-  description: Return the JavaScript, CSS, and manifest JSON source of an installed drop-in widget (admin only).
+get_page_type:
+  name: Get page type
+  description: Return the JavaScript, CSS, and manifest JSON source of an installed drop-in page type (admin only).
   fields:
     name:
-      name: Widget name
-      description: Safe widget slug (lowercase letters, digits, hyphens, underscores).
+      name: PageType name
+      description: Safe page type slug (lowercase letters, digits, hyphens, underscores).
       required: true
       selector:
         text:
 
-save_widget:
-  name: Save widget
-  description: Validate and save an ES5 drop-in widget (JS, optional local-only CSS, optional narrow-only manifest JSON) under /config/flyscreen/widgets/ and reload panels (admin only).
+save_page_type:
+  name: Save page type
+  description: Validate and save an ES5 drop-in page type (JS, optional local-only CSS, optional narrow-only manifest JSON) under /config/flyscreen/page_types/ and reload panels (admin only).
   fields:
     name:
-      name: Widget name
-      description: Safe widget slug (lowercase letters, digits, hyphens, underscores).
+      name: PageType name
+      description: Safe page type slug (lowercase letters, digits, hyphens, underscores).
       required: true
       selector:
         text:
     js:
       name: JavaScript (ES5)
-      description: Chrome 44 ES5 widget script calling window.Flyscreen.registerWidget(...).
+      description: Chrome 44 ES5 page type script calling window.Flyscreen.registerPageType(...).
       required: true
       selector:
         text:
@@ -111,13 +111,13 @@ save_widget:
         text:
           multiline: true
 
-delete_widget:
-  name: Delete widget
-  description: Delete a drop-in widget's files from /config/flyscreen/widgets/ and reload panels (admin only).
+delete_page_type:
+  name: Delete page type
+  description: Delete a drop-in page type's files from /config/flyscreen/page_types/ and reload panels (admin only).
   fields:
     name:
-      name: Widget name
-      description: Safe widget slug to delete.
+      name: PageType name
+      description: Safe page type slug to delete.
       required: true
       selector:
         text:
@@ -194,7 +194,7 @@ delete_theme:
 
 inspect:
   name: Inspect panel
-  description: Return a panel's compiled layout YAML, allowlists, matched/unmatched overlay rules, skipped cards, warnings, and active widgets (admin only).
+  description: Return a panel's compiled layout YAML, allowlists, matched/unmatched overlay rules, skipped cards, warnings, and active page types (admin only).
   fields:
     entry_id:
       name: Entry ID
@@ -342,7 +342,7 @@ save_art:
   fields:
     pack:
       name: Pack
-      description: theme-, character-, occasion- or widget- followed by its ID, as given by list_art.
+      description: theme-, character-, occasion- or page-type- followed by its ID, as given by list_art.
       required: true
       selector:
         text:

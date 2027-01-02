@@ -1,8 +1,8 @@
-"""Admin-only Home Assistant services for managing Flyscreen panels, overlays, and widgets.
+"""Admin-only Home Assistant services for managing Flyscreen panels, overlays, and page types.
 
 Exposes Flyscreen setup operations as standard HA actions (with SupportsResponse)
 so Home Assistant Developer Tools, scripts, and MCP tools (such as ha-mcp) can
-bind dashboards, edit overlays/CSS, manage drop-in widgets, and inspect results
+bind dashboards, edit overlays/CSS, manage drop-in page types, and inspect results
 without SSH or manual file uploads.
 """
 
@@ -19,13 +19,13 @@ from homeassistant.util.hass_dict import HassKey
 from .art import delete_art, list_art, save_art
 from .const import DOMAIN, THEME_BASES
 from .overlay import (
-    WidgetSourceError,
-    async_delete_widget,
-    async_list_installed_widgets,
+    PageTypeSourceError,
+    async_delete_page_type,
+    async_list_installed_page_types,
     async_read_overlay_source,
-    async_read_widget_source,
+    async_read_page_type_source,
     async_save_overlay,
-    async_save_widget,
+    async_save_page_type,
 )
 from .packs import KINDS, PackKind, PackSourceError, delete_pack, list_packs, read_pack, save_pack
 from .signing import sign_slots
@@ -43,10 +43,10 @@ SERVICE_LIST_PANELS = "list_panels"
 SERVICE_BIND_DASHBOARD = "bind_dashboard"
 SERVICE_GET_OVERLAY = "get_overlay"
 SERVICE_SET_OVERLAY = "set_overlay"
-SERVICE_LIST_WIDGETS = "list_widgets"
-SERVICE_GET_WIDGET = "get_widget"
-SERVICE_SAVE_WIDGET = "save_widget"
-SERVICE_DELETE_WIDGET = "delete_widget"
+SERVICE_LIST_PAGE_TYPES = "list_page_types"
+SERVICE_GET_PAGE_TYPE = "get_page_type"
+SERVICE_SAVE_PAGE_TYPE = "save_page_type"
+SERVICE_DELETE_PAGE_TYPE = "delete_page_type"
 SERVICE_LIST_THEMES = "list_themes"
 SERVICE_GET_THEME = "get_theme"
 SERVICE_SAVE_THEME = "save_theme"
@@ -74,8 +74,8 @@ SCHEMA_SET_OVERLAY = vol.Schema(
         vol.Optional("custom_css"): str,
     }
 )
-SCHEMA_WIDGET_NAME = vol.Schema({vol.Required("name"): str})
-SCHEMA_SAVE_WIDGET = vol.Schema(
+SCHEMA_PAGE_TYPE_NAME = vol.Schema({vol.Required("name"): str})
+SCHEMA_SAVE_PAGE_TYPE = vol.Schema(
     {
         vol.Required("name"): str,
         vol.Required("js"): str,
@@ -152,7 +152,7 @@ def _resolve_panel_entry(hass: HomeAssistant, data: dict[str, Any]) -> ConfigEnt
 
 
 async def async_reload_all_panel_overlays(hass: HomeAssistant) -> tuple[list[str], list[str]]:
-    """Reload overlays and drop-in widgets on every loaded panel, returning (reloaded, failed)."""
+    """Reload overlays and drop-in page types on every loaded panel, returning (reloaded, failed)."""
     reloaded: list[str] = []
     failed: list[str] = []
     for entry in _loaded_entries(hass):
@@ -282,7 +282,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                     "viewport": dict(panel.viewport),
                     "sidebar": dict(panel.sidebar_config),
                     "overlay_path": inspect["overlay_path"],
-                    "widgets": [w["widget"] for w in inspect["widgets"]],
+                    "page_types": [w["page_type"] for w in inspect["page_types"]],
                 }
             )
         return {"panels": panels}
@@ -340,25 +340,25 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             "matched_rules": inspect["matched_rules"],
             "unmatched_rules": inspect["unmatched_rules"],
             "warnings": inspect["diagnostics"].get("warnings", []),
-            "widgets": inspect["widgets"],
+            "page_types": inspect["page_types"],
         }
 
-    async def handle_list_widgets(call: ServiceCall) -> ServiceResponse:
+    async def handle_list_page_types(call: ServiceCall) -> ServiceResponse:
         await _async_require_admin(hass, call)
-        widgets = await async_list_installed_widgets(hass)
-        return {"widgets": widgets}
+        page_types = await async_list_installed_page_types(hass)
+        return {"page_types": page_types}
 
-    async def handle_get_widget(call: ServiceCall) -> ServiceResponse:
+    async def handle_get_page_type(call: ServiceCall) -> ServiceResponse:
         await _async_require_admin(hass, call)
         try:
-            return await async_read_widget_source(hass, call.data["name"])
-        except WidgetSourceError as err:
+            return await async_read_page_type_source(hass, call.data["name"])
+        except PageTypeSourceError as err:
             raise ServiceValidationError(str(err)) from err
 
-    async def handle_save_widget(call: ServiceCall) -> ServiceResponse:
+    async def handle_save_page_type(call: ServiceCall) -> ServiceResponse:
         await _async_require_admin(hass, call)
         try:
-            saved = await async_save_widget(
+            saved = await async_save_page_type(
                 hass,
                 call.data["name"],
                 call.data["js"],
@@ -368,18 +368,18 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         except vol.Invalid as err:
             raise ServiceValidationError(str(err)) from err
         except OSError as err:
-            raise HomeAssistantError(f"Could not save widget: {err}") from err
+            raise HomeAssistantError(f"Could not save page_type: {err}") from err
         reloaded, failed = await async_reload_all_panel_overlays(hass)
         return {**saved, "reloaded_panels": reloaded, "failed_panels": failed}
 
-    async def handle_delete_widget(call: ServiceCall) -> ServiceResponse:
+    async def handle_delete_page_type(call: ServiceCall) -> ServiceResponse:
         await _async_require_admin(hass, call)
         try:
-            deleted = await async_delete_widget(hass, call.data["name"])
+            deleted = await async_delete_page_type(hass, call.data["name"])
         except vol.Invalid as err:
             raise ServiceValidationError(str(err)) from err
         except OSError as err:
-            raise HomeAssistantError(f"Could not delete widget: {err}") from err
+            raise HomeAssistantError(f"Could not delete page_type: {err}") from err
         reloaded, failed = await async_reload_all_panel_overlays(hass) if deleted else ([], [])
         return {
             "name": call.data["name"],
@@ -471,30 +471,30 @@ async def async_setup_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN,
-        SERVICE_LIST_WIDGETS,
-        handle_list_widgets,
+        SERVICE_LIST_PAGE_TYPES,
+        handle_list_page_types,
         schema=SCHEMA_EMPTY,
         supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(
         DOMAIN,
-        SERVICE_GET_WIDGET,
-        handle_get_widget,
-        schema=SCHEMA_WIDGET_NAME,
+        SERVICE_GET_PAGE_TYPE,
+        handle_get_page_type,
+        schema=SCHEMA_PAGE_TYPE_NAME,
         supports_response=SupportsResponse.ONLY,
     )
     hass.services.async_register(
         DOMAIN,
-        SERVICE_SAVE_WIDGET,
-        handle_save_widget,
-        schema=SCHEMA_SAVE_WIDGET,
+        SERVICE_SAVE_PAGE_TYPE,
+        handle_save_page_type,
+        schema=SCHEMA_SAVE_PAGE_TYPE,
         supports_response=SupportsResponse.OPTIONAL,
     )
     hass.services.async_register(
         DOMAIN,
-        SERVICE_DELETE_WIDGET,
-        handle_delete_widget,
-        schema=SCHEMA_WIDGET_NAME,
+        SERVICE_DELETE_PAGE_TYPE,
+        handle_delete_page_type,
+        schema=SCHEMA_PAGE_TYPE_NAME,
         supports_response=SupportsResponse.OPTIONAL,
     )
     hass.services.async_register(

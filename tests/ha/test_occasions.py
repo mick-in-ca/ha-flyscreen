@@ -8,7 +8,7 @@ from homeassistant.core import Context
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.flyscreen.const import DOMAIN
-from custom_components.flyscreen.overlay import check_widget_chrome44_compat
+from custom_components.flyscreen.overlay import check_page_type_chrome44_compat
 from custom_components.flyscreen.packs import (
     OCCASION,
     active_occasion,
@@ -35,7 +35,7 @@ def test_builtin_occasions_are_valid_and_scoped(tmp_path):
     assert sorted(catalog) == ["easter", "halloween", "xmas"]
     for pack_id, pack in catalog.items():
         assert f"body.season-{pack_id} .fs-heading" in pack["css"]
-        assert check_widget_chrome44_compat("window.Flyscreen.registerWidget('x', {});", pack["css"]) == []
+        assert check_page_type_chrome44_compat("window.Flyscreen.registerPageType('x', {});", pack["css"]) == []
 
 
 def test_schedule_rules_and_priority(tmp_path):

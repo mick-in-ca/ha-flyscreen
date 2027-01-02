@@ -66,14 +66,14 @@ def test_css_art_references_are_rewritten_or_dropped():
 
 
 def test_list_art_names_every_declared_slot(tmp_path):
-    """Built-in packs and widget manifests declare slots with prompts."""
-    widgets = tmp_path / "widgets"
-    widgets.mkdir()
-    (widgets / "chart.js").write_text("window.Flyscreen.registerWidget('chart', {});")
+    """Built-in packs and page type manifests declare slots with prompts."""
+    page_types = tmp_path / "page_types"
+    page_types.mkdir()
+    (page_types / "chart.js").write_text("window.Flyscreen.registerPageType('chart', {});")
     spec = {"id": "sticker", "label": "Sticker", "prompt": "A gold star."}
-    (widgets / "chart.json").write_text(json.dumps({"art_slots": [spec]}))
+    (page_types / "chart.json").write_text(json.dumps({"art_slots": [spec]}))
     slots = {(slot["pack"], slot["slot"]) for slot in list_art(tmp_path)}
-    assert ("widget-chart", "sticker") in slots
+    assert ("page-type-chart", "sticker") in slots
     assert ("character-ninja", "scene") in slots
     assert ("occasion-xmas", "banner") in slots
 

@@ -1,4 +1,4 @@
-"""Tests for drop-in widget backend: schema, loader, allowlists, serving, calls, sidebar auth, and export."""
+"""Tests for drop-in page type backend: schema, loader, allowlists, serving, calls, sidebar auth, and export."""
 
 import asyncio
 import json
@@ -23,18 +23,18 @@ from custom_components.flyscreen.const import (
     CONF_SIDEBAR_ENABLED,
     DOMAIN,
     MAX_CUSTOM_CSS_BYTES,
-    MAX_WIDGET_JS_BYTES,
-    MAX_WIDGET_MANIFEST_BYTES,
-    MAX_WIDGET_STATE_BYTES,
+    MAX_PAGE_TYPE_JS_BYTES,
+    MAX_PAGE_TYPE_MANIFEST_BYTES,
+    MAX_PAGE_TYPE_STATE_BYTES,
 )
-from custom_components.flyscreen.http import MAX_INFLIGHT_WIDGET_CALLS
+from custom_components.flyscreen.http import MAX_INFLIGHT_PAGE_TYPE_CALLS
 from custom_components.flyscreen.overlay import (
     OVERLAY_SCHEMA,
     export_recipe,
-    load_widgets_sync,
+    load_page_types_sync,
 )
 from custom_components.flyscreen.pairing import hash_key
-from custom_components.flyscreen.panel import describe_widget_state, extract_widget_call_entities
+from custom_components.flyscreen.panel import describe_page_type_state, extract_page_type_call_entities
 
 from .conftest import KEY, LIGHT
 
@@ -49,7 +49,7 @@ def expected_lingering_timers():
 
 async def _create_non_admin_ws(hass, hass_ws_client, policy):
     """Create a non-admin HA user with a specific PolicyPermissions policy and open WS client."""
-    user = MockUser(name="Limited Widget User").add_to_hass(hass)
+    user = MockUser(name="Limited Page type User").add_to_hass(hass)
     user.mock_policy(policy)
     refresh_token = await hass.auth.async_create_refresh_token(user, client_id="https://example.com")
     access_token = hass.auth.async_create_access_token(refresh_token)
@@ -70,16 +70,22 @@ async def _recv_with_timeout(socket, wait_seconds=0.35):
         return await socket.receive_json()
 
 
-def test_overlay_schema_widget_views_valid_and_invalid():
-    """OVERLAY_SCHEMA validates widget_views strictly and rejects unsafe names, services, configs, and duplicates."""
+def test_overlay_schema_says_how_to_move_off_widget_views():
+    """An overlay from before the rename is told what to change."""
+    with pytest.raises(vol.Invalid, match="widget_views is now custom_pages"):
+        OVERLAY_SCHEMA({"version": 1, "widget_views": []})
+
+
+def test_overlay_schema_custom_pages_valid_and_invalid():
+    """OVERLAY_SCHEMA validates custom_pages strictly and rejects unsafe names, services, configs, and duplicates."""
     valid = OVERLAY_SCHEMA(
         {
             "version": 1,
-            "widget_views": [
+            "custom_pages": [
                 {
                     "path": "chores",
                     "title": "Chores",
-                    "widget": "chore_board-1",
+                    "page_type": "chore_board-1",
                     "config": {"columns": 2, "show_points": True, "header": "Family"},
                     "allow": {
                         "entities": ["sensor.alice_chores", "input_boolean.chore_1"],
@@ -89,70 +95,70 @@ def test_overlay_schema_widget_views_valid_and_invalid():
                 {
                     "path": "clock",
                     "title": "Clock",
-                    "widget": "simple_clock",
+                    "page_type": "simple_clock",
                 },
             ],
         }
     )
-    assert len(valid["widget_views"]) == 2
-    assert valid["widget_views"][1]["config"] == {}
-    assert valid["widget_views"][1]["allow"] == {"entities": [], "services": []}
+    assert len(valid["custom_pages"]) == 2
+    assert valid["custom_pages"][1]["config"] == {}
+    assert valid["custom_pages"][1]["allow"] == {"entities": [], "services": []}
 
     bad_docs = [
-        {"version": 1, "widget_views": "not-a-list"},
-        {"version": 1, "widget_views": [{"path": "x", "title": "X", "widget": "../evil"}]},
-        {"version": 1, "widget_views": [{"path": "x", "title": "X", "widget": "/etc/passwd"}]},
-        {"version": 1, "widget_views": [{"path": "x", "title": "X", "widget": "sub/widget"}]},
-        {"version": 1, "widget_views": [{"path": "x", "title": "X", "widget": "chore.js"}]},
-        {"version": 1, "widget_views": [{"path": "x", "title": "X", "widget": "UpperCase"}]},
-        {"version": 1, "widget_views": [{"path": "x", "title": "X", "widget": "_leading"}]},
+        {"version": 1, "custom_pages": "not-a-list"},
+        {"version": 1, "custom_pages": [{"path": "x", "title": "X", "page_type": "../evil"}]},
+        {"version": 1, "custom_pages": [{"path": "x", "title": "X", "page_type": "/etc/passwd"}]},
+        {"version": 1, "custom_pages": [{"path": "x", "title": "X", "page_type": "sub/page_type"}]},
+        {"version": 1, "custom_pages": [{"path": "x", "title": "X", "page_type": "chore.js"}]},
+        {"version": 1, "custom_pages": [{"path": "x", "title": "X", "page_type": "UpperCase"}]},
+        {"version": 1, "custom_pages": [{"path": "x", "title": "X", "page_type": "_leading"}]},
         {
             "version": 1,
-            "widget_views": [
-                {"path": "chores", "title": "A", "widget": "a"},
-                {"path": "CHORES", "title": "B", "widget": "b"},
+            "custom_pages": [
+                {"path": "chores", "title": "A", "page_type": "a"},
+                {"path": "CHORES", "title": "B", "page_type": "b"},
             ],
         },
         {
             "version": 1,
-            "widget_views": [
-                {"path": "x", "title": "X", "widget": "a", "allow": {"services": ["turn_on"]}},
+            "custom_pages": [
+                {"path": "x", "title": "X", "page_type": "a", "allow": {"services": ["turn_on"]}},
             ],
         },
         {
             "version": 1,
-            "widget_views": [
-                {"path": "x", "title": "X", "widget": "a", "allow": {"services": ["Light.turn_on"]}},
+            "custom_pages": [
+                {"path": "x", "title": "X", "page_type": "a", "allow": {"services": ["Light.turn_on"]}},
             ],
         },
         {
             "version": 1,
-            "widget_views": [
-                {"path": "x", "title": "X", "widget": "a", "allow": {"entities": ["not_an_entity"]}},
+            "custom_pages": [
+                {"path": "x", "title": "X", "page_type": "a", "allow": {"entities": ["not_an_entity"]}},
             ],
         },
         {
             "version": 1,
-            "widget_views": [
-                {"path": "x", "title": "X", "widget": "a", "token": "secret"},
+            "custom_pages": [
+                {"path": "x", "title": "X", "page_type": "a", "token": "secret"},
             ],
         },
         {
             "version": 1,
-            "widget_views": [
-                {"path": "x", "title": "X", "widget": "a", "config": "not-a-dict"},
+            "custom_pages": [
+                {"path": "x", "title": "X", "page_type": "a", "config": "not-a-dict"},
             ],
         },
         {
             "version": 1,
-            "widget_views": [
-                {"path": "x", "title": "X", "widget": "a", "config": {"bad": float("nan")}},
+            "custom_pages": [
+                {"path": "x", "title": "X", "page_type": "a", "config": {"bad": float("nan")}},
             ],
         },
         {
             "version": 1,
-            "widget_views": [
-                {"path": "x", "title": "X", "widget": "a", "config": {"big": "x" * 20_000}},
+            "custom_pages": [
+                {"path": "x", "title": "X", "page_type": "a", "config": {"big": "x" * 20_000}},
             ],
         },
     ]
@@ -161,16 +167,16 @@ def test_overlay_schema_widget_views_valid_and_invalid():
             OVERLAY_SCHEMA(bad)
 
 
-def test_load_widgets_manifest_can_only_narrow_never_widen(tmp_path):
-    """Widget manifest intersection strictly narrows panel allowlists and fails closed on bad manifests."""
+def test_load_page_types_manifest_can_only_narrow_never_widen(tmp_path):
+    """Page type manifest intersection strictly narrows panel allowlists and fails closed on bad manifests."""
     base = tmp_path / "flyscreen"
-    widgets_dir = base / "widgets"
-    widgets_dir.mkdir(parents=True)
+    page_types_dir = base / "page_types"
+    page_types_dir.mkdir(parents=True)
 
-    (widgets_dir / "chores.js").write_text("Flyscreen.registerWidget('chores', {});\n", encoding="utf-8")
-    (widgets_dir / "chores.css").write_text(".chore-card { padding: 8px; }\n", encoding="utf-8")
+    (page_types_dir / "chores.js").write_text("Flyscreen.registerPageType('chores', {});\n", encoding="utf-8")
+    (page_types_dir / "chores.css").write_text(".chore-card { padding: 8px; }\n", encoding="utf-8")
     # Manifest attempts to widen with lock.front and lock.unlock, while omitting light.lamp and input_boolean.turn_off.
-    (widgets_dir / "chores.json").write_text(
+    (page_types_dir / "chores.json").write_text(
         json.dumps(
             {
                 "version": 1,
@@ -185,11 +191,11 @@ def test_load_widgets_manifest_can_only_narrow_never_widen(tmp_path):
     overlay = OVERLAY_SCHEMA(
         {
             "version": 1,
-            "widget_views": [
+            "custom_pages": [
                 {
                     "path": "chores",
                     "title": "Chores",
-                    "widget": "chores",
+                    "page_type": "chores",
                     "allow": {
                         "entities": ["input_boolean.chore_1", "light.lamp"],
                         "services": ["input_boolean.turn_on", "input_boolean.turn_off"],
@@ -199,47 +205,47 @@ def test_load_widgets_manifest_can_only_narrow_never_widen(tmp_path):
         }
     )
 
-    loaded = load_widgets_sync(overlay["widget_views"], base)
+    loaded = load_page_types_sync(overlay["custom_pages"], base)
     assert loaded["warnings"] == []
-    assert len(loaded["widgets"]) == 1
-    spec = loaded["widgets"][0]
+    assert len(loaded["page_types"]) == 1
+    spec = loaded["page_types"][0]
     # Strict intersection: neither lock.front nor light.lamp; neither lock.unlock nor input_boolean.turn_off
     assert spec["entities"] == ["input_boolean.chore_1"]
     assert spec["services"] == ["input_boolean.turn_on"]
     assert spec["has_manifest"] is True
-    assert loaded["widget_css"] == ".chore-card { padding: 8px; }\n"
+    assert loaded["page_type_css"] == ".chore-card { padding: 8px; }\n"
 
     # Manifest with empty lists narrows effective allowlist to empty
-    (widgets_dir / "chores.json").write_text(json.dumps({"entities": [], "services": []}), encoding="utf-8")
-    narrowed = load_widgets_sync(overlay["widget_views"], base)
-    assert narrowed["widgets"][0]["entities"] == []
-    assert narrowed["widgets"][0]["services"] == []
+    (page_types_dir / "chores.json").write_text(json.dumps({"entities": [], "services": []}), encoding="utf-8")
+    narrowed = load_page_types_sync(overlay["custom_pages"], base)
+    assert narrowed["page_types"][0]["entities"] == []
+    assert narrowed["page_types"][0]["services"] == []
 
     # Manifest omitting services keeps panel services while narrowing entities
-    (widgets_dir / "chores.json").write_text(json.dumps({"entities": ["light.lamp"]}), encoding="utf-8")
-    partial = load_widgets_sync(overlay["widget_views"], base)
-    assert partial["widgets"][0]["entities"] == ["light.lamp"]
-    assert partial["widgets"][0]["services"] == ["input_boolean.turn_on", "input_boolean.turn_off"]
+    (page_types_dir / "chores.json").write_text(json.dumps({"entities": ["light.lamp"]}), encoding="utf-8")
+    partial = load_page_types_sync(overlay["custom_pages"], base)
+    assert partial["page_types"][0]["entities"] == ["light.lamp"]
+    assert partial["page_types"][0]["services"] == ["input_boolean.turn_on", "input_boolean.turn_off"]
 
-    # Corrupt / invalid manifest fails closed (widget rejected, does NOT fall back to wider panel allowlist)
-    (widgets_dir / "chores.json").write_text("{not valid json", encoding="utf-8")
-    corrupt = load_widgets_sync(overlay["widget_views"], base)
-    assert corrupt["widgets"] == []
-    assert corrupt["widget_views"] == []
+    # Corrupt / invalid manifest fails closed (page type rejected, does NOT fall back to wider panel allowlist)
+    (page_types_dir / "chores.json").write_text("{not valid json", encoding="utf-8")
+    corrupt = load_page_types_sync(overlay["custom_pages"], base)
+    assert corrupt["page_types"] == []
+    assert corrupt["custom_pages"] == []
     assert any("invalid manifest" in w for w in corrupt["warnings"])
 
     # Manifest with unknown extra key fails closed
-    (widgets_dir / "chores.json").write_text(json.dumps({"extra_key": True}), encoding="utf-8")
-    bad_schema = load_widgets_sync(overlay["widget_views"], base)
-    assert bad_schema["widgets"] == []
+    (page_types_dir / "chores.json").write_text(json.dumps({"extra_key": True}), encoding="utf-8")
+    bad_schema = load_page_types_sync(overlay["custom_pages"], base)
+    assert bad_schema["page_types"] == []
     assert any("invalid manifest" in w for w in bad_schema["warnings"])
 
 
-def test_load_widgets_rejects_symlinks_traversal_oversized_and_unsafe_css(tmp_path):
-    """Loader blocks symlink escapes, oversized files, invalid UTF-8/NUL, and unsafe widget CSS."""
+def test_load_page_types_rejects_symlinks_traversal_oversized_and_unsafe_css(tmp_path):
+    """Loader blocks symlink escapes, oversized files, invalid UTF-8/NUL, and unsafe page type CSS."""
     base = tmp_path / "flyscreen"
-    widgets_dir = base / "widgets"
-    widgets_dir.mkdir(parents=True)
+    page_types_dir = base / "page_types"
+    page_types_dir.mkdir(parents=True)
 
     outside_js = tmp_path / "outside.js"
     outside_js.write_text("alert(1);\n", encoding="utf-8")
@@ -248,72 +254,74 @@ def test_load_widgets_rejects_symlinks_traversal_oversized_and_unsafe_css(tmp_pa
     outside_css = tmp_path / "outside.css"
     outside_css.write_text(".x { color: red; }\n", encoding="utf-8")
 
-    # 1. Symlinked JS escaping widgets_dir -> widget rejected
-    (widgets_dir / "sym_js.js").symlink_to(outside_js)
-    # 2. Symlinked manifest escaping widgets_dir -> fail closed, widget rejected
-    (widgets_dir / "sym_json.js").write_text("Flyscreen.registerWidget('sym_json', {});", encoding="utf-8")
-    (widgets_dir / "sym_json.json").symlink_to(outside_json)
-    # 3. Symlinked CSS escaping widgets_dir -> CSS rejected, widget loads without CSS
-    (widgets_dir / "sym_css.js").write_text("Flyscreen.registerWidget('sym_css', {});", encoding="utf-8")
-    (widgets_dir / "sym_css.css").symlink_to(outside_css)
+    # 1. Symlinked JS escaping page_types_dir -> page type rejected
+    (page_types_dir / "sym_js.js").symlink_to(outside_js)
+    # 2. Symlinked manifest escaping page_types_dir -> fail closed, page type rejected
+    (page_types_dir / "sym_json.js").write_text("Flyscreen.registerPageType('sym_json', {});", encoding="utf-8")
+    (page_types_dir / "sym_json.json").symlink_to(outside_json)
+    # 3. Symlinked CSS escaping page_types_dir -> CSS rejected, page type loads without CSS
+    (page_types_dir / "sym_css.js").write_text("Flyscreen.registerPageType('sym_css', {});", encoding="utf-8")
+    (page_types_dir / "sym_css.css").symlink_to(outside_css)
     # 4. Unsafe CSS (@import / external url / </style>) -> CSS rejected
-    (widgets_dir / "bad_css.js").write_text("Flyscreen.registerWidget('bad_css', {});", encoding="utf-8")
-    (widgets_dir / "bad_css.css").write_text(
+    (page_types_dir / "bad_css.js").write_text("Flyscreen.registerPageType('bad_css', {});", encoding="utf-8")
+    (page_types_dir / "bad_css.css").write_text(
         "@import 'https://evil.example/x.css';\n.a { background: url(https://evil.example/a.png); }\n",
         encoding="utf-8",
     )
-    # 5. Oversized JS -> widget rejected
-    (widgets_dir / "huge_js.js").write_text("a" * (MAX_WIDGET_JS_BYTES + 1), encoding="utf-8")
-    # 6. Oversized manifest -> widget rejected
-    (widgets_dir / "huge_manifest.js").write_text("Flyscreen.registerWidget('huge_manifest', {});", encoding="utf-8")
-    (widgets_dir / "huge_manifest.json").write_text(" " * (MAX_WIDGET_MANIFEST_BYTES + 1), encoding="utf-8")
-    # 7. NUL byte in JS -> widget rejected
-    (widgets_dir / "nul_js.js").write_bytes(b"var x = 1;\x00")
+    # 5. Oversized JS -> page type rejected
+    (page_types_dir / "huge_js.js").write_text("a" * (MAX_PAGE_TYPE_JS_BYTES + 1), encoding="utf-8")
+    # 6. Oversized manifest -> page type rejected
+    (page_types_dir / "huge_manifest.js").write_text(
+        "Flyscreen.registerPageType('huge_manifest', {});", encoding="utf-8"
+    )
+    (page_types_dir / "huge_manifest.json").write_text(" " * (MAX_PAGE_TYPE_MANIFEST_BYTES + 1), encoding="utf-8")
+    # 7. NUL byte in JS -> page type rejected
+    (page_types_dir / "nul_js.js").write_bytes(b"var x = 1;\x00")
     # 8. Oversized CSS -> CSS rejected
-    (widgets_dir / "huge_css.js").write_text("Flyscreen.registerWidget('huge_css', {});", encoding="utf-8")
-    (widgets_dir / "huge_css.css").write_text("a" * (MAX_CUSTOM_CSS_BYTES + 1), encoding="utf-8")
+    (page_types_dir / "huge_css.js").write_text("Flyscreen.registerPageType('huge_css', {});", encoding="utf-8")
+    (page_types_dir / "huge_css.css").write_text("a" * (MAX_CUSTOM_CSS_BYTES + 1), encoding="utf-8")
 
     views = [
-        {"path": "p1", "title": "1", "widget": "sym_js", "allow": {"entities": [], "services": []}},
-        {"path": "p2", "title": "2", "widget": "sym_json", "allow": {"entities": [], "services": []}},
-        {"path": "p3", "title": "3", "widget": "sym_css", "allow": {"entities": [], "services": []}},
-        {"path": "p4", "title": "4", "widget": "bad_css", "allow": {"entities": [], "services": []}},
-        {"path": "p5", "title": "5", "widget": "huge_js", "allow": {"entities": [], "services": []}},
-        {"path": "p6", "title": "6", "widget": "huge_manifest", "allow": {"entities": [], "services": []}},
-        {"path": "p7", "title": "7", "widget": "nul_js", "allow": {"entities": [], "services": []}},
-        {"path": "p8", "title": "8", "widget": "huge_css", "allow": {"entities": [], "services": []}},
-        {"path": "p9", "title": "9", "widget": "../escape", "allow": {"entities": [], "services": []}},
-        {"path": "p10", "title": "10", "widget": "missing_widget", "allow": {"entities": [], "services": []}},
+        {"path": "p1", "title": "1", "page_type": "sym_js", "allow": {"entities": [], "services": []}},
+        {"path": "p2", "title": "2", "page_type": "sym_json", "allow": {"entities": [], "services": []}},
+        {"path": "p3", "title": "3", "page_type": "sym_css", "allow": {"entities": [], "services": []}},
+        {"path": "p4", "title": "4", "page_type": "bad_css", "allow": {"entities": [], "services": []}},
+        {"path": "p5", "title": "5", "page_type": "huge_js", "allow": {"entities": [], "services": []}},
+        {"path": "p6", "title": "6", "page_type": "huge_manifest", "allow": {"entities": [], "services": []}},
+        {"path": "p7", "title": "7", "page_type": "nul_js", "allow": {"entities": [], "services": []}},
+        {"path": "p8", "title": "8", "page_type": "huge_css", "allow": {"entities": [], "services": []}},
+        {"path": "p9", "title": "9", "page_type": "../escape", "allow": {"entities": [], "services": []}},
+        {"path": "p10", "title": "10", "page_type": "missing_page_type", "allow": {"entities": [], "services": []}},
     ]
-    loaded = load_widgets_sync(views, base)
-    loaded_names = [w["widget"] for w in loaded["widgets"]]
+    loaded = load_page_types_sync(views, base)
+    loaded_names = [w["page_type"] for w in loaded["page_types"]]
     assert loaded_names == ["sym_css", "bad_css", "huge_css"]
-    assert loaded["widget_css"] == ""
+    assert loaded["page_type_css"] == ""
     assert any("escapes" in w for w in loaded["warnings"])
     assert any("@import" in w for w in loaded["warnings"])
     assert any("exceeds maximum size" in w for w in loaded["warnings"])
     assert any("NUL byte" in w for w in loaded["warnings"])
-    assert any("invalid widget name" in w for w in loaded["warnings"])
+    assert any("invalid page type name" in w for w in loaded["warnings"])
     assert any("not found" in w for w in loaded["warnings"])
 
-    # Symlinked widgets/ directory itself escaping base_dir -> all widgets rejected
+    # Symlinked page types/ directory itself escaping base_dir -> all page types rejected
     alt_base = tmp_path / "alt_flyscreen"
     alt_base.mkdir()
-    outside_dir = tmp_path / "outside_widgets"
+    outside_dir = tmp_path / "outside_page_types"
     outside_dir.mkdir()
-    (outside_dir / "ok.js").write_text("Flyscreen.registerWidget('ok', {});", encoding="utf-8")
-    (alt_base / "widgets").symlink_to(outside_dir)
-    escaped_dir = load_widgets_sync(
-        [{"path": "ok", "title": "Ok", "widget": "ok", "allow": {"entities": [], "services": []}}],
+    (outside_dir / "ok.js").write_text("Flyscreen.registerPageType('ok', {});", encoding="utf-8")
+    (alt_base / "page_types").symlink_to(outside_dir)
+    escaped_dir = load_page_types_sync(
+        [{"path": "ok", "title": "Ok", "page_type": "ok", "allow": {"entities": [], "services": []}}],
         alt_base,
     )
-    assert escaped_dir["widgets"] == []
+    assert escaped_dir["page_types"] == []
     assert any("escapes" in w for w in escaped_dir["warnings"])
 
 
-def test_describe_widget_state_json_safe_and_size_capped():
-    """describe_widget_state sanitizes HA attribute types and caps JSON size while preserving small attributes."""
-    assert describe_widget_state(None) == {"state": "unavailable", "attributes": {}}
+def test_describe_page_type_state_json_safe_and_size_capped():
+    """describe_page_type_state sanitizes HA attribute types and caps JSON size while preserving small attributes."""
+    assert describe_page_type_state(None) == {"state": "unavailable", "attributes": {}}
 
     st = State(
         "sensor.chores",
@@ -323,28 +331,28 @@ def test_describe_widget_state_json_safe_and_size_capped():
             "tags": {"a", "b"},
             "nested": MappingProxyType({"ok": True, "bad_float": float("nan")}),
             "small_keep": "hello",
-            "huge_blob": "Z" * (MAX_WIDGET_STATE_BYTES + 1024),
+            "huge_blob": "Z" * (MAX_PAGE_TYPE_STATE_BYTES + 1024),
         },
     )
-    described = describe_widget_state(st)
+    described = describe_page_type_state(st)
     assert described["state"] == "3"
     assert described["attributes"]["small_keep"] == "hello"
     assert described["attributes"]["updated"] == "2026-05-01T12:00:00+00:00"
     assert described["attributes"]["nested"]["bad_float"] is None
     assert "huge_blob" not in described["attributes"]
     encoded = json.dumps(described, allow_nan=False).encode("utf-8")
-    assert len(encoded) <= MAX_WIDGET_STATE_BYTES
+    assert len(encoded) <= MAX_PAGE_TYPE_STATE_BYTES
 
 
-def test_extract_widget_call_entities_blocks_bypasses():
-    """extract_widget_call_entities rejects indirect targets, wildcards, commas, bad shapes, and huge payloads."""
-    assert extract_widget_call_entities(None) == ([], {})
-    assert extract_widget_call_entities({"message": "hi"}) == ([], {"message": "hi"})
-    assert extract_widget_call_entities({"entity_id": "light.sofa"}) == (
+def test_extract_page_type_call_entities_blocks_bypasses():
+    """extract_page_type_call_entities rejects indirect targets, wildcards, commas, bad shapes, and huge payloads."""
+    assert extract_page_type_call_entities(None) == ([], {})
+    assert extract_page_type_call_entities({"message": "hi"}) == ([], {"message": "hi"})
+    assert extract_page_type_call_entities({"entity_id": "light.sofa"}) == (
         ["light.sofa"],
         {"entity_id": "light.sofa"},
     )
-    assert extract_widget_call_entities({"entity_id": ["light.a", "switch.b"]}) == (
+    assert extract_page_type_call_entities({"entity_id": ["light.a", "switch.b"]}) == (
         ["light.a", "switch.b"],
         {"entity_id": ["light.a", "switch.b"]},
     )
@@ -371,24 +379,24 @@ def test_extract_widget_call_entities_blocks_bypasses():
         {"bad": float("inf")},
         {"big": "x" * 10_000},
     ):
-        assert extract_widget_call_entities(bad) == (None, None), f"should reject {bad!r}"
+        assert extract_page_type_call_entities(bad) == (None, None), f"should reject {bad!r}"
 
 
-async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
+async def test_page_type_end_to_end_serving_states_inspect_and_ws_calls(
     hass, tmp_path, hass_client_no_auth, hass_client, hass_ws_client
 ):
-    """Enabled widgets serve JS with headers, receive isolated widget_states/widget_state, and enforce allowlists."""
+    """Enabled page types serve JS, receive only their own states, and enforce allowlists."""
     hass.config.config_dir = str(tmp_path)
     flyscreen_dir = tmp_path / "flyscreen"
-    widgets_dir = flyscreen_dir / "widgets"
-    widgets_dir.mkdir(parents=True)
+    page_types_dir = flyscreen_dir / "page_types"
+    page_types_dir.mkdir(parents=True)
 
-    (widgets_dir / "chores.js").write_text(
-        "Flyscreen.registerWidget('chores', { mount: function () {} });\n",
+    (page_types_dir / "chores.js").write_text(
+        "Flyscreen.registerPageType('chores', { mount: function () {} });\n",
         encoding="utf-8",
     )
-    (widgets_dir / "chores.css").write_text(".chore { border: 1px solid #222; }\n", encoding="utf-8")
-    (widgets_dir / "chores.json").write_text(
+    (page_types_dir / "chores.css").write_text(".chore { border: 1px solid #222; }\n", encoding="utf-8")
+    (page_types_dir / "chores.json").write_text(
         json.dumps(
             {
                 "version": 1,
@@ -399,17 +407,17 @@ async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
         encoding="utf-8",
     )
     # Present on disk but NOT enabled in any loaded panel overlay -> must return 404
-    (widgets_dir / "unlisted.js").write_text("console.log('secret');\n", encoding="utf-8")
+    (page_types_dir / "unlisted.js").write_text("console.log('secret');\n", encoding="utf-8")
 
     (flyscreen_dir / "panel-w1.yaml").write_text(
         yaml.safe_dump(
             {
                 "version": 1,
-                "widget_views": [
+                "custom_pages": [
                     {
                         "path": "chores",
                         "title": "Chores",
-                        "widget": "chores",
+                        "page_type": "chores",
                         "config": {"header": "Kids Chores"},
                         "allow": {
                             "entities": [
@@ -467,14 +475,14 @@ async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
     # Open HA WS client before freezing routes via HTTP requests
     admin_ws = await hass_ws_client(hass)
 
-    # 1. Inspect reports enabled widget and strictly intersected allowlists
+    # 1. Inspect reports enabled page type and strictly intersected allowlists
     await admin_ws.send_json({"id": 1, "type": "flyscreen/inspect", "entry_id": cfg.entry_id})
     inspect = (await admin_ws.receive_json())["result"]
-    assert inspect["has_widget_css"] is True
-    assert inspect["widget_entities"] == ["sensor.chores_alice", "input_boolean.chore_done"]
-    assert inspect["widgets"] == [
+    assert inspect["has_page_type_css"] is True
+    assert inspect["page_type_entities"] == ["sensor.chores_alice", "input_boolean.chore_done"]
+    assert inspect["page_types"] == [
         {
-            "widget": "chores",
+            "page_type": "chores",
             "path": "chores",
             "title": "Chores",
             "entities": ["sensor.chores_alice", "input_boolean.chore_done"],
@@ -483,76 +491,81 @@ async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
             "has_manifest": True,
         }
     ]
-    assert "widget: chores" in inspect["yaml"]
+    assert "page_type: chores" in inspect["yaml"]
 
-    # 2. Admin panels summary includes widget_entities, widget_states, widget_css
+    # 2. Admin panels summary includes page_type_entities, page_type_states, page_type_css
     await admin_ws.send_json({"id": 2, "type": "flyscreen/panels"})
     summary = (await admin_ws.receive_json())["result"]["panels"][0]
-    assert summary["widget_entities"] == ["sensor.chores_alice", "input_boolean.chore_done"]
-    assert summary["widget_css"] == ".chore { border: 1px solid #222; }\n"
-    assert summary["widget_states"]["sensor.chores_alice"]["attributes"]["points"] == 15
-    assert "sensor.panel_only_not_in_manifest" not in summary["widget_states"]
-    assert "lock.front" not in summary["widget_states"]
+    assert summary["page_type_entities"] == ["sensor.chores_alice", "input_boolean.chore_done"]
+    assert summary["page_type_css"] == ".chore { border: 1px solid #222; }\n"
+    assert summary["page_type_states"]["sensor.chores_alice"]["attributes"]["points"] == 15
+    assert "sensor.panel_only_not_in_manifest" not in summary["page_type_states"]
+    assert "lock.front" not in summary["page_type_states"]
 
-    # 3. HTTP widget script endpoint serves ONLY enabled widget JS with strict headers
+    # 3. HTTP page type script endpoint serves ONLY enabled page type JS with strict headers
     client, socket, welcome = await _connect_tablet(hass_client_no_auth)
 
-    signed = welcome["widget_urls"]["chores"]
-    assert (await client.get("/flyscreen/widgets/chores.js")).status == 401
+    signed = welcome["page_type_urls"]["chores"]
+    assert (await client.get("/flyscreen/page_types/chores.js")).status == 401
     resp_ok = await client.get(signed)
     assert resp_ok.status == 200
     assert resp_ok.content_type == "application/javascript"
     assert resp_ok.headers["Cache-Control"] == "no-cache"
     assert resp_ok.headers["X-Content-Type-Options"] == "nosniff"
-    assert "registerWidget('chores'" in await resp_ok.text()
+    assert "registerPageType('chores'" in await resp_ok.text()
 
     for blocked_url in (
-        "/flyscreen/widgets/unlisted.js",
-        "/flyscreen/widgets/chores.json",
-        "/flyscreen/widgets/chores.css",
-        "/flyscreen/widgets/MISSING.js",
+        "/flyscreen/page_types/unlisted.js",
+        "/flyscreen/page_types/chores.json",
+        "/flyscreen/page_types/chores.css",
+        "/flyscreen/page_types/MISSING.js",
     ):
         resp = await (await hass_client()).get(blocked_url)
         assert resp.status == 404, f"expected 404 for {blocked_url}"
 
     for traversal_url in (
-        "/flyscreen/widgets/..%2Fpanel-w1.yaml",
-        "/flyscreen/widgets/..%2Fchores.js",
+        "/flyscreen/page_types/..%2Fpanel-w1.yaml",
+        "/flyscreen/page_types/..%2Fchores.js",
     ):
         resp = await (await hass_client()).get(traversal_url)
         assert resp.status in (400, 404), f"expected 400/404 for {traversal_url}"
 
-    # 4. Tablet welcome includes merged views (Home + Chores widget), widget_states, and widget_css
+    # 4. Tablet welcome includes merged views (Home + Chores page type), page_type_states, and page_type_css
     assert [v["path"] for v in welcome["layout"]["views"]] == ["home", "chores"]
-    widget_view = welcome["layout"]["views"][1]
-    assert widget_view == {"path": "chores", "title": "Chores", "widget": "chores", "config": {"header": "Kids Chores"}}
-    assert welcome["widget_css"] == ".chore { border: 1px solid #222; }\n"
-    assert set(welcome["widget_states"].keys()) == {"sensor.chores_alice", "input_boolean.chore_done"}
-    assert welcome["widget_states"]["sensor.chores_alice"]["state"] == "2"
+    custom_page = welcome["layout"]["views"][1]
+    assert custom_page == {
+        "path": "chores",
+        "title": "Chores",
+        "page_type": "chores",
+        "config": {"header": "Kids Chores"},
+    }
+    assert welcome["page_type_css"] == ".chore { border: 1px solid #222; }\n"
+    assert set(welcome["page_type_states"].keys()) == {"sensor.chores_alice", "input_boolean.chore_done"}
+    assert welcome["page_type_states"]["sensor.chores_alice"]["state"] == "2"
 
-    # 5. Live widget_state update arrives ONLY for effective allowlisted widget entities
+    # 5. Live page_type_state update arrives ONLY for effective allowlisted page type entities
     hass.states.async_set("sensor.panel_only_not_in_manifest", "100")
     hass.states.async_set("lock.front", "unlocked")
     hass.states.async_set("sensor.chores_alice", "3", {"points": 20})
     msg = await _recv_with_timeout(socket)
     assert msg == {
-        "type": "widget_state",
+        "type": "page_type_state",
         "entity": "sensor.chores_alice",
         "state": {"state": "3", "attributes": {"points": 20}},
     }
 
-    # 6. Normal set command CANNOT touch a widget-only entity
+    # 6. Normal set command CANNOT touch a page-type-only entity
     await socket.send_json({"type": "set", "id": 10, "entity": "input_boolean.chore_done", "state": "on"})
     assert await _recv_with_timeout(socket) == {"type": "result", "id": 10, "ok": False}
     assert calls == []
 
-    # 7. Tablet WS widget_call enforces effective allowlist & entity bounds
+    # 7. Tablet WS page_type_call enforces effective allowlist & entity bounds
     # Allowed service + allowed entity -> ok=True
     await socket.send_json(
         {
-            "type": "widget_call",
+            "type": "page_type_call",
             "id": 11,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "input_boolean",
             "service": "turn_on",
             "data": {"entity_id": "input_boolean.chore_done"},
@@ -565,9 +578,9 @@ async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
     # Allowed entity-less domain service -> ok=True on tablet
     await socket.send_json(
         {
-            "type": "widget_call",
+            "type": "page_type_call",
             "id": 12,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "notify",
             "service": "send",
             "data": {"message": "Chore done!"},
@@ -578,8 +591,8 @@ async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
     calls.clear()
 
     # Rejected cases: service narrowed out by manifest, service only in manifest, entity outside allowlist,
-    # list with one bad entity, normal tile entity outside widget allowlist, indirect area_id, wildcard "all",
-    # unknown widget
+    # list with one bad entity, normal tile entity outside page type allowlist, indirect area_id, wildcard "all",
+    # unknown page type
     rejected_calls = [
         ("chores", "input_boolean", "turn_off", {"entity_id": "input_boolean.chore_done"}),
         ("chores", "lock", "unlock", {"entity_id": "lock.front"}),
@@ -588,16 +601,16 @@ async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
         ("chores", "light", "turn_on", {"entity_id": LIGHT}),
         ("chores", "input_boolean", "turn_on", {"entity_id": "all"}),
         ("chores", "input_boolean", "turn_on", {"area_id": "living_room"}),
-        ("unknown_widget", "input_boolean", "turn_on", {"entity_id": "input_boolean.chore_done"}),
+        ("unknown_page_type", "input_boolean", "turn_on", {"entity_id": "input_boolean.chore_done"}),
     ]
     for idx, (w_name, dom, svc, data) in enumerate(rejected_calls, start=20):
         await socket.send_json(
-            {"type": "widget_call", "id": idx, "widget": w_name, "domain": dom, "service": svc, "data": data}
+            {"type": "page_type_call", "id": idx, "page_type": w_name, "domain": dom, "service": svc, "data": data}
         )
         assert await _recv_with_timeout(socket) == {"type": "result", "id": idx, "ok": False}
     assert calls == []
 
-    # 8. Unloading the panel immediately stops serving /flyscreen/widgets/chores.js
+    # 8. Unloading the panel immediately stops serving /flyscreen/page_types/chores.js
     await socket.close()
     assert await hass.config_entries.async_unload(cfg.entry_id)
     await hass.async_block_till_done()
@@ -605,23 +618,23 @@ async def test_widget_end_to_end_serving_states_inspect_and_ws_calls(
     assert resp_after_unload.status == 404
 
 
-async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_client, hass_admin_user):
-    """Sidebar widget reads filter by POLICY_READ; non-admin calls need POLICY_CONTROL and reject entity-less calls."""
+async def test_sidebar_and_admin_page_type_permissions(hass, tmp_path, hass_ws_client, hass_admin_user):
+    """Sidebar reads filter by POLICY_READ; non-admin calls need POLICY_CONTROL and reject entity-less calls."""
     hass.config.config_dir = str(tmp_path)
     flyscreen_dir = tmp_path / "flyscreen"
-    widgets_dir = flyscreen_dir / "widgets"
-    widgets_dir.mkdir(parents=True)
-    (widgets_dir / "chores.js").write_text("Flyscreen.registerWidget('chores', {});\n", encoding="utf-8")
-    (widgets_dir / "chores.css").write_text(".chore { font-weight: bold; }\n", encoding="utf-8")
+    page_types_dir = flyscreen_dir / "page_types"
+    page_types_dir.mkdir(parents=True)
+    (page_types_dir / "chores.js").write_text("Flyscreen.registerPageType('chores', {});\n", encoding="utf-8")
+    (page_types_dir / "chores.css").write_text(".chore { font-weight: bold; }\n", encoding="utf-8")
     (flyscreen_dir / "panel-sb-w.yaml").write_text(
         yaml.safe_dump(
             {
                 "version": 1,
-                "widget_views": [
+                "custom_pages": [
                     {
                         "path": "chores",
                         "title": "Chores",
-                        "widget": "chores",
+                        "page_type": "chores",
                         "allow": {
                             "entities": ["input_boolean.chore_public", "input_boolean.chore_private"],
                             "services": ["input_boolean.turn_on", "notify.send"],
@@ -637,7 +650,7 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     hass.states.async_set(LIGHT, "off", {"friendly_name": "Sofa"})
     hass.states.async_set("input_boolean.chore_public", "off", {"points": 10})
     hass.states.async_set("input_boolean.chore_private", "on", {"points": 99})
-    hass.states.async_set("input_boolean.off_widget", "off")
+    hass.states.async_set("input_boolean.off_page_type", "off")
 
     calls = []
 
@@ -650,7 +663,7 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     cfg = MockConfigEntry(
         domain=DOMAIN,
         unique_id="panel-sb-w",
-        title="Sidebar Widget Panel",
+        title="Sidebar Page type Panel",
         data={
             CONF_HOST: "192.0.2.31",
             CONF_KEY_HASH: hash_key(KEY),
@@ -674,7 +687,7 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
                     LIGHT: {POLICY_READ: True, POLICY_CONTROL: True},
                     "input_boolean.chore_public": {POLICY_READ: True, POLICY_CONTROL: True},
                     "input_boolean.chore_private": {POLICY_READ: False, POLICY_CONTROL: False},
-                    "input_boolean.off_widget": {POLICY_READ: True, POLICY_CONTROL: True},
+                    "input_boolean.off_page_type": {POLICY_READ: True, POLICY_CONTROL: True},
                 }
             }
         },
@@ -691,13 +704,13 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
         },
     )
 
-    # 1. Admin flyscreen/widget_call succeeds for admin and rejects non-admin
+    # 1. Admin flyscreen/page_type_call succeeds for admin and rejects non-admin
     await user_ws.send_json(
         {
             "id": 1,
-            "type": "flyscreen/widget_call",
+            "type": "flyscreen/page_type_call",
             "entry_id": cfg.entry_id,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "input_boolean",
             "service": "turn_on",
             "data": {"entity_id": "input_boolean.chore_public"},
@@ -710,9 +723,9 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     await admin_ws.send_json(
         {
             "id": 2,
-            "type": "flyscreen/widget_call",
+            "type": "flyscreen/page_type_call",
             "entry_id": cfg.entry_id,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "notify",
             "service": "send",
             "data": {"message": "Admin test"},
@@ -724,13 +737,13 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     assert calls == [("notify", "send", {"message": "Admin test"}, hass_admin_user.id)]
     calls.clear()
 
-    # 2. sidebar_enabled=False blocks flyscreen/sidebar_widget_call even for admin
+    # 2. sidebar_enabled=False blocks flyscreen/sidebar_page_type_call even for admin
     await admin_ws.send_json(
         {
             "id": 3,
-            "type": "flyscreen/sidebar_widget_call",
+            "type": "flyscreen/sidebar_page_type_call",
             "entry_id": cfg.entry_id,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "input_boolean",
             "service": "turn_on",
             "data": {"entity_id": "input_boolean.chore_public"},
@@ -749,9 +762,9 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     await user_ws.send_json(
         {
             "id": 5,
-            "type": "flyscreen/sidebar_widget_call",
+            "type": "flyscreen/sidebar_page_type_call",
             "entry_id": cfg.entry_id,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "input_boolean",
             "service": "turn_on",
             "data": {"entity_id": "input_boolean.chore_public"},
@@ -765,29 +778,29 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     await admin_ws.send_json({"id": 6, "type": "flyscreen/set_sidebar", "entry_id": cfg.entry_id, "admin_only": False})
     assert (await admin_ws.receive_json())["success"] is True
 
-    # 4a. Non-admin sidebar_panel filters widget_states and widget_entities by POLICY_READ
+    # 4a. Non-admin sidebar_panel filters page_type_states and page_type_entities by POLICY_READ
     await user_ws.send_json({"id": 7, "type": "flyscreen/sidebar_panel", "entry_id": cfg.entry_id})
     sb_user = (await user_ws.receive_json())["result"]
-    assert sb_user["widget_entities"] == ["input_boolean.chore_public"]
-    assert set(sb_user["widget_states"].keys()) == {"input_boolean.chore_public"}
-    assert sb_user["widget_css"] == ".chore { font-weight: bold; }\n"
-    assert any(v.get("widget") == "chores" for v in sb_user["layout"]["views"])
+    assert sb_user["page_type_entities"] == ["input_boolean.chore_public"]
+    assert set(sb_user["page_type_states"].keys()) == {"input_boolean.chore_public"}
+    assert sb_user["page_type_css"] == ".chore { font-weight: bold; }\n"
+    assert any(v.get("page_type") == "chores" for v in sb_user["layout"]["views"])
 
-    # 4b. Non-admin with zero POLICY_READ on the widget's entities does NOT receive the widget view or CSS
+    # 4b. Non-admin with zero POLICY_READ on the page type's entities does NOT receive the page type view or CSS
     await zero_read_ws.send_json({"id": 8, "type": "flyscreen/sidebar_panel", "entry_id": cfg.entry_id})
     sb_zero = (await zero_read_ws.receive_json())["result"]
-    assert sb_zero["widget_entities"] == []
-    assert sb_zero["widget_states"] == {}
-    assert sb_zero["widget_css"] == ""
-    assert not any(v.get("widget") == "chores" for v in sb_zero["layout"].get("views", []))
+    assert sb_zero["page_type_entities"] == []
+    assert sb_zero["page_type_states"] == {}
+    assert sb_zero["page_type_css"] == ""
+    assert not any(v.get("page_type") == "chores" for v in sb_zero["layout"].get("views", []))
 
-    # 4c. Non-admin sidebar_widget_call on permitted + allowlisted entity succeeds with user context
+    # 4c. Non-admin sidebar_page_type_call on permitted + allowlisted entity succeeds with user context
     await user_ws.send_json(
         {
             "id": 9,
-            "type": "flyscreen/sidebar_widget_call",
+            "type": "flyscreen/sidebar_page_type_call",
             "entry_id": cfg.entry_id,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "input_boolean",
             "service": "turn_on",
             "data": {"entity_id": "input_boolean.chore_public"},
@@ -799,13 +812,13 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     assert calls == [("input_boolean", "turn_on", {"entity_id": "input_boolean.chore_public"}, non_admin.id)]
     calls.clear()
 
-    # 4d. Non-admin sidebar_widget_call WITHOUT POLICY_CONTROL -> unauthorized
+    # 4d. Non-admin sidebar_page_type_call WITHOUT POLICY_CONTROL -> unauthorized
     await user_ws.send_json(
         {
             "id": 10,
-            "type": "flyscreen/sidebar_widget_call",
+            "type": "flyscreen/sidebar_page_type_call",
             "entry_id": cfg.entry_id,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "input_boolean",
             "service": "turn_on",
             "data": {"entity_id": "input_boolean.chore_private"},
@@ -815,13 +828,13 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     assert res["success"] is False
     assert res["error"]["code"] == "unauthorized"
 
-    # 4e. Non-admin sidebar_widget_call with list mixing permitted + unpermitted entity -> unauthorized
+    # 4e. Non-admin sidebar_page_type_call with list mixing permitted + unpermitted entity -> unauthorized
     await user_ws.send_json(
         {
             "id": 11,
-            "type": "flyscreen/sidebar_widget_call",
+            "type": "flyscreen/sidebar_page_type_call",
             "entry_id": cfg.entry_id,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "input_boolean",
             "service": "turn_on",
             "data": {"entity_id": ["input_boolean.chore_public", "input_boolean.chore_private"]},
@@ -831,13 +844,13 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     assert res["success"] is False
     assert res["error"]["code"] == "unauthorized"
 
-    # 4f. Non-admin sidebar_widget_call for entity-less domain service -> FAILED CLOSED (unauthorized)
+    # 4f. Non-admin sidebar_page_type_call for entity-less domain service -> FAILED CLOSED (unauthorized)
     await user_ws.send_json(
         {
             "id": 12,
-            "type": "flyscreen/sidebar_widget_call",
+            "type": "flyscreen/sidebar_page_type_call",
             "entry_id": cfg.entry_id,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "notify",
             "service": "send",
             "data": {"message": "Hi"},
@@ -847,13 +860,13 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     assert res["success"] is False
     assert res["error"]["code"] == "unauthorized"
 
-    # 4g. Admin CAN call entity-less allowlisted service via sidebar_widget_call
+    # 4g. Admin CAN call entity-less allowlisted service via sidebar_page_type_call
     await admin_ws.send_json(
         {
             "id": 13,
-            "type": "flyscreen/sidebar_widget_call",
+            "type": "flyscreen/sidebar_page_type_call",
             "entry_id": cfg.entry_id,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "notify",
             "service": "send",
             "data": {"message": "Admin sidebar"},
@@ -865,16 +878,16 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     assert calls == [("notify", "send", {"message": "Admin sidebar"}, hass_admin_user.id)]
     calls.clear()
 
-    # 4h. Non-admin with POLICY_CONTROL on entity OUTSIDE widget allowlist -> ok=False, service not called
+    # 4h. Non-admin with POLICY_CONTROL on entity OUTSIDE page type allowlist -> ok=False, service not called
     await user_ws.send_json(
         {
             "id": 14,
-            "type": "flyscreen/sidebar_widget_call",
+            "type": "flyscreen/sidebar_page_type_call",
             "entry_id": cfg.entry_id,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "input_boolean",
             "service": "turn_on",
-            "data": {"entity_id": "input_boolean.off_widget"},
+            "data": {"entity_id": "input_boolean.off_page_type"},
         }
     )
     res = await user_ws.receive_json()
@@ -885,9 +898,9 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     await user_ws.send_json(
         {
             "id": 15,
-            "type": "flyscreen/sidebar_widget_call",
+            "type": "flyscreen/sidebar_page_type_call",
             "entry_id": cfg.entry_id,
-            "widget": "chores",
+            "page_type": "chores",
             "domain": "input_boolean",
             "service": "turn_on",
             "data": {"area_id": "kitchen"},
@@ -899,16 +912,16 @@ async def test_sidebar_and_admin_widget_permissions(hass, tmp_path, hass_ws_clie
     assert calls == []
 
 
-def test_export_recipe_scrubs_widget_views_config_entities_and_personal_services():
-    """export_recipe scrubs personal entity IDs, paths, titles, config values, and personal services in widget_views."""
+def test_export_recipe_scrubs_custom_pages_config_entities_and_personal_services():
+    """export_recipe scrubs personal entity IDs, paths, titles, config values, and personal services in custom_pages."""
     overlay = OVERLAY_SCHEMA(
         {
             "version": 1,
-            "widget_views": [
+            "custom_pages": [
                 {
                     "path": "smith_chores",
                     "title": "Alice & Bob Chores",
-                    "widget": "chore_board",
+                    "page_type": "chore_board",
                     "config": {
                         "header": "Smith Family Chores",
                         "owner": "alice.smith",
@@ -956,8 +969,8 @@ def test_export_recipe_scrubs_widget_views_config_entities_and_personal_services
                 {
                     "path": "smith_chores",
                     "title": "Alice & Bob Chores",
-                    "widget": "chore_board",
-                    "config": overlay["widget_views"][0]["config"],
+                    "page_type": "chore_board",
+                    "config": overlay["custom_pages"][0]["config"],
                 },
             ],
         },
@@ -985,10 +998,10 @@ def test_export_recipe_scrubs_widget_views_config_entities_and_personal_services
     ):
         assert leaked not in yaml_text, f"leaked {leaked!r} in exported recipe YAML"
 
-    ov_wv = exported["recipe"]["overlay"]["widget_views"][0]
+    ov_wv = exported["recipe"]["overlay"]["custom_pages"][0]
     assert ov_wv["path"] == "view_2"
     assert ov_wv["title"] == "View 2"
-    assert ov_wv["widget"] == "chore_board"
+    assert ov_wv["page_type"] == "chore_board"
     assert ov_wv["allow"]["entities"] == ["sensor.example_sensor_1", "sensor.example_sensor_2"]
     assert ov_wv["allow"]["services"] == [
         "input_boolean.turn_on",
@@ -1002,30 +1015,30 @@ def test_export_recipe_scrubs_widget_views_config_entities_and_personal_services
     assert ov_wv["config"]["kids"][0] == {"name": "<redacted>", "entity": "sensor.example_sensor_1"}
     assert ov_wv["config"]["labels"] == {"sensor.example_sensor_1": "<redacted>"}
 
-    # Reference dashboard widget view uses matching placeholders
+    # Reference dashboard page type view uses matching placeholders
     ref_wv = exported["recipe"]["reference_dashboard"]["views"][1]
     assert ref_wv["path"] == "view_2"
     assert ref_wv["title"] == "View 2"
-    assert ref_wv["widget"] == "chore_board"
+    assert ref_wv["page_type"] == "chore_board"
     assert ref_wv["config"]["kids"][0]["entity"] == "sensor.example_sensor_1"
 
 
-async def test_widget_view_merges_with_bound_dashboard_and_reloads_cleanly(hass, tmp_path, hass_client_no_auth):
-    """Widget views merge cleanly with bound Lovelace views and drop on reload when removed from overlay."""
+async def test_custom_page_merges_with_bound_dashboard_and_reloads_cleanly(hass, tmp_path, hass_client_no_auth):
+    """Page type views merge cleanly with bound Lovelace views and drop on reload when removed from overlay."""
     hass.config.config_dir = str(tmp_path)
     flyscreen_dir = tmp_path / "flyscreen"
-    widgets_dir = flyscreen_dir / "widgets"
-    widgets_dir.mkdir(parents=True)
-    (widgets_dir / "board.js").write_text("Flyscreen.registerWidget('board', {});\n", encoding="utf-8")
+    page_types_dir = flyscreen_dir / "page_types"
+    page_types_dir.mkdir(parents=True)
+    (page_types_dir / "board.js").write_text("Flyscreen.registerPageType('board', {});\n", encoding="utf-8")
     (flyscreen_dir / "panel-dash-w.yaml").write_text(
         yaml.safe_dump(
             {
                 "version": 1,
-                "widget_views": [
+                "custom_pages": [
                     {
                         "path": "home",
                         "title": "Board",
-                        "widget": "board",
+                        "page_type": "board",
                         "allow": {"entities": ["sensor.board_1"], "services": []},
                     }
                 ],
@@ -1057,7 +1070,7 @@ async def test_widget_view_merges_with_bound_dashboard_and_reloads_cleanly(hass,
     cfg = MockConfigEntry(
         domain=DOMAIN,
         unique_id="panel-dash-w",
-        title="Bound Widget Panel",
+        title="Bound Page type Panel",
         data={
             CONF_HOST: "192.0.2.32",
             CONF_KEY_HASH: hash_key(KEY),
@@ -1072,37 +1085,37 @@ async def test_widget_view_merges_with_bound_dashboard_and_reloads_cleanly(hass,
     await hass.async_block_till_done()
 
     client, socket, welcome = await _connect_tablet(hass_client_no_auth)
-    # Path collision with bound dashboard view "home" disambiguates widget view path cleanly
-    assert [v["path"] for v in welcome["layout"]["views"]] == ["home", "home-widget"]
-    assert welcome["layout"]["views"][1]["widget"] == "board"
+    # Path collision with bound dashboard view "home" disambiguates page type view path cleanly
+    assert [v["path"] for v in welcome["layout"]["views"]] == ["home", "home-page_type"]
+    assert welcome["layout"]["views"][1]["page_type"] == "board"
 
-    # Remove widget_views from overlay and reload -> script stops serving and widget_states clears
+    # Remove custom_pages from overlay and reload -> script stops serving and page_type_states clears
     (flyscreen_dir / "panel-dash-w.yaml").write_text("version: 1\n", encoding="utf-8")
     assert await cfg.runtime_data.async_reload_layout() is True
     updated = await _recv_with_timeout(socket)
     assert updated["type"] == "welcome"
     assert [v["path"] for v in updated["layout"]["views"]] == ["home"]
-    assert "widget_states" not in updated
-    assert (await client.get(welcome["widget_urls"]["board"])).status == 404
+    assert "page_type_states" not in updated
+    assert (await client.get(welcome["page_type_urls"]["board"])).status == 404
     await socket.close()
 
 
-async def test_widget_call_handles_unexpected_exception_and_inflight_limit(hass, tmp_path, hass_client_no_auth):
-    """Unexpected service exceptions still reply ok=False, and excess concurrent widget_calls are capped."""
+async def test_page_type_call_handles_unexpected_exception_and_inflight_limit(hass, tmp_path, hass_client_no_auth):
+    """Unexpected service exceptions still reply ok=False, and excess concurrent page_type_calls are capped."""
     hass.config.config_dir = str(tmp_path)
     flyscreen_dir = tmp_path / "flyscreen"
-    widgets_dir = flyscreen_dir / "widgets"
-    widgets_dir.mkdir(parents=True)
-    (widgets_dir / "runner.js").write_text("Flyscreen.registerWidget('runner', {});\n", encoding="utf-8")
+    page_types_dir = flyscreen_dir / "page_types"
+    page_types_dir.mkdir(parents=True)
+    (page_types_dir / "runner.js").write_text("Flyscreen.registerPageType('runner', {});\n", encoding="utf-8")
     (flyscreen_dir / "panel-cap.yaml").write_text(
         yaml.safe_dump(
             {
                 "version": 1,
-                "widget_views": [
+                "custom_pages": [
                     {
                         "path": "runner",
                         "title": "Runner",
-                        "widget": "runner",
+                        "page_type": "runner",
                         "allow": {
                             "entities": [],
                             "services": ["notify.boom", "notify.slow"],
@@ -1125,7 +1138,7 @@ async def test_widget_call_handles_unexpected_exception_and_inflight_limit(hass,
     async def slow_service(_call):
         nonlocal started_count
         started_count += 1
-        if started_count >= MAX_INFLIGHT_WIDGET_CALLS:
+        if started_count >= MAX_INFLIGHT_PAGE_TYPE_CALLS:
             started.set()
         await gate.wait()
 
@@ -1153,23 +1166,30 @@ async def test_widget_call_handles_unexpected_exception_and_inflight_limit(hass,
 
     # 1. Unexpected ValueError still replies ok=False and releases the slot
     await socket.send_json(
-        {"type": "widget_call", "id": 1, "widget": "runner", "domain": "notify", "service": "boom", "data": {}}
+        {"type": "page_type_call", "id": 1, "page_type": "runner", "domain": "notify", "service": "boom", "data": {}}
     )
     assert await _recv_with_timeout(socket) == {"type": "result", "id": 1, "ok": False}
 
     # 2. Fill all in-flight slots, then verify the next call is rejected immediately with ok=False
-    for req_id in range(10, 10 + MAX_INFLIGHT_WIDGET_CALLS):
+    for req_id in range(10, 10 + MAX_INFLIGHT_PAGE_TYPE_CALLS):
         await socket.send_json(
-            {"type": "widget_call", "id": req_id, "widget": "runner", "domain": "notify", "service": "slow", "data": {}}
+            {
+                "type": "page_type_call",
+                "id": req_id,
+                "page_type": "runner",
+                "domain": "notify",
+                "service": "slow",
+                "data": {},
+            }
         )
     await asyncio.wait_for(started.wait(), timeout=2.0)
 
-    overflow_id = 10 + MAX_INFLIGHT_WIDGET_CALLS
+    overflow_id = 10 + MAX_INFLIGHT_PAGE_TYPE_CALLS
     await socket.send_json(
         {
-            "type": "widget_call",
+            "type": "page_type_call",
             "id": overflow_id,
-            "widget": "runner",
+            "page_type": "runner",
             "domain": "notify",
             "service": "slow",
             "data": {},
@@ -1180,36 +1200,36 @@ async def test_widget_call_handles_unexpected_exception_and_inflight_limit(hass,
     # Release blocked calls and verify all complete and slots recover
     gate.set()
     results = {}
-    for _ in range(MAX_INFLIGHT_WIDGET_CALLS):
+    for _ in range(MAX_INFLIGHT_PAGE_TYPE_CALLS):
         msg = await _recv_with_timeout(socket, wait_seconds=2.0)
         results[msg["id"]] = msg["ok"]
-    assert all(results[req_id] is True for req_id in range(10, 10 + MAX_INFLIGHT_WIDGET_CALLS))
+    assert all(results[req_id] is True for req_id in range(10, 10 + MAX_INFLIGHT_PAGE_TYPE_CALLS))
 
     # Subsequent call succeeds after slots are released
     await socket.send_json(
-        {"type": "widget_call", "id": 99, "widget": "runner", "domain": "notify", "service": "slow", "data": {}}
+        {"type": "page_type_call", "id": 99, "page_type": "runner", "domain": "notify", "service": "slow", "data": {}}
     )
     assert await _recv_with_timeout(socket) == {"type": "result", "id": 99, "ok": True}
     await socket.close()
 
 
-async def test_sidebar_hides_empty_allowlist_widget_from_non_admin(hass, tmp_path, hass_ws_client):
-    """Widget views with empty entity allowlists are visible to admins but hidden from non-admin sidebar users."""
+async def test_sidebar_hides_empty_allowlist_page_type_from_non_admin(hass, tmp_path, hass_ws_client):
+    """Page type views with empty entity allowlists are visible to admins but hidden from non-admin sidebar users."""
     hass.config.config_dir = str(tmp_path)
     flyscreen_dir = tmp_path / "flyscreen"
-    widgets_dir = flyscreen_dir / "widgets"
-    widgets_dir.mkdir(parents=True)
-    (widgets_dir / "admin_note.js").write_text("Flyscreen.registerWidget('admin_note', {});\n", encoding="utf-8")
-    (widgets_dir / "admin_note.css").write_text(".note { color: red; }\n", encoding="utf-8")
+    page_types_dir = flyscreen_dir / "page_types"
+    page_types_dir.mkdir(parents=True)
+    (page_types_dir / "admin_note.js").write_text("Flyscreen.registerPageType('admin_note', {});\n", encoding="utf-8")
+    (page_types_dir / "admin_note.css").write_text(".note { color: red; }\n", encoding="utf-8")
     (flyscreen_dir / "panel-empty-allow.yaml").write_text(
         yaml.safe_dump(
             {
                 "version": 1,
-                "widget_views": [
+                "custom_pages": [
                     {
                         "path": "notes",
                         "title": "Admin Notes",
-                        "widget": "admin_note",
+                        "page_type": "admin_note",
                         "config": {"note": "Private household config"},
                         "allow": {"entities": [], "services": ["notify.send"]},
                     }
@@ -1245,37 +1265,37 @@ async def test_sidebar_hides_empty_allowlist_widget_from_non_admin(hass, tmp_pat
         {"entities": {"entity_ids": {LIGHT: {POLICY_READ: True, POLICY_CONTROL: True}}}},
     )
 
-    # Admin receives the empty-allowlist widget view and its CSS
+    # Admin receives the empty-allowlist page type view and its CSS
     await admin_ws.send_json({"id": 1, "type": "flyscreen/sidebar_panel", "entry_id": cfg.entry_id})
     admin_res = (await admin_ws.receive_json())["result"]
-    assert any(v.get("widget") == "admin_note" for v in admin_res["layout"]["views"])
-    assert admin_res["widget_css"] == ".note { color: red; }\n"
+    assert any(v.get("page_type") == "admin_note" for v in admin_res["layout"]["views"])
+    assert admin_res["page_type_css"] == ".note { color: red; }\n"
 
-    # Non-admin does NOT receive the empty-allowlist widget view, its config, or its CSS
+    # Non-admin does NOT receive the empty-allowlist page type view, its config, or its CSS
     await user_ws.send_json({"id": 2, "type": "flyscreen/sidebar_panel", "entry_id": cfg.entry_id})
     user_res = (await user_ws.receive_json())["result"]
-    assert not any(v.get("widget") == "admin_note" for v in user_res["layout"].get("views", []))
-    assert user_res["widget_css"] == ""
+    assert not any(v.get("page_type") == "admin_note" for v in user_res["layout"].get("views", []))
+    assert user_res["page_type_css"] == ""
     assert "Private household config" not in json.dumps(user_res)
 
 
-def test_widget_state_keeps_records_nested_as_deep_as_a_chore_board():
+def test_page_type_state_keeps_records_nested_as_deep_as_a_chore_board():
     """A list of records inside lists of records, as chore integrations publish, arrives as data, not text."""
     chore = {"chore_id": "c1", "status": "todo"}
     attributes = {"chore_board": {"board": {"children": [{"child_id": "k1", "chores": [chore]}]}}}
 
-    described = describe_widget_state(State("sensor.chore_board", "1", attributes))
+    described = describe_page_type_state(State("sensor.chore_board", "1", attributes))
 
     assert described["attributes"]["chore_board"]["board"]["children"][0]["chores"][0] == chore
 
 
-def test_widget_attributes_past_the_depth_limit_become_text():
-    """The depth limit still bounds what reaches a widget."""
+def test_page_type_attributes_past_the_depth_limit_become_text():
+    """The depth limit still bounds what reaches a page type."""
     nested: object = {"leaf": True}
     for _ in range(12):
         nested = {"next": nested}
 
-    described = describe_widget_state(State("sensor.deep", "1", nested))
+    described = describe_page_type_state(State("sensor.deep", "1", nested))
 
     value = described["attributes"]
     while isinstance(value, dict):

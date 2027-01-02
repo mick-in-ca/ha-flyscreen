@@ -90,17 +90,17 @@ from .const import (
     DEFAULT_VIEWPORT_WIDTH,
     DOMAIN,
     EFFECT_MODES,
-    MAX_WIDGET_CALL_DATA_BYTES,
-    MAX_WIDGET_ENTITIES,
-    MAX_WIDGET_STATE_BYTES,
-    MAX_WIDGET_STATES_TOTAL_BYTES,
+    MAX_PAGE_TYPE_CALL_DATA_BYTES,
+    MAX_PAGE_TYPE_ENTITIES,
+    MAX_PAGE_TYPE_STATE_BYTES,
+    MAX_PAGE_TYPE_STATES_TOTAL_BYTES,
     NO_CHARACTER,
     SEASON_MODES,
     SPARKLINE_TYPES,
     TIMING_KINDS,
 )
 from .layout import async_load_layout, async_save_layout, default_layout, resolve_tile_names
-from .overlay import WIDGET_NAME_RE, apply_overlay, async_load_overlay, export_recipe
+from .overlay import PAGE_TYPE_NAME_RE, apply_overlay, async_load_overlay, export_recipe
 from .packs import CHARACTER, OCCASION, active_occasion, apply_characters, async_load_catalog, occasion_entities
 from .signing import async_signed
 from .themes import async_load_theme_catalog, builtin_themes_catalog, is_valid_theme_id
@@ -118,13 +118,13 @@ TIMER_ACTIONS = ("start", "cancel")
 DIMMABLE_COLOR_MODES = frozenset({"brightness", "color_temp", "hs", "rgb", "rgbw", "rgbww", "xy"})
 EVENT_LOVELACE_UPDATED = "lovelace_updated"
 SIDEBAR_ICON_RE = re.compile(r"^mdi:[a-z0-9-]+$")
-_WIDGET_DOMAIN_SERVICE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
-_FORBIDDEN_WIDGET_TARGET_KEYS = frozenset({"area_id", "device_id", "floor_id", "label_id", "target"})
-# A chore board nests records 7 deep; also bounds widget service-call data.
-_MAX_WIDGET_ATTR_DEPTH = 8
-_MAX_WIDGET_ATTR_KEYS = 100
-_MAX_WIDGET_ATTR_ITEMS = 200
-_WIDGET_LOAD_SEQ = itertools.count(1)
+_PAGE_TYPE_DOMAIN_SERVICE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+_FORBIDDEN_PAGE_TYPE_TARGET_KEYS = frozenset({"area_id", "device_id", "floor_id", "label_id", "target"})
+# A chore board nests records 7 deep; also bounds page type service-call data.
+_MAX_PAGE_TYPE_ATTR_DEPTH = 8
+_MAX_PAGE_TYPE_ATTR_KEYS = 100
+_MAX_PAGE_TYPE_ATTR_ITEMS = 200
+_PAGE_TYPE_LOAD_SEQ = itertools.count(1)
 _THEME_LOAD_SEQ = itertools.count(1)
 
 
@@ -393,7 +393,7 @@ def describe(state: State | None, tile: dict[str, Any] | None = None) -> dict[st
     return drawn
 
 
-def _sanitize_widget_value(value: Any, *, depth: int = 0) -> Any:
+def _sanitize_page_type_value(value: Any, *, depth: int = 0) -> Any:
     """Convert an arbitrary Home Assistant attribute value into a bounded JSON-safe value."""
     if value is None or isinstance(value, (bool, int)):
         return value
@@ -403,31 +403,31 @@ def _sanitize_widget_value(value: Any, *, depth: int = 0) -> Any:
         return value
     if isinstance(value, (datetime, date)):
         return value.isoformat()
-    if depth >= _MAX_WIDGET_ATTR_DEPTH:
+    if depth >= _MAX_PAGE_TYPE_ATTR_DEPTH:
         return str(value)[:200]
     if isinstance(value, Mapping):
         out: dict[str, Any] = {}
         for idx, (k, v) in enumerate(value.items()):
-            if idx >= _MAX_WIDGET_ATTR_KEYS:
+            if idx >= _MAX_PAGE_TYPE_ATTR_KEYS:
                 break
-            out[str(k)] = _sanitize_widget_value(v, depth=depth + 1)
+            out[str(k)] = _sanitize_page_type_value(v, depth=depth + 1)
         return out
     if isinstance(value, (list, tuple, set, frozenset)):
         items: list[Any] = []
         for idx, item in enumerate(value):
-            if idx >= _MAX_WIDGET_ATTR_ITEMS:
+            if idx >= _MAX_PAGE_TYPE_ATTR_ITEMS:
                 break
-            items.append(_sanitize_widget_value(item, depth=depth + 1))
+            items.append(_sanitize_page_type_value(item, depth=depth + 1))
         return items
     return str(value)[:200]
 
 
-def describe_widget_state(state: State | None) -> dict[str, Any]:
-    """Return a JSON-safe, size-capped {state, attributes} dict for widget entities."""
+def describe_page_type_state(state: State | None) -> dict[str, Any]:
+    """Return a JSON-safe, size-capped {state, attributes} dict for page type entities."""
     if state is None:
         return {"state": STATE_UNAVAILABLE, "attributes": {}}
     raw_state = str(state.state)[:256]
-    sanitized_attrs = _sanitize_widget_value(state.attributes, depth=0)
+    sanitized_attrs = _sanitize_page_type_value(state.attributes, depth=0)
     if not isinstance(sanitized_attrs, dict):
         sanitized_attrs = {}
     candidate = {"state": raw_state, "attributes": sanitized_attrs}
@@ -435,7 +435,7 @@ def describe_widget_state(state: State | None) -> dict[str, Any]:
         encoded = json.dumps(candidate, allow_nan=False, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     except TypeError, ValueError:
         return {"state": raw_state, "attributes": {}}
-    if len(encoded) <= MAX_WIDGET_STATE_BYTES:
+    if len(encoded) <= MAX_PAGE_TYPE_STATE_BYTES:
         return candidate
 
     kept: dict[str, Any] = {}
@@ -445,14 +445,14 @@ def describe_widget_state(state: State | None) -> dict[str, Any]:
             trial_bytes = json.dumps(trial, allow_nan=False, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         except TypeError, ValueError:
             continue
-        if len(trial_bytes) <= MAX_WIDGET_STATE_BYTES:
+        if len(trial_bytes) <= MAX_PAGE_TYPE_STATE_BYTES:
             kept[key] = val
     return {"state": raw_state, "attributes": kept}
 
 
 def _is_valid_call_json(value: Any, *, depth: int = 0) -> bool:
-    """Validate that a widget service call payload is strictly JSON-safe with bounded depth."""
-    if depth > _MAX_WIDGET_ATTR_DEPTH:
+    """Validate that a page type service call payload is strictly JSON-safe with bounded depth."""
+    if depth > _MAX_PAGE_TYPE_ATTR_DEPTH:
         return False
     if value is None or isinstance(value, (bool, int, str)):
         return True
@@ -480,13 +480,13 @@ def _validate_single_target_entity(raw: Any) -> str | None:
         return None
 
 
-def extract_widget_call_entities(data: Any) -> tuple[list[str] | None, dict[str, Any] | None]:
-    """Validate widget_call data and return (target_entities, sanitized_data), or (None, None) if invalid."""
+def extract_page_type_call_entities(data: Any) -> tuple[list[str] | None, dict[str, Any] | None]:
+    """Validate page_type_call data and return (target_entities, sanitized_data), or (None, None) if invalid."""
     if data is None:
         return [], {}
     if not isinstance(data, dict):
         return None, None
-    if any(key in _FORBIDDEN_WIDGET_TARGET_KEYS for key in data):
+    if any(key in _FORBIDDEN_PAGE_TYPE_TARGET_KEYS for key in data):
         return None, None
     if not _is_valid_call_json(data, depth=0):
         return None, None
@@ -494,7 +494,7 @@ def extract_widget_call_entities(data: Any) -> tuple[list[str] | None, dict[str,
         encoded = json.dumps(data, allow_nan=False, separators=(",", ":")).encode("utf-8")
     except TypeError, ValueError:
         return None, None
-    if len(encoded) > MAX_WIDGET_CALL_DATA_BYTES:
+    if len(encoded) > MAX_PAGE_TYPE_CALL_DATA_BYTES:
         return None, None
 
     clean_data = copy.deepcopy(data)
@@ -510,7 +510,7 @@ def extract_widget_call_entities(data: Any) -> tuple[list[str] | None, dict[str,
         return [validated], clean_data
 
     if isinstance(raw_target, list):
-        if not raw_target or len(raw_target) > MAX_WIDGET_ENTITIES:
+        if not raw_target or len(raw_target) > MAX_PAGE_TYPE_ENTITIES:
             return None, None
         validated_list: list[str] = []
         for item in raw_target:
@@ -531,19 +531,19 @@ class Connection:
         """Wrap a socket that has already said hello."""
         self.socket = socket
         self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(MAX_QUEUED)
-        self._inflight_widget_calls: int = 0
+        self._inflight_page_type_calls: int = 0
 
-    def acquire_widget_call_slot(self, limit: int) -> bool:
-        """Reserve an in-flight widget_call slot if below limit."""
-        if self._inflight_widget_calls >= limit:
+    def acquire_page_type_call_slot(self, limit: int) -> bool:
+        """Reserve an in-flight page_type_call slot if below limit."""
+        if self._inflight_page_type_calls >= limit:
             return False
-        self._inflight_widget_calls += 1
+        self._inflight_page_type_calls += 1
         return True
 
-    def release_widget_call_slot(self) -> None:
-        """Release a previously reserved in-flight widget_call slot."""
-        if self._inflight_widget_calls > 0:
-            self._inflight_widget_calls -= 1
+    def release_page_type_call_slot(self) -> None:
+        """Release a previously reserved in-flight page_type_call slot."""
+        if self._inflight_page_type_calls > 0:
+            self._inflight_page_type_calls -= 1
 
     @callback
     def send(self, message: dict[str, Any]) -> None:
@@ -590,9 +590,9 @@ class Panel:
         overlay_warnings: list[str] | None = None,
         matched_rules: list[str] | None = None,
         unmatched_rules: list[str] | None = None,
-        widgets: list[dict[str, Any]] | None = None,
-        widget_views: list[dict[str, Any]] | None = None,
-        widget_css: str = "",
+        page_types: list[dict[str, Any]] | None = None,
+        custom_pages: list[dict[str, Any]] | None = None,
+        page_type_css: str = "",
         theme_catalog: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         """Prepare the panel described by a config entry and layout."""
@@ -661,7 +661,7 @@ class Panel:
         self._connections: set[Connection] = set()
         self._listeners: set[CALLBACK_TYPE] = set()
         self._unsub_states: CALLBACK_TYPE | None = None
-        self._unsub_widget_states: CALLBACK_TYPE | None = None
+        self._unsub_page_type_states: CALLBACK_TYPE | None = None
         self._unsub_condition_states: CALLBACK_TYPE | None = None
         self._unsub_lovelace: CALLBACK_TYPE | None = None
         self._unsub_wake: CALLBACK_TYPE | None = None
@@ -675,18 +675,18 @@ class Panel:
         self._started: bool = False
         self._last_season: str | None = None
         self._dashboard_generation: int = 0
-        self._widget_specs: list[dict[str, Any]] = []
-        self._widget_views: list[dict[str, Any]] = []
-        self._widget_scripts: dict[str, str] = {}
-        self._widget_scripts_rev: int = 0
-        self._widget_css: str = ""
+        self._page_type_specs: list[dict[str, Any]] = []
+        self._custom_pages: list[dict[str, Any]] = []
+        self._page_type_scripts: dict[str, str] = {}
+        self._page_type_scripts_rev: int = 0
+        self._page_type_css: str = ""
         self._characters: dict[str, dict[str, Any]] = {}
         self._occasions: dict[str, dict[str, Any]] = {}
         self._art: dict[str, dict[str, str]] = {}
         self._last_addresses: list[str] = []
-        self._widget_entities: list[str] = []
-        self._widget_entities_set: frozenset[str] = frozenset()
-        self._apply_widgets_state(widgets, widget_views, widget_css)
+        self._page_type_entities: list[str] = []
+        self._page_type_entities_set: frozenset[str] = frozenset()
+        self._apply_page_types_state(page_types, custom_pages, page_type_css)
 
     @property
     def connected(self) -> bool:
@@ -699,9 +699,9 @@ class Panel:
         return list(self._condition_entities)
 
     @property
-    def widget_entities(self) -> list[str]:
-        """Return allowlisted entities subscribed for drop-in widgets on this panel."""
-        return list(self._widget_entities)
+    def page_type_entities(self) -> list[str]:
+        """Return allowlisted entities subscribed for drop-in page types on this panel."""
+        return list(self._page_type_entities)
 
     @property
     def available_theme_ids(self) -> list[str]:
@@ -732,7 +732,7 @@ class Panel:
     def _signed_addresses(self) -> list[str]:
         """Return every signed address a page could be holding."""
         return [
-            *(async_signed(self.hass, f"/flyscreen/widgets/{name}.js") for name in self._widget_scripts),
+            *(async_signed(self.hass, f"/flyscreen/page_types/{name}.js") for name in self._page_type_scripts),
             *(url for pack in self._art for url in self._art_urls(pack).values()),
             *(item["url"] for item in self.available_themes_summary() if "url" in item),
         ]
@@ -783,39 +783,39 @@ class Panel:
             "available_themes": self.available_themes_summary(),
         }
 
-    def widget_script(self, name: str) -> str | None:
-        """Return validated JS source for an actively enabled widget on this panel, or None."""
-        return self._widget_scripts.get(name)
+    def page_type_script(self, name: str) -> str | None:
+        """Return validated JS source for an actively enabled page type on this panel, or None."""
+        return self._page_type_scripts.get(name)
 
-    def widget_script_info(self, name: str) -> tuple[int, str] | None:
-        """Return (load_revision, js_source) for an actively enabled widget, or None."""
-        script = self._widget_scripts.get(name)
+    def page_type_script_info(self, name: str) -> tuple[int, str] | None:
+        """Return (load_revision, js_source) for an actively enabled page type, or None."""
+        script = self._page_type_scripts.get(name)
         if script is None:
             return None
-        return (self._widget_scripts_rev, script)
+        return (self._page_type_scripts_rev, script)
 
-    def widget_view_entities(self, path: str, widget: str | None = None) -> list[str]:
-        """Return effective allowed entities for one widget view (matching path and optional widget name)."""
-        for spec in self._widget_specs:
-            if spec["path"] == path and (widget is None or spec["widget"] == widget):
+    def custom_page_entities(self, path: str, page_type: str | None = None) -> list[str]:
+        """Return effective allowed entities for one page type view (matching path and optional page type name)."""
+        for spec in self._page_type_specs:
+            if spec["path"] == path and (page_type is None or spec["page_type"] == page_type):
                 return list(spec["entities"])
-        if widget is not None:
-            for spec in self._widget_specs:
-                if spec["widget"] == widget and f"{spec['path']}-widget" == path:
+        if page_type is not None:
+            for spec in self._page_type_specs:
+                if spec["page_type"] == page_type and f"{spec['path']}-page_type" == path:
                     return list(spec["entities"])
         return []
 
-    def _apply_widgets_state(
+    def _apply_page_types_state(
         self,
-        widgets: list[dict[str, Any]] | None,
-        widget_views: list[dict[str, Any]] | None,
-        widget_css: str = "",
+        page_types: list[dict[str, Any]] | None,
+        custom_pages: list[dict[str, Any]] | None,
+        page_type_css: str = "",
     ) -> None:
         specs: list[dict[str, Any]] = []
         scripts: dict[str, str] = {}
         entities: list[str] = []
         seen_entities: set[str] = set()
-        for raw in widgets or ():
+        for raw in page_types or ():
             if not isinstance(raw, dict):
                 continue
             w_entities = list(raw.get("entities", ()))
@@ -823,7 +823,7 @@ class Panel:
             spec = {
                 "path": str(raw.get("path", "")),
                 "title": str(raw.get("title", "")),
-                "widget": str(raw.get("widget", "")),
+                "page_type": str(raw.get("page_type", "")),
                 "config": copy.deepcopy(raw.get("config", {})),
                 "entities": w_entities,
                 "entities_set": frozenset(w_entities),
@@ -834,19 +834,19 @@ class Panel:
                 "has_manifest": bool(raw.get("has_manifest", False)),
             }
             specs.append(spec)
-            if spec["widget"] and spec["js"]:
-                scripts[spec["widget"]] = spec["js"]
+            if spec["page_type"] and spec["js"]:
+                scripts[spec["page_type"]] = spec["js"]
             for eid in w_entities:
                 if eid not in seen_entities:
                     seen_entities.add(eid)
                     entities.append(eid)
-        self._widget_specs = specs
-        self._widget_views = copy.deepcopy(list(widget_views)) if widget_views else []
-        self._widget_scripts = scripts
-        self._widget_scripts_rev = next(_WIDGET_LOAD_SEQ)
-        self._widget_css = widget_css if isinstance(widget_css, str) else ""
-        self._widget_entities = entities
-        self._widget_entities_set = frozenset(entities)
+        self._page_type_specs = specs
+        self._custom_pages = copy.deepcopy(list(custom_pages)) if custom_pages else []
+        self._page_type_scripts = scripts
+        self._page_type_scripts_rev = next(_PAGE_TYPE_LOAD_SEQ)
+        self._page_type_css = page_type_css if isinstance(page_type_css, str) else ""
+        self._page_type_entities = entities
+        self._page_type_entities_set = frozenset(entities)
 
     @property
     def settings(self) -> dict[str, Any]:
@@ -908,13 +908,13 @@ class Panel:
         if self.entities:
             self._unsub_states = async_track_state_change_event(self.hass, self.entities, self._async_state_changed)
 
-    def _subscribe_widget_states(self) -> None:
-        if self._unsub_widget_states:
-            self._unsub_widget_states()
-            self._unsub_widget_states = None
-        if self._widget_entities and self._started:
-            self._unsub_widget_states = async_track_state_change_event(
-                self.hass, self._widget_entities, self._async_widget_state_changed
+    def _subscribe_page_type_states(self) -> None:
+        if self._unsub_page_type_states:
+            self._unsub_page_type_states()
+            self._unsub_page_type_states = None
+        if self._page_type_entities and self._started:
+            self._unsub_page_type_states = async_track_state_change_event(
+                self.hass, self._page_type_entities, self._async_page_type_state_changed
             )
 
     def _subscribe_condition_states(self) -> None:
@@ -1063,10 +1063,10 @@ class Panel:
 
     @callback
     def async_start(self) -> CALLBACK_TYPE:
-        """Follow panel entities, widget entities, dashboard updates, wake sensor, sun, date and trends."""
+        """Follow panel entities, page type entities, dashboard updates, wake sensor, sun, date and trends."""
         self._started = True
         self._subscribe_states()
-        self._subscribe_widget_states()
+        self._subscribe_page_type_states()
         self._subscribe_condition_states()
         self._subscribe_lovelace()
         self._subscribe_wake()
@@ -1086,9 +1086,9 @@ class Panel:
             if self._unsub_states:
                 self._unsub_states()
                 self._unsub_states = None
-            if self._unsub_widget_states:
-                self._unsub_widget_states()
-                self._unsub_widget_states = None
+            if self._unsub_page_type_states:
+                self._unsub_page_type_states()
+                self._unsub_page_type_states = None
             if self._unsub_condition_states:
                 self._unsub_condition_states()
                 self._unsub_condition_states = None
@@ -1140,15 +1140,15 @@ class Panel:
         )
 
     @callback
-    def _async_widget_state_changed(self, event: Event[EventStateChangedData]) -> None:
+    def _async_page_type_state_changed(self, event: Event[EventStateChangedData]) -> None:
         entity_id = event.data["entity_id"]
-        if entity_id not in self._widget_entities_set:
+        if entity_id not in self._page_type_entities_set:
             return
         self._broadcast(
             {
-                "type": "widget_state",
+                "type": "page_type_state",
                 "entity": entity_id,
-                "state": describe_widget_state(event.data["new_state"]),
+                "state": describe_page_type_state(event.data["new_state"]),
             }
         )
 
@@ -1217,13 +1217,13 @@ class Panel:
         self._broadcast({"type": "wake"})
 
     def _merged_views(self, base_views: list[dict[str, Any]], tiles: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Combine compiled/layout views with enabled overlay widget views."""
+        """Combine compiled/layout views with enabled overlay page type views."""
         views = copy.deepcopy(base_views) if base_views else []
-        if not self._widget_views:
+        if not self._custom_pages:
             return views
         if not views and tiles:
-            widget_paths = {str(wv.get("path", "")).strip().lower() for wv in self._widget_views}
-            default_path = "panel" if "home" in widget_paths else "home"
+            page_type_paths = {str(wv.get("path", "")).strip().lower() for wv in self._custom_pages}
+            default_path = "panel" if "home" in page_type_paths else "home"
             views.append(
                 {
                     "path": default_path,
@@ -1237,11 +1237,11 @@ class Panel:
                 }
             )
         seen_paths = {str(v.get("path", "")).strip().lower() for v in views if isinstance(v, dict)}
-        for wv in self._widget_views:
+        for wv in self._custom_pages:
             entry = copy.deepcopy(wv)
             path_key = str(entry.get("path", "")).strip().lower()
             if path_key in seen_paths:
-                entry["path"] = f"{entry['path']}-widget"
+                entry["path"] = f"{entry['path']}-page_type"
                 path_key = entry["path"].lower()
             seen_paths.add(path_key)
             views.append(entry)
@@ -1287,15 +1287,15 @@ class Panel:
             payload["trends"] = dict(self._trends)
         if self._custom_css:
             payload["custom_css"] = self._custom_css
-        if self._widget_scripts:
-            payload["widget_urls"] = {
-                name: async_signed(self.hass, f"/flyscreen/widgets/{name}.js") for name in self._widget_scripts
+        if self._page_type_scripts:
+            payload["page_type_urls"] = {
+                name: async_signed(self.hass, f"/flyscreen/page_types/{name}.js") for name in self._page_type_scripts
             }
-        if self._widget_entities:
-            payload["widget_states"] = self._widget_states()
-        widget_css = "\n".join(css for css in (self._widget_css, character_css) if css)
-        if widget_css:
-            payload["widget_css"] = widget_css
+        if self._page_type_entities:
+            payload["page_type_states"] = self._page_type_states()
+        page_type_css = "\n".join(css for css in (self._page_type_css, character_css) if css)
+        if page_type_css:
+            payload["page_type_css"] = page_type_css
         return payload
 
     @callback
@@ -1323,13 +1323,13 @@ class Panel:
             for entity in self.entities
         }
 
-    def _widget_states(self) -> dict[str, Any]:
+    def _page_type_states(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
         total_bytes = 2
-        for entity in self._widget_entities:
-            described = describe_widget_state(self.hass.states.get(entity))
+        for entity in self._page_type_entities:
+            described = describe_page_type_state(self.hass.states.get(entity))
             encoded = json.dumps({entity: described}, separators=(",", ":")).encode("utf-8")
-            if total_bytes + len(encoded) <= MAX_WIDGET_STATES_TOTAL_BYTES:
+            if total_bytes + len(encoded) <= MAX_PAGE_TYPE_STATES_TOTAL_BYTES:
                 out[entity] = described
                 total_bytes += len(encoded)
             else:
@@ -1503,12 +1503,12 @@ class Panel:
         self._overlay_warnings = list(overlay_result["warnings"])
         self._matched_rules = list(matched_rules)
         self._unmatched_rules = list(unmatched_rules)
-        self._apply_widgets_state(
-            overlay_result.get("widgets"),
-            overlay_result.get("widget_views"),
-            overlay_result.get("widget_css", ""),
+        self._apply_page_types_state(
+            overlay_result.get("page_types"),
+            overlay_result.get("custom_pages"),
+            overlay_result.get("page_type_css", ""),
         )
-        self._subscribe_widget_states()
+        self._subscribe_page_type_states()
 
     @callback
     def _async_apply_compiled(
@@ -1712,7 +1712,7 @@ class Panel:
         return warnings
 
     def inspect_data(self) -> dict[str, Any]:
-        """Return compiled layout YAML, allowlist, condition entities, overlay rules, widgets, and diagnostics."""
+        """Return compiled layout YAML, allowlist, condition entities, overlay rules, page types, and diagnostics."""
         compiled = self._current_compiled_snapshot()
         diagnostics = _merge_warnings(_copy_diagnostics(self._diagnostics), self._sparkline_warnings())
         compiled["diagnostics"] = diagnostics
@@ -1726,9 +1726,9 @@ class Panel:
             "matched_rules": list(self._matched_rules),
             "unmatched_rules": list(self._unmatched_rules),
             "has_custom_css": bool(self._custom_css),
-            "widgets": [
+            "page_types": [
                 {
-                    "widget": spec["widget"],
+                    "page_type": spec["page_type"],
                     "path": spec["path"],
                     "title": spec["title"],
                     "entities": list(spec["entities"]),
@@ -1736,10 +1736,10 @@ class Panel:
                     "has_css": bool(spec["css"]),
                     "has_manifest": bool(spec["has_manifest"]),
                 }
-                for spec in self._widget_specs
+                for spec in self._page_type_specs
             ],
-            "widget_entities": list(self._widget_entities),
-            "has_widget_css": bool(self._widget_css),
+            "page_type_entities": list(self._page_type_entities),
+            "has_page_type_css": bool(self._page_type_css),
         }
 
     def export_recipe_data(self) -> dict[str, Any]:
@@ -1751,7 +1751,7 @@ class Panel:
         )
 
     async def async_reload_overlay(self) -> bool:
-        """Reload overlay YAML, custom CSS and drop-in widgets for this panel and push live.
+        """Reload overlay YAML, custom CSS and drop-in page types for this panel and push live.
 
         Works for both dashboard-bound panels and unbound fallback panels.
         """
@@ -1995,31 +1995,31 @@ class Panel:
             return False
         return True
 
-    async def async_widget_call(
+    async def async_page_type_call(
         self,
-        widget: str,
+        page_type: str,
         domain: str,
         service: str,
         data: dict[str, Any] | None = None,
         *,
         context: Context | None = None,
     ) -> bool:
-        """Execute a widget service call strictly bounded by the widget's effective allowlist."""
-        if not isinstance(widget, str) or not WIDGET_NAME_RE.fullmatch(widget):
+        """Execute a page type service call strictly bounded by the page type's effective allowlist."""
+        if not isinstance(page_type, str) or not PAGE_TYPE_NAME_RE.fullmatch(page_type):
             return False
-        if not isinstance(domain, str) or not _WIDGET_DOMAIN_SERVICE_RE.fullmatch(domain):
+        if not isinstance(domain, str) or not _PAGE_TYPE_DOMAIN_SERVICE_RE.fullmatch(domain):
             return False
-        if not isinstance(service, str) or not _WIDGET_DOMAIN_SERVICE_RE.fullmatch(service):
+        if not isinstance(service, str) or not _PAGE_TYPE_DOMAIN_SERVICE_RE.fullmatch(service):
             return False
 
-        target_entities, clean_data = extract_widget_call_entities(data)
+        target_entities, clean_data = extract_page_type_call_entities(data)
         if target_entities is None or clean_data is None:
             return False
 
         full_service = f"{domain}.{service}"
         permitted = False
-        for spec in self._widget_specs:
-            if spec["widget"] != widget:
+        for spec in self._page_type_specs:
+            if spec["page_type"] != page_type:
                 continue
             if full_service not in spec["services_set"]:
                 continue
@@ -2039,9 +2039,9 @@ class Panel:
             )
         except (HomeAssistantError, vol.Invalid) as err:
             _LOGGER.warning(
-                "Panel %s widget %r could not call %s.%s: %s",
+                "Panel %s page type %r could not call %s.%s: %s",
                 self.entry.title,
-                widget,
+                page_type,
                 domain,
                 service,
                 err,

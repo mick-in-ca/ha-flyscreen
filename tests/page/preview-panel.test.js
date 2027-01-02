@@ -28,11 +28,11 @@ afterEach(() => {
   }
 });
 
-test('preview panel reloads open widget on tab revisit, clears deleted widget, and fills snippet from manifest', async () => {
+test('preview panel reloads open page type on tab revisit, clears deleted page type, and fills snippet from manifest', async () => {
   const win = bootPreview();
   const el = win.document.createElement('flyscreen-preview-panel');
 
-  let widgetState = {
+  let pageTypeState = {
     exists: true,
     css: '.box { color: #fff; }',
     manifest: '{"entities":["sensor.living_room_temperature","sensor.living_room_temperature"],"services":["light.toggle"]}',
@@ -72,19 +72,19 @@ test('preview panel reloads open widget on tab revisit, clears deleted widget, a
         };
       }
       if (msg.type === 'flyscreen/dashboards') return { dashboards: [] };
-      if (msg.type === 'flyscreen/list_widgets') {
+      if (msg.type === 'flyscreen/list_page_types') {
         return {
-          widgets: widgetState.exists
-            ? [{ name: 'room-summary', js_bytes: 120, has_css: Boolean(widgetState.css), has_manifest: true }]
+          page_types: pageTypeState.exists
+            ? [{ name: 'room-summary', js_bytes: 120, has_css: Boolean(pageTypeState.css), has_manifest: true }]
             : [],
         };
       }
-      if (msg.type === 'flyscreen/get_widget') {
+      if (msg.type === 'flyscreen/get_page_type') {
         return {
           name: 'room-summary',
-          js: "window.Flyscreen.registerWidget('room-summary', {});",
-          css: widgetState.css,
-          manifest: widgetState.manifest,
+          js: "window.Flyscreen.registerPageType('room-summary', {});",
+          css: pageTypeState.css,
+          manifest: pageTypeState.manifest,
         };
       }
       return {};
@@ -98,27 +98,27 @@ test('preview panel reloads open widget on tab revisit, clears deleted widget, a
   assert.deepEqual({ ...merged['scene.movie_night'] }, { state: 'ready' });
   assert.deepEqual({ ...merged['scene.broken'] }, { state: 'unavailable' });
 
-  // Open Widgets tab and select room-summary.
-  el.shadowRoot.getElementById('mode-widgets').click();
+  // Open Page types tab and select room-summary.
+  el.shadowRoot.getElementById('mode-page_types').click();
   await new Promise((resolve) => { setTimeout(resolve, 10); });
-  el.shadowRoot.querySelector('#widgets-list button').click();
+  el.shadowRoot.querySelector('#page-types-list button').click();
   await new Promise((resolve) => { setTimeout(resolve, 10); });
 
-  const cssInput = el.shadowRoot.getElementById('widget-css-input');
-  const manifestInput = el.shadowRoot.getElementById('widget-manifest-input');
-  const snippet = el.shadowRoot.getElementById('widget-snippet');
+  const cssInput = el.shadowRoot.getElementById('page-type-css-input');
+  const manifestInput = el.shadowRoot.getElementById('page-type-manifest-input');
+  const snippet = el.shadowRoot.getElementById('page-type-snippet');
   assert.equal(cssInput.value, '.box { color: #fff; }');
   assert.equal(snippet.textContent.match(/sensor\.living_room_temperature/g)?.length, 1);
   assert.match(snippet.textContent, /- light\.toggle/);
 
-  // Simulate external ha-mcp edit removing CSS and updating manifest, then revisit Widgets tab.
-  widgetState.css = '';
-  widgetState.manifest = '{"entities":["sensor.living_room_humidity"],"services":[]}';
+  // Simulate external ha-mcp edit removing CSS and updating manifest, then revisit Page types tab.
+  pageTypeState.css = '';
+  pageTypeState.manifest = '{"entities":["sensor.living_room_humidity"],"services":[]}';
   el.shadowRoot.getElementById('mode-preview').click();
-  el.shadowRoot.getElementById('mode-widgets').click();
+  el.shadowRoot.getElementById('mode-page_types').click();
   await new Promise((resolve) => { setTimeout(resolve, 10); });
 
-  assert.equal(cssInput.value, '', 'reopening Widgets tab reloads cleared CSS from disk');
+  assert.equal(cssInput.value, '', 'reopening PageTypes tab reloads cleared CSS from disk');
   assert.match(snippet.textContent, /- sensor\.living_room_humidity/);
   assert.match(snippet.textContent, /services: \[\]/);
 
@@ -126,7 +126,7 @@ test('preview panel reloads open widget on tab revisit, clears deleted widget, a
   cssInput.value = '.draft { color: #0f0; }';
   cssInput.dispatchEvent(new win.Event('input'));
   el.shadowRoot.getElementById('mode-preview').click();
-  el.shadowRoot.getElementById('mode-widgets').click();
+  el.shadowRoot.getElementById('mode-page_types').click();
   await new Promise((resolve) => { setTimeout(resolve, 10); });
   assert.equal(cssInput.value, '.draft { color: #0f0; }');
 
@@ -135,29 +135,29 @@ test('preview panel reloads open widget on tab revisit, clears deleted widget, a
   manifestInput.dispatchEvent(new win.Event('input'));
   assert.match(snippet.textContent, /entities: \[\]/);
 
-  // External deletion clears open non-dirty widget on tab revisit.
-  el._widgetDirty = false;
-  widgetState.exists = false;
-  el.shadowRoot.getElementById('mode-widgets').click();
+  // External deletion clears open non-dirty page type on tab revisit.
+  el._pageTypeDirty = false;
+  pageTypeState.exists = false;
+  el.shadowRoot.getElementById('mode-page_types').click();
   await new Promise((resolve) => { setTimeout(resolve, 10); });
-  assert.equal(el.shadowRoot.getElementById('widget-name-input').value, '');
+  assert.equal(el.shadowRoot.getElementById('page-type-name-input').value, '');
   assert.equal(cssInput.value, '');
 
-  // Delete-race: if get_widget returns widget_not_found for the selected widget, form clears too.
-  el._widgetSelected = 'room-summary';
-  el.shadowRoot.getElementById('widget-name-input').value = 'room-summary';
+  // Delete-race: if get_page_type returns page_type_not_found for the selected page type, form clears too.
+  el._pageTypeSelected = 'room-summary';
+  el.shadowRoot.getElementById('page-type-name-input').value = 'room-summary';
   cssInput.value = '.stale {}';
   const origCallWS = el._hass.callWS;
   el._hass.callWS = async (msg) => {
-    if (msg.type === 'flyscreen/get_widget') {
-      const err = new Error('Widget not found');
-      err.code = 'widget_not_found';
+    if (msg.type === 'flyscreen/get_page_type') {
+      const err = new Error('Page type not found');
+      err.code = 'page_type_not_found';
       throw err;
     }
     return origCallWS(msg);
   };
-  await el._selectWidget('room-summary');
-  assert.equal(el._widgetSelected, '');
+  await el._selectPageType('room-summary');
+  assert.equal(el._pageTypeSelected, '');
   assert.equal(cssInput.value, '');
 });
 
@@ -431,8 +431,8 @@ test('flyscreen page lists pages and links to where Home Assistant keeps setting
       tiles: [],
       views: [
         { path: 'home', title: 'Home' },
-        { path: 'jobs', title: 'Jobs', widget: 'star-chart' },
-        { path: 'yaml', title: 'Hand written', widget: 'clock' },
+        { path: 'jobs', title: 'Jobs', page_type: 'star-chart' },
+        { path: 'yaml', title: 'Hand written', page_type: 'clock' },
       ],
     },
     settings: {},
@@ -444,7 +444,7 @@ test('flyscreen page lists pages and links to where Home Assistant keeps setting
     callWS: async (msg) => {
       if (msg.type === 'flyscreen/panels') return { panels: [panel] };
       if (msg.type === 'flyscreen/dashboards') return { dashboards: [{ url_path: 'wall-panel', title: 'Wall Panel' }] };
-      if (msg.type.startsWith('flyscreen/list')) return { packs: [], widgets: [], themes: [] };
+      if (msg.type.startsWith('flyscreen/list')) return { packs: [], page_types: [], themes: [] };
       if (msg.type === 'flyscreen/inspect') return { diagnostics: {}, allowlist: {} };
       return panel;
     },

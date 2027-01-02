@@ -12,6 +12,7 @@ from homeassistant.loader import async_get_integration
 
 from .compiler import async_load_lovelace_dashboard, compile_lovelace_dashboard
 from .const import CONF_DASHBOARD, DEFAULT_THEME, DOMAIN
+from .custom_pages import subentry_custom_pages
 from .http import async_serve_page
 from .layout import async_load_layout
 from .overlay import apply_overlay, async_load_overlay
@@ -27,7 +28,6 @@ from .panel import (
 from .preview import async_remove_sidebar_panel, async_setup_preview, async_sync_sidebar_panel
 from .services import async_setup_services
 from .themes import async_load_theme_catalog
-from .widget_pages import subentry_widget_views
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,9 +87,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
     overlay_path = overlay_result["path"]
     custom_css = overlay_result["custom_css"]
     overlay_warnings = list(overlay_result["warnings"])
-    widgets = list(overlay_result.get("widgets", ()))
-    widget_views = list(overlay_result.get("widget_views", ()))
-    widget_css = str(overlay_result.get("widget_css", ""))
+    page_types = list(overlay_result.get("page_types", ()))
+    custom_pages = list(overlay_result.get("custom_pages", ()))
+    page_type_css = str(overlay_result.get("page_type_css", ""))
     eff_overlay = effective_overlay_for_entry(entry, raw_overlay, theme_catalog)
     explicit_theme = explicit_entry_theme(entry, theme_catalog)
     matched_rules: list[str] = []
@@ -146,21 +146,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: FlyscreenConfigEntry) ->
         overlay_warnings=overlay_warnings,
         matched_rules=matched_rules,
         unmatched_rules=unmatched_rules,
-        widgets=widgets,
-        widget_views=widget_views,
-        widget_css=widget_css,
+        page_types=page_types,
+        custom_pages=custom_pages,
+        page_type_css=page_type_css,
         theme_catalog=theme_catalog,
     )
     await panel.async_load_packs()
     entry.runtime_data = panel
     entry.async_on_unload(panel.async_start())
-    pages = subentry_widget_views(entry)
+    pages = subentry_custom_pages(entry)
 
     async def _async_entry_updated(hass: HomeAssistant, entry: FlyscreenConfigEntry) -> None:
-        """Redraw the panel when a widget page is added, changed or removed."""
+        """Redraw the panel when a custom page is added, changed or removed."""
         nonlocal pages
         # Settings changes update the entry too, and the panel already pushes those itself.
-        if (now := subentry_widget_views(entry)) != pages:
+        if (now := subentry_custom_pages(entry)) != pages:
             pages = now
             await panel.async_reload_overlay()
 

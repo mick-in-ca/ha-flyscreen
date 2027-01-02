@@ -18,11 +18,11 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from .const import CONF_KEY_HASH, CONF_LIGHT, DATA_PAIRING, DOMAIN, SUBENTRY_WIDGET_PAGE
+from .const import CONF_KEY_HASH, CONF_LIGHT, DATA_PAIRING, DOMAIN, SUBENTRY_CUSTOM_PAGE
+from .custom_pages import CustomPageFlow
 from .http import async_serve_page
 from .makers import MakerFlow
 from .pairing import PairingError, async_pair, hash_key
-from .widget_pages import WidgetPageFlow
 
 _PANEL_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 
@@ -63,8 +63,8 @@ class FlyscreenConfigFlow(ConfigFlow, domain=DOMAIN):
     @classmethod
     @callback
     def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict[str, type[ConfigSubentryFlow]]:
-        """Offer "Add widget page" on each panel."""
-        return {SUBENTRY_WIDGET_PAGE: WidgetPageFlow}
+        """Offer "Add page" on each panel."""
+        return {SUBENTRY_CUSTOM_PAGE: CustomPageFlow}
 
     async def async_step_zeroconf(self, discovery_info: ZeroconfServiceInfo) -> ConfigFlowResult:
         """Handle a panel discovered over Zeroconf on the local network."""

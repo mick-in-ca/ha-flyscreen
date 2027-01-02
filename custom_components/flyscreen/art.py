@@ -1,7 +1,7 @@
 """Uploaded raster artwork under /config/flyscreen/art/<pack>/<slot>.<ext>.
 
-A pack key is <kind>-<id> (theme-comic, character-ninja, occasion-xmas, widget-star-chart).
-CSS refers to a slot as url("art:<slot>"); widgets read api.art.<slot>.
+A pack key is <kind>-<id> (theme-comic, character-ninja, occasion-xmas, page-type-star-chart).
+CSS refers to a slot as url("art:<slot>"); page types read api.art.<slot>.
 """
 
 import base64
@@ -14,12 +14,12 @@ from typing import Any
 import voluptuous as vol
 
 from .const import MAX_ART_BYTES
-from .overlay import WIDGET_NAME_RE, _atomic_write_text, _safe_unlink, list_installed_widgets_sync
+from .overlay import PAGE_TYPE_NAME_RE, _atomic_write_text, _safe_unlink, list_installed_page_types_sync
 from .packs import KINDS, is_valid_pack_id, load_catalog, resolve_dir_for_read, resolve_dir_for_write
 from .themes import load_theme_catalog_sync
 
 ART_TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
-_PACK_KEY_RE = re.compile(r"^(?:theme|character|occasion|widget)-[a-z0-9][a-z0-9_-]{0,63}$")
+_PACK_KEY_RE = re.compile(r"^(?:theme|character|occasion|page_type)-[a-z0-9][a-z0-9_-]{0,63}$")
 _ART_URL_RE = re.compile(r"""url\(\s*(["']?)art:([a-z0-9_-]+)\1\s*\)""")
 _CSS_PIECE_RE = re.compile(r"""/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{};]|[^{};"'/]+|.""", re.DOTALL)
 
@@ -38,7 +38,7 @@ def _sniff(data: bytes) -> str | None:
 def _check_names(pack: str, slot: str) -> None:
     """Refuse a pack key or slot that could not be a safe path. Raises vol.Invalid."""
     if not _PACK_KEY_RE.fullmatch(pack):
-        raise vol.Invalid("pack must be theme-, character-, occasion- or widget- followed by its ID")
+        raise vol.Invalid("pack must be theme-, character-, occasion- or page-type- followed by its ID")
     if not is_valid_pack_id(slot):
         raise vol.Invalid("slot must be a lowercase slug")
 
@@ -124,9 +124,9 @@ def list_art(base_dir: Path) -> list[dict[str, Any]]:
     for kind in KINDS.values():
         owners += [(f"{kind.name}-{key}", item) for key, item in sorted(load_catalog(base_dir, kind).items())]
     owners += [
-        (f"widget-{item['name']}", item["manifest"])
-        for item in list_installed_widgets_sync(base_dir)
-        if item["manifest"] and WIDGET_NAME_RE.fullmatch(item["name"])
+        (f"page-type-{item['name']}", item["manifest"])
+        for item in list_installed_page_types_sync(base_dir)
+        if item["manifest"] and PAGE_TYPE_NAME_RE.fullmatch(item["name"])
     ]
     images = scan_art(base_dir)
     return [

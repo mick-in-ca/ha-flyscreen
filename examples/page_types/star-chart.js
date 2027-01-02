@@ -1,9 +1,9 @@
 /*
- * Example widget: a chore list that takes its look from the panel theme (fs-* classes)
+ * Example page_type: a chore list that takes its look from the panel theme (fs-* classes)
  * and its identity from the view's character (api.character). A character's uploaded pose art
  * (cast-ready, cast-action, cast-victory, cast-sleep, flyby) shows when present (api.art).
  *
- * Widget config:
+ * Page type config:
  *   name: Kid's display name
  *   character: a character ID, such as ninja or dollhouse
  *   items: [{ entity: input_boolean.make_bed, label: Make bed }]
@@ -32,7 +32,7 @@
     document.body.appendChild(img);
   }
 
-  window.Flyscreen.registerWidget('star-chart', {
+  window.Flyscreen.registerPageType('star-chart', {
     mount: function (container, config, api) {
       var items = (config && config.items) || [];
       var card = el('div', 'star-chart fs-card');

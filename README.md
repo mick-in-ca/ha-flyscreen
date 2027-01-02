@@ -7,7 +7,7 @@ The tablet only displays and gets tapped. After installing the app once, everyth
 - Shows a Home Assistant dashboard you build with HA's own editor, restyled for a wall tablet.
 - Runs on Android 6 and later.
 - Themes, characters for kids' screens, seasonal decorations and your own artwork.
-- Optional custom widgets for screens a dashboard cannot express (see the [example](examples/README.md)).
+- Optional custom page types for screens a dashboard cannot express (see the [example](examples/README.md)).
 
 Early work: there are no releases yet, and the Android app is a test-only debug build.
 
@@ -49,7 +49,7 @@ A fake panel lets you work on screens with `just dev` and no hardware.
 1. Run `just dev`, and in a second terminal `just fake-panel`.
 2. At http://localhost:8123, go to **Settings → Devices & services → Add integration → Flyscreen**. Enter `127.0.0.1` and any six digits.
 3. Stop the fake panel with Ctrl-C. It is only needed for pairing.
-4. Open **Flyscreen** in the sidebar to preview the panel and pick its pages. Settings such as theme and brightness are on its device page; widget pages are added on the integration page, and its **Configure** button makes themes and characters.
+4. Open **Flyscreen** in the sidebar to preview the panel and pick its pages. Settings such as theme and brightness are on its device page; custom pages are added on the integration page, and its **Configure** button makes themes and characters.
 
 The panel shows as disconnected, which is expected. For a second panel, run `just fake-panel dev-panel-0002`. A panel's ID also names its overlay and layout files in `dev/config/flyscreen/`. The fake panel answers on your own machine only, so it cannot pair with a Home Assistant elsewhere, including one in a container.
 

@@ -1,4 +1,4 @@
-"""Pure overlay YAML loader, CSS validator, widget loader, rule applier, and recipe exporter."""
+"""Pure overlay YAML loader, CSS validator, page type loader, rule applier, and recipe exporter."""
 
 import copy
 import json
@@ -22,18 +22,18 @@ from .const import (
     DEFAULT_THEME,
     GROUP_LAYOUTS,
     MAX_CUSTOM_CSS_BYTES,
-    MAX_WIDGET_CONFIG_BYTES,
-    MAX_WIDGET_CSS_BYTES,
-    MAX_WIDGET_ENTITIES,
-    MAX_WIDGET_JS_BYTES,
-    MAX_WIDGET_MANIFEST_BYTES,
-    MAX_WIDGET_SERVICES,
-    MAX_WIDGET_SETTINGS,
-    MAX_WIDGET_VIEWS,
+    MAX_CUSTOM_PAGES,
+    MAX_PAGE_TYPE_CONFIG_BYTES,
+    MAX_PAGE_TYPE_CSS_BYTES,
+    MAX_PAGE_TYPE_ENTITIES,
+    MAX_PAGE_TYPE_JS_BYTES,
+    MAX_PAGE_TYPE_MANIFEST_BYTES,
+    MAX_PAGE_TYPE_SERVICES,
+    MAX_PAGE_TYPE_SETTINGS,
+    PAGE_TYPE_SETTING_TYPES,
+    PAGE_TYPES_DIR,
     SPARKLINE_TYPES,
     TILE_STYLES,
-    WIDGET_SETTING_TYPES,
-    WIDGETS_DIR,
 )
 from .layout import LAYOUT_DIR, LAYOUT_SCHEMA, VIEW_SCHEMA
 
@@ -41,10 +41,10 @@ _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_OVERLAY_FILE = "overlay.yaml"
 MAX_OVERLAY_YAML_BYTES = 64 * 1024
-MAX_WIDGET_CONFIG_DEPTH = 6
+MAX_PAGE_TYPE_CONFIG_DEPTH = 6
 OVERLAY_SPARKLINE_VALUES = (*SPARKLINE_TYPES, "none")
 
-WIDGET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+PAGE_TYPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SERVICE_NAME_RE = re.compile(r"^[a-z0-9_]{1,64}\.[a-z0-9_]{1,64}$")
 _PERSONAL_SERVICE_DOMAINS = frozenset({"script", "notify"})
 _UNIQUE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -69,8 +69,8 @@ _CSS_CHROME44_CHECKS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-class WidgetSourceError(ValueError):
-    """Raised when reading a drop-in widget fails due to invalid name or missing files."""
+class PageTypeSourceError(ValueError):
+    """Raised when reading a drop-in page type fails due to invalid name or missing files."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -166,10 +166,10 @@ ENTITY_RULE_SCHEMA = vol.Schema(
 )
 
 
-def _valid_widget_name(value: Any) -> str:
-    """Validate a safe lowercase widget identifier (no path separators or traversal)."""
-    if not isinstance(value, str) or not WIDGET_NAME_RE.fullmatch(value):
-        raise vol.Invalid("widget name must match ^[a-z0-9][a-z0-9_-]{0,63}$")
+def _valid_page_type_name(value: Any) -> str:
+    """Validate a safe lowercase page type identifier (no path separators or traversal)."""
+    if not isinstance(value, str) or not PAGE_TYPE_NAME_RE.fullmatch(value):
+        raise vol.Invalid("page_type name must match ^[a-z0-9][a-z0-9_-]{0,63}$")
     return value
 
 
@@ -182,8 +182,8 @@ def _valid_service_name(value: Any) -> str:
 
 def _validate_json_value(value: Any, *, depth: int = 0) -> None:
     """Ensure a value is strictly JSON-safe with bounded nesting depth."""
-    if depth > MAX_WIDGET_CONFIG_DEPTH:
-        raise vol.Invalid(f"nesting depth exceeds maximum of {MAX_WIDGET_CONFIG_DEPTH}")
+    if depth > MAX_PAGE_TYPE_CONFIG_DEPTH:
+        raise vol.Invalid(f"nesting depth exceeds maximum of {MAX_PAGE_TYPE_CONFIG_DEPTH}")
     if value is None or isinstance(value, (bool, int, str)):
         return
     if isinstance(value, float):
@@ -203,17 +203,17 @@ def _validate_json_value(value: Any, *, depth: int = 0) -> None:
     raise vol.Invalid(f"unsupported value type {type(value).__name__}")
 
 
-def _valid_widget_config(value: Any) -> dict[str, Any]:
-    """Validate a JSON-safe widget config dictionary within the byte cap."""
+def _valid_page_type_config(value: Any) -> dict[str, Any]:
+    """Validate a JSON-safe page type config dictionary within the byte cap."""
     if not isinstance(value, dict):
-        raise vol.Invalid("widget config must be a mapping")
+        raise vol.Invalid("page_type config must be a mapping")
     _validate_json_value(value, depth=0)
     try:
         encoded = json.dumps(value, allow_nan=False, separators=(",", ":")).encode("utf-8")
     except (TypeError, ValueError) as err:
-        raise vol.Invalid(f"widget config must be JSON-serializable: {err}") from err
-    if len(encoded) > MAX_WIDGET_CONFIG_BYTES:
-        raise vol.Invalid(f"widget config exceeds maximum size of {MAX_WIDGET_CONFIG_BYTES} bytes")
+        raise vol.Invalid(f"page type config must be JSON-serializable: {err}") from err
+    if len(encoded) > MAX_PAGE_TYPE_CONFIG_BYTES:
+        raise vol.Invalid(f"page type config exceeds maximum size of {MAX_PAGE_TYPE_CONFIG_BYTES} bytes")
     return copy.deepcopy(value)
 
 
@@ -228,27 +228,27 @@ def _dedupe_preserve_order(items: list[str]) -> list[str]:
     return out
 
 
-WIDGET_ALLOW_SCHEMA = vol.Schema(
+PAGE_TYPE_ALLOW_SCHEMA = vol.Schema(
     {
         vol.Optional("entities", default=list): vol.All(
             [cv.entity_id],
-            vol.Length(max=MAX_WIDGET_ENTITIES),
+            vol.Length(max=MAX_PAGE_TYPE_ENTITIES),
         ),
         vol.Optional("services", default=list): vol.All(
             [_valid_service_name],
-            vol.Length(max=MAX_WIDGET_SERVICES),
+            vol.Length(max=MAX_PAGE_TYPE_SERVICES),
         ),
     },
     extra=vol.PREVENT_EXTRA,
 )
 
-WIDGET_VIEW_SCHEMA = vol.Schema(
+CUSTOM_PAGE_SCHEMA = vol.Schema(
     {
         vol.Required("path"): _clean_text(64),
         vol.Required("title"): _clean_text(80),
-        vol.Required("widget"): _valid_widget_name,
-        vol.Optional("config", default=dict): _valid_widget_config,
-        vol.Optional("allow", default=lambda: {"entities": [], "services": []}): WIDGET_ALLOW_SCHEMA,
+        vol.Required("page_type"): _valid_page_type_name,
+        vol.Optional("config", default=dict): _valid_page_type_config,
+        vol.Optional("allow", default=lambda: {"entities": [], "services": []}): PAGE_TYPE_ALLOW_SCHEMA,
     },
     extra=vol.PREVENT_EXTRA,
 )
@@ -260,9 +260,9 @@ def _art_slots(value: Any) -> list[dict[str, Any]]:
     return unique_art_slots(value)
 
 
-def _widget_setting(value: Any) -> dict[str, Any]:
-    """Validate one form field a widget declares; only `select` takes options, and it needs them."""
-    setting = _WIDGET_SETTING_SCHEMA(value)
+def _page_type_setting(value: Any) -> dict[str, Any]:
+    """Validate one form field a page type declares; only `select` takes options, and it needs them."""
+    setting = _PAGE_TYPE_SETTING_SCHEMA(value)
     if (setting["type"] == "select") != bool(setting.get("options")):
         raise vol.Invalid("options are required for select settings and not allowed otherwise")
     values = [option["value"] for option in setting.get("options", [])]
@@ -271,11 +271,11 @@ def _widget_setting(value: Any) -> dict[str, Any]:
     return setting
 
 
-def _widget_settings(value: Any) -> list[dict[str, Any]]:
+def _page_type_settings(value: Any) -> list[dict[str, Any]]:
     """Validate the form fields, whose keys must differ because each writes one config key."""
-    if not isinstance(value, list) or len(value) > MAX_WIDGET_SETTINGS:
-        raise vol.Invalid(f"settings must be a list of at most {MAX_WIDGET_SETTINGS}")
-    settings = [_widget_setting(item) for item in value]
+    if not isinstance(value, list) or len(value) > MAX_PAGE_TYPE_SETTINGS:
+        raise vol.Invalid(f"settings must be a list of at most {MAX_PAGE_TYPE_SETTINGS}")
+    settings = [_page_type_setting(item) for item in value]
     for field in ("key", "label"):
         # Labels name the fields of Home Assistant's form, so they must differ too.
         if len({setting[field] for setting in settings}) != len(settings):
@@ -285,10 +285,10 @@ def _widget_settings(value: Any) -> list[dict[str, Any]]:
     return settings
 
 
-_WIDGET_SETTING_SCHEMA = vol.Schema(
+_PAGE_TYPE_SETTING_SCHEMA = vol.Schema(
     {
         vol.Required("key"): vol.Match(r"^[a-z][a-z0-9_]{0,31}$"),
-        vol.Required("type"): vol.In(WIDGET_SETTING_TYPES),
+        vol.Required("type"): vol.In(PAGE_TYPE_SETTING_TYPES),
         vol.Required("label"): _clean_text(80),
         vol.Optional("options"): vol.All(
             [{vol.Required("value"): _clean_text(64), vol.Required("label"): _clean_text(80)}],
@@ -302,20 +302,20 @@ _WIDGET_SETTING_SCHEMA = vol.Schema(
 def _entities_or_toggles(manifest: dict[str, Any]) -> dict[str, Any]:
     """Reject a manifest whose entity list would strip what its own toggle picker grants."""
     if "entities" in manifest and any(item["type"] == "toggles" for item in manifest.get("settings", [])):
-        raise vol.Invalid("a widget with a toggles setting must not also limit entities")
+        raise vol.Invalid("a page type with a toggles setting must not also limit entities")
     return manifest
 
 
-WIDGET_MANIFEST_SCHEMA = vol.All(
+PAGE_TYPE_MANIFEST_SCHEMA = vol.All(
     vol.Schema(
         {
-            vol.Optional("settings"): _widget_settings,
+            vol.Optional("settings"): _page_type_settings,
             vol.Optional("version"): vol.All(_strict_int, vol.In((1,))),
             vol.Optional("name"): _clean_text(80),
             vol.Optional("description"): _clean_text(256),
             vol.Optional("art_slots"): _art_slots,
-            vol.Optional("entities"): vol.All([cv.entity_id], vol.Length(max=MAX_WIDGET_ENTITIES)),
-            vol.Optional("services"): vol.All([_valid_service_name], vol.Length(max=MAX_WIDGET_SERVICES)),
+            vol.Optional("entities"): vol.All([cv.entity_id], vol.Length(max=MAX_PAGE_TYPE_ENTITIES)),
+            vol.Optional("services"): vol.All([_valid_service_name], vol.Length(max=MAX_PAGE_TYPE_SERVICES)),
         },
         extra=vol.PREVENT_EXTRA,
     ),
@@ -323,34 +323,40 @@ WIDGET_MANIFEST_SCHEMA = vol.All(
 )
 
 
-def _unique_widget_views(value: Any) -> list[dict[str, Any]]:
-    """Validate widget_views list with unique case-insensitive view paths."""
+def _unique_custom_pages(value: Any) -> list[dict[str, Any]]:
+    """Validate custom_pages list with unique case-insensitive view paths."""
     if not isinstance(value, list):
-        raise vol.Invalid("widget_views must be a list")
-    if len(value) > MAX_WIDGET_VIEWS:
-        raise vol.Invalid(f"widget_views may define at most {MAX_WIDGET_VIEWS} entries")
+        raise vol.Invalid("custom_pages must be a list")
+    if len(value) > MAX_CUSTOM_PAGES:
+        raise vol.Invalid(f"custom_pages may define at most {MAX_CUSTOM_PAGES} entries")
     seen_paths: set[str] = set()
     result: list[dict[str, Any]] = []
     for raw_entry in value:
-        entry = WIDGET_VIEW_SCHEMA(raw_entry)
+        entry = CUSTOM_PAGE_SCHEMA(raw_entry)
         path_key = entry["path"].lower()
         if path_key in seen_paths:
-            raise vol.Invalid(f"duplicate widget_views path {entry['path']!r}")
+            raise vol.Invalid(f"duplicate custom_pages path {entry['path']!r}")
         seen_paths.add(path_key)
         result.append(entry)
     return result
 
 
+def _renamed_widget_views(_value: Any) -> None:
+    """Reject the old key with the fix, not just "extra keys not allowed"."""
+    raise vol.Invalid("widget_views is now custom_pages, and widget: inside it is now page_type:")
+
+
 OVERLAY_SCHEMA = vol.Schema(
     {
+        vol.Optional("widget_views"): _renamed_widget_views,
         vol.Required("version"): vol.All(_strict_int, vol.In((1,))),
-        vol.Optional("theme"): _valid_widget_name,
+        vol.Optional("theme"): _valid_page_type_name,
         vol.Optional("css"): _clean_text(256),
         vol.Optional("defaults"): DEFAULTS_RULE_SCHEMA,
         vol.Optional("views"): _unique_ci_mapping(VIEW_RULE_SCHEMA),
         vol.Optional("sections"): _unique_ci_mapping(SECTION_RULE_SCHEMA),
         vol.Optional("entities"): vol.Schema({cv.entity_id: ENTITY_RULE_SCHEMA}, extra=vol.PREVENT_EXTRA),
-        vol.Optional("widget_views"): _unique_widget_views,
+        vol.Optional("custom_pages"): _unique_custom_pages,
     },
     extra=vol.PREVENT_EXTRA,
 )
@@ -612,116 +618,116 @@ def load_overlay_sync(paths: list[Path], base_dir: Path) -> dict[str, Any]:
     return {"overlay": None, "path": None, "custom_css": "", "warnings": []}
 
 
-def _read_widget_file(
-    widgets_dir: Path,
-    resolved_widgets_dir: Path,
+def _read_page_type_file(
+    page_types_dir: Path,
+    resolved_page_types_dir: Path,
     filename: str,
     *,
     max_bytes: int,
     required: bool,
 ) -> tuple[str | None, list[str], bool]:
-    """Read a UTF-8 widget file strictly inside resolved_widgets_dir without symlink escapes."""
-    file_path = widgets_dir / filename
+    """Read a UTF-8 page type file strictly inside resolved_page_types_dir without symlink escapes."""
+    file_path = page_types_dir / filename
     if not file_path.exists() and not file_path.is_symlink():
         if required:
-            return None, [f"Widget file {filename!r} not found"], False
+            return None, [f"Page type file {filename!r} not found"], False
         return None, [], False
 
     try:
         resolved_file = file_path.resolve()
     except OSError as err:
-        return None, [f"Could not resolve widget file {filename!r}: {err}"], True
+        return None, [f"Could not resolve page type file {filename!r}: {err}"], True
 
-    if resolved_file == resolved_widgets_dir or not resolved_file.is_relative_to(resolved_widgets_dir):
-        return None, [f"Widget file {filename!r} escapes {widgets_dir}"], True
+    if resolved_file == resolved_page_types_dir or not resolved_file.is_relative_to(resolved_page_types_dir):
+        return None, [f"Page type file {filename!r} escapes {page_types_dir}"], True
 
     if not resolved_file.is_file():
-        return None, [f"Widget file {filename!r} is not a regular file"], True
+        return None, [f"Page type file {filename!r} is not a regular file"], True
 
     try:
         size = resolved_file.stat().st_size
     except OSError as err:
-        return None, [f"Could not stat widget file {filename!r}: {err}"], True
+        return None, [f"Could not stat page type file {filename!r}: {err}"], True
 
     if size > max_bytes:
-        return None, [f"Widget file {filename!r} exceeds maximum size of {max_bytes} bytes"], True
+        return None, [f"Page type file {filename!r} exceeds maximum size of {max_bytes} bytes"], True
 
     try:
         raw_bytes = resolved_file.read_bytes()
     except OSError as err:
-        return None, [f"Could not read widget file {filename!r}: {err}"], True
+        return None, [f"Could not read page type file {filename!r}: {err}"], True
 
     if len(raw_bytes) > max_bytes:
-        return None, [f"Widget file {filename!r} exceeds maximum size of {max_bytes} bytes"], True
+        return None, [f"Page type file {filename!r} exceeds maximum size of {max_bytes} bytes"], True
 
     try:
         text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as err:
-        return None, [f"Widget file {filename!r} is not valid UTF-8: {err}"], True
+        return None, [f"Page type file {filename!r} is not valid UTF-8: {err}"], True
 
     if "\x00" in text:
-        return None, [f"Widget file {filename!r} contains forbidden NUL byte"], True
+        return None, [f"Page type file {filename!r} contains forbidden NUL byte"], True
 
     return text, [], True
 
 
-def load_widgets_sync(widget_views: list[dict[str, Any]] | None, base_dir: Path) -> dict[str, Any]:
-    """Load, validate, and intersect allowlists for overlay widget_views from <base_dir>/widgets/."""
-    if not widget_views:
-        return {"widgets": [], "widget_views": [], "widget_css": "", "warnings": []}
+def load_page_types_sync(custom_pages: list[dict[str, Any]] | None, base_dir: Path) -> dict[str, Any]:
+    """Load, validate, and intersect allowlists for overlay custom_pages from <base_dir>/page_types/."""
+    if not custom_pages:
+        return {"page_types": [], "custom_pages": [], "page_type_css": "", "warnings": []}
 
     warnings: list[str] = []
-    widgets_dir = base_dir / WIDGETS_DIR
+    page_types_dir = base_dir / PAGE_TYPES_DIR
     try:
         resolved_base = base_dir.resolve()
-        if not widgets_dir.exists() and not widgets_dir.is_symlink():
-            warning = f"Flyscreen widgets directory {widgets_dir} not found"
+        if not page_types_dir.exists() and not page_types_dir.is_symlink():
+            warning = f"Flyscreen page types directory {page_types_dir} not found"
             _LOGGER.warning("%s", warning)
-            return {"widgets": [], "widget_views": [], "widget_css": "", "warnings": [warning]}
-        resolved_widgets_dir = widgets_dir.resolve()
+            return {"page_types": [], "custom_pages": [], "page_type_css": "", "warnings": [warning]}
+        resolved_page_types_dir = page_types_dir.resolve()
     except OSError as err:
-        warning = f"Could not resolve Flyscreen widgets directory: {err}"
+        warning = f"Could not resolve Flyscreen page types directory: {err}"
         _LOGGER.warning("%s", warning)
-        return {"widgets": [], "widget_views": [], "widget_css": "", "warnings": [warning]}
+        return {"page_types": [], "custom_pages": [], "page_type_css": "", "warnings": [warning]}
 
-    if resolved_widgets_dir == resolved_base or not resolved_widgets_dir.is_relative_to(resolved_base):
-        warning = f"Flyscreen widgets directory escapes {base_dir}"
+    if resolved_page_types_dir == resolved_base or not resolved_page_types_dir.is_relative_to(resolved_base):
+        warning = f"Flyscreen page types directory escapes {base_dir}"
         _LOGGER.warning("%s", warning)
-        return {"widgets": [], "widget_views": [], "widget_css": "", "warnings": [warning]}
+        return {"page_types": [], "custom_pages": [], "page_type_css": "", "warnings": [warning]}
 
-    if not resolved_widgets_dir.is_dir():
-        warning = f"Flyscreen widgets path {widgets_dir} is not a directory"
+    if not resolved_page_types_dir.is_dir():
+        warning = f"Flyscreen page types path {page_types_dir} is not a directory"
         _LOGGER.warning("%s", warning)
-        return {"widgets": [], "widget_views": [], "widget_css": "", "warnings": [warning]}
+        return {"page_types": [], "custom_pages": [], "page_type_css": "", "warnings": [warning]}
 
-    loaded_widgets: list[dict[str, Any]] = []
+    loaded_page_types: list[dict[str, Any]] = []
     compiled_views: list[dict[str, Any]] = []
-    css_by_widget: dict[str, str] = {}
+    css_by_page_type: dict[str, str] = {}
 
-    for view in widget_views:
+    for view in custom_pages:
         if not isinstance(view, dict):
             continue
-        name = view.get("widget")
-        if not isinstance(name, str) or not WIDGET_NAME_RE.fullmatch(name):
-            warnings.append(f"Rejected invalid widget name {name!r}")
+        name = view.get("page_type")
+        if not isinstance(name, str) or not PAGE_TYPE_NAME_RE.fullmatch(name):
+            warnings.append(f"Rejected invalid page type name {name!r}")
             continue
 
-        js_text, js_warnings, _ = _read_widget_file(
-            widgets_dir,
-            resolved_widgets_dir,
+        js_text, js_warnings, _ = _read_page_type_file(
+            page_types_dir,
+            resolved_page_types_dir,
             f"{name}.js",
-            max_bytes=MAX_WIDGET_JS_BYTES,
+            max_bytes=MAX_PAGE_TYPE_JS_BYTES,
             required=True,
         )
         if js_text is None:
             warnings.extend(js_warnings)
             continue
 
-        manifest_text, manifest_warnings, manifest_existed = _read_widget_file(
-            widgets_dir,
-            resolved_widgets_dir,
+        manifest_text, manifest_warnings, manifest_existed = _read_page_type_file(
+            page_types_dir,
+            resolved_page_types_dir,
             f"{name}.json",
-            max_bytes=MAX_WIDGET_MANIFEST_BYTES,
+            max_bytes=MAX_PAGE_TYPE_MANIFEST_BYTES,
             required=False,
         )
         manifest: dict[str, Any] | None = None
@@ -733,16 +739,16 @@ def load_widgets_sync(widget_views: list[dict[str, Any]] | None, base_dir: Path)
                 parsed_manifest = json.loads(manifest_text)
                 if not isinstance(parsed_manifest, dict):
                     raise vol.Invalid("manifest root must be a JSON object")
-                manifest = WIDGET_MANIFEST_SCHEMA(parsed_manifest)
+                manifest = PAGE_TYPE_MANIFEST_SCHEMA(parsed_manifest)
             except (ValueError, vol.Invalid) as err:
-                warnings.append(f"Rejected widget {name!r}: invalid manifest {name}.json: {err}")
+                warnings.append(f"Rejected page type {name!r}: invalid manifest {name}.json: {err}")
                 continue
 
         allow = view.get("allow") if isinstance(view.get("allow"), dict) else {}
         panel_entities = _dedupe_preserve_order(list(allow.get("entities", ())))
         panel_services = _dedupe_preserve_order(list(allow.get("services", ())))
 
-        # Server-side narrow-only intersection: a widget manifest can only narrow, never widen.
+        # Server-side narrow-only intersection: a page type manifest can only narrow, never widen.
         if manifest is not None and "entities" in manifest:
             manifest_entities = set(manifest["entities"])
             effective_entities = [eid for eid in panel_entities if eid in manifest_entities]
@@ -755,14 +761,14 @@ def load_widgets_sync(widget_views: list[dict[str, Any]] | None, base_dir: Path)
         else:
             effective_services = panel_services
 
-        css_text, css_file_warnings, css_existed = _read_widget_file(
-            widgets_dir,
-            resolved_widgets_dir,
+        css_text, css_file_warnings, css_existed = _read_page_type_file(
+            page_types_dir,
+            resolved_page_types_dir,
             f"{name}.css",
-            max_bytes=MAX_WIDGET_CSS_BYTES,
+            max_bytes=MAX_PAGE_TYPE_CSS_BYTES,
             required=False,
         )
-        widget_css_part = ""
+        page_type_css_part = ""
         if css_existed:
             if css_text is None:
                 warnings.extend(css_file_warnings)
@@ -771,97 +777,97 @@ def load_widgets_sync(widget_views: list[dict[str, Any]] | None, base_dir: Path)
                 if validated_css is None:
                     warnings.extend(css_warnings)
                 else:
-                    widget_css_part = validated_css
+                    page_type_css_part = validated_css
 
-        if widget_css_part and name not in css_by_widget:
-            css_by_widget[name] = widget_css_part
+        if page_type_css_part and name not in css_by_page_type:
+            css_by_page_type[name] = page_type_css_part
 
         config_copy = copy.deepcopy(view.get("config", {})) if isinstance(view.get("config"), dict) else {}
         compiled_view: dict[str, Any] = {
             "path": view["path"],
             "title": view["title"],
-            "widget": name,
+            "page_type": name,
         }
         if config_copy:
             compiled_view["config"] = copy.deepcopy(config_copy)
 
         compiled_views.append(compiled_view)
-        loaded_widgets.append(
+        loaded_page_types.append(
             {
                 "path": view["path"],
                 "title": view["title"],
-                "widget": name,
+                "page_type": name,
                 "config": config_copy,
                 "entities": effective_entities,
                 "services": effective_services,
                 "js": js_text,
-                "css": widget_css_part,
+                "css": page_type_css_part,
                 "has_manifest": manifest is not None,
             }
         )
 
     combined_css = ""
-    for widget_name, css_chunk in css_by_widget.items():
+    for page_type_name, css_chunk in css_by_page_type.items():
         candidate = f"{combined_css}\n{css_chunk}" if combined_css else css_chunk
         validated_combined, combined_warnings = validate_custom_css(candidate)
         if validated_combined is None:
-            warnings.append(f"Omitted CSS for widget {widget_name!r}: {'; '.join(combined_warnings)}")
+            warnings.append(f"Omitted CSS for page type {page_type_name!r}: {'; '.join(combined_warnings)}")
         else:
             combined_css = validated_combined
 
     return {
-        "widgets": loaded_widgets,
-        "widget_views": compiled_views,
-        "widget_css": combined_css,
+        "page_types": loaded_page_types,
+        "custom_pages": compiled_views,
+        "page_type_css": combined_css,
         "warnings": warnings,
     }
 
 
-def _load_overlay_and_widgets_sync(
+def _load_overlay_and_page_types_sync(
     paths: list[Path], base_dir: Path, added_views: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """Load overlay YAML, custom CSS, and any configured drop-in widgets in one executor call."""
+    """Load overlay YAML, custom CSS, and any configured drop-in page types in one executor call."""
     result = load_overlay_sync(paths, base_dir)
     overlay = result["overlay"]
-    widget_views = list(overlay.get("widget_views", [])) if isinstance(overlay, dict) else []
+    custom_pages = list(overlay.get("custom_pages", [])) if isinstance(overlay, dict) else []
     # Pages made in Home Assistant's dialogs join the ones written in YAML, and share their limits.
-    taken = {view["path"].lower() for view in widget_views}
+    taken = {view["path"].lower() for view in custom_pages}
     for view in added_views:
         path, number = view["path"], 2
         while path.lower() in taken:
             path, number = f"{view['path']}-{number}", number + 1
-        if len(widget_views) >= MAX_WIDGET_VIEWS:
-            result["warnings"] = [*result["warnings"], f"Too many widget pages; {view['title']!r} is not shown"]
+        if len(custom_pages) >= MAX_CUSTOM_PAGES:
+            result["warnings"] = [*result["warnings"], f"Too many custom pages; {view['title']!r} is not shown"]
             continue
         if path != view["path"]:
             result["warnings"] = [
                 *result["warnings"],
-                f"Widget page {view['title']!r} is at {path!r} because {view['path']!r} is already used",
+                f"Custom page {view['title']!r} is at {path!r} because {view['path']!r} is already used",
             ]
         taken.add(path.lower())
-        widget_views.append({**view, "path": path})
+        custom_pages.append({**view, "path": path})
     if added_views:
         # Kept on the overlay so recipe export and Troubleshooting see these pages too.
-        overlay = {**(overlay or {"version": 1}), "widget_views": widget_views}
+        overlay = {**(overlay or {"version": 1}), "custom_pages": custom_pages}
         result = {**result, "overlay": overlay}
-    widget_result = load_widgets_sync(widget_views, base_dir)
+    page_type_result = load_page_types_sync(custom_pages, base_dir)
     return {
         **result,
-        "warnings": [*result["warnings"], *widget_result["warnings"]],
-        "widgets": widget_result["widgets"],
-        "widget_views": widget_result["widget_views"],
-        "widget_css": widget_result["widget_css"],
+        "warnings": [*result["warnings"], *page_type_result["warnings"]],
+        "page_types": page_type_result["page_types"],
+        "custom_pages": page_type_result["custom_pages"],
+        "page_type_css": page_type_result["page_type_css"],
     }
 
 
 async def async_load_overlay(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
-    """Load this panel's optional overlay YAML, custom CSS, and drop-in widgets from <config>/flyscreen/."""
+    """Load this panel's optional overlay YAML, custom CSS, and drop-in page types from <config>/flyscreen/."""
     base_dir = Path(hass.config.path(LAYOUT_DIR))
     paths = overlay_candidate_paths(base_dir.parent, entry.unique_id)
-    from .widget_pages import subentry_widget_views  # widget_pages imports this module
+    from .custom_pages import subentry_custom_pages  # custom_pages imports this module
 
-    views = subentry_widget_views(entry)
-    return await hass.async_add_executor_job(_load_overlay_and_widgets_sync, paths, base_dir, views)
+    views = subentry_custom_pages(entry)
+    return await hass.async_add_executor_job(_load_overlay_and_page_types_sync, paths, base_dir, views)
 
 
 def _apply_item_overrides(target: dict[str, Any], rule: dict[str, Any]) -> None:
@@ -1182,15 +1188,15 @@ def export_recipe(
         service_map[raw_service] = placeholder
         return placeholder
 
-    widget_entities_registered = False
+    page_type_entities_registered = False
 
-    def _ensure_widget_entities_registered() -> None:
-        nonlocal widget_entities_registered
-        if widget_entities_registered:
+    def _ensure_page_type_entities_registered() -> None:
+        nonlocal page_type_entities_registered
+        if page_type_entities_registered:
             return
-        widget_entities_registered = True
-        if isinstance(overlay, dict) and isinstance(overlay.get("widget_views"), list):
-            for wv in overlay["widget_views"]:
+        page_type_entities_registered = True
+        if isinstance(overlay, dict) and isinstance(overlay.get("custom_pages"), list):
+            for wv in overlay["custom_pages"]:
                 if not isinstance(wv, dict):
                     continue
                 allow = wv.get("allow")
@@ -1199,14 +1205,14 @@ def export_recipe(
                         if isinstance(raw_eid, str):
                             _register_entity(raw_eid)
 
-    def _scrub_widget_config_value(value: Any) -> Any:
-        _ensure_widget_entities_registered()
+    def _scrub_page_type_config_value(value: Any) -> Any:
+        _ensure_page_type_entities_registered()
         if isinstance(value, str):
             if value in entity_map:
                 return entity_map[value]
             return "<redacted>"
         if isinstance(value, list):
-            return [_scrub_widget_config_value(item) for item in value]
+            return [_scrub_page_type_config_value(item) for item in value]
         if isinstance(value, dict):
             scrubbed_dict: dict[str, Any] = {}
             for k, v in value.items():
@@ -1214,7 +1220,7 @@ def export_recipe(
                 new_key = entity_map[key_str] if key_str in entity_map else key_str
                 # Built-in character IDs ship with Flyscreen, so they carry nothing personal.
                 keep = key_str == "character" and v in BUILTIN_CHARACTERS
-                scrubbed_dict[new_key] = v if keep else _scrub_widget_config_value(v)
+                scrubbed_dict[new_key] = v if keep else _scrub_page_type_config_value(v)
             return scrubbed_dict
         return copy.deepcopy(value)
 
@@ -1224,15 +1230,15 @@ def export_recipe(
             if not isinstance(view, dict):
                 continue
             path_placeholder, view_num = _register_view_path(str(view.get("path", "")))
-            if isinstance(view.get("widget"), str):
-                scrubbed_widget_ref: dict[str, Any] = {
+            if isinstance(view.get("page_type"), str):
+                scrubbed_page_type_ref: dict[str, Any] = {
                     "path": path_placeholder,
                     "title": f"View {view_num}",
-                    "widget": view["widget"],
+                    "page_type": view["page_type"],
                 }
                 if isinstance(view.get("config"), dict) and view["config"]:
-                    scrubbed_widget_ref["config"] = _scrub_widget_config_value(view["config"])
-                scrubbed_views.append(scrubbed_widget_ref)
+                    scrubbed_page_type_ref["config"] = _scrub_page_type_config_value(view["config"])
+                scrubbed_views.append(scrubbed_page_type_ref)
                 continue
             scrubbed_sections: list[dict[str, Any]] = []
             for section in view.get("sections", ()):
@@ -1334,19 +1340,19 @@ def export_recipe(
                 ov_entities[new_eid] = new_rule
             if ov_entities:
                 scrubbed_overlay["entities"] = ov_entities
-        if isinstance(overlay.get("widget_views"), list):
-            ov_widget_views: list[dict[str, Any]] = []
-            for wv in overlay["widget_views"]:
-                if not isinstance(wv, dict) or not isinstance(wv.get("widget"), str):
+        if isinstance(overlay.get("custom_pages"), list):
+            ov_custom_pages: list[dict[str, Any]] = []
+            for wv in overlay["custom_pages"]:
+                if not isinstance(wv, dict) or not isinstance(wv.get("page_type"), str):
                     continue
                 path_placeholder, view_num = _register_view_path(str(wv.get("path", "")))
                 scrubbed_wv: dict[str, Any] = {
                     "path": path_placeholder,
                     "title": f"View {view_num}",
-                    "widget": wv["widget"],
+                    "page_type": wv["page_type"],
                 }
                 if isinstance(wv.get("config"), dict) and wv["config"]:
-                    scrubbed_wv["config"] = _scrub_widget_config_value(wv["config"])
+                    scrubbed_wv["config"] = _scrub_page_type_config_value(wv["config"])
                 allow = wv.get("allow") if isinstance(wv.get("allow"), dict) else {}
                 scrubbed_allow: dict[str, Any] = {}
                 raw_entities = allow.get("entities")
@@ -1357,9 +1363,9 @@ def export_recipe(
                     scrubbed_allow["services"] = [_scrub_service(str(svc)) for svc in raw_services]
                 if scrubbed_allow:
                     scrubbed_wv["allow"] = scrubbed_allow
-                ov_widget_views.append(scrubbed_wv)
-            if ov_widget_views:
-                scrubbed_overlay["widget_views"] = ov_widget_views
+                ov_custom_pages.append(scrubbed_wv)
+            if ov_custom_pages:
+                scrubbed_overlay["custom_pages"] = ov_custom_pages
     elif exported_css:
         scrubbed_overlay["css"] = "custom.css"
 
@@ -1677,75 +1683,75 @@ def parse_recipe_import_sync(recipe_yaml: str, *, custom_css: str = "") -> dict[
     }
 
 
-def _resolve_widgets_dir_for_write(base_dir: Path) -> Path:
-    """Create and validate <base_dir>/widgets/ strictly inside base_dir."""
+def _resolve_page_types_dir_for_write(base_dir: Path) -> Path:
+    """Create and validate <base_dir>/page_types/ strictly inside base_dir."""
     base_dir.mkdir(parents=True, exist_ok=True)
     resolved_base = base_dir.resolve()
-    widgets_dir = base_dir / WIDGETS_DIR
-    if widgets_dir.is_symlink():
-        raise vol.Invalid("Flyscreen widgets directory must not be a symlink")
-    widgets_dir.mkdir(parents=True, exist_ok=True)
-    resolved_widgets = widgets_dir.resolve()
-    if resolved_widgets == resolved_base or not resolved_widgets.is_relative_to(resolved_base):
-        raise vol.Invalid(f"Flyscreen widgets directory escapes {base_dir}")
-    return resolved_widgets
+    page_types_dir = base_dir / PAGE_TYPES_DIR
+    if page_types_dir.is_symlink():
+        raise vol.Invalid("Flyscreen page types directory must not be a symlink")
+    page_types_dir.mkdir(parents=True, exist_ok=True)
+    resolved_page_types = page_types_dir.resolve()
+    if resolved_page_types == resolved_base or not resolved_page_types.is_relative_to(resolved_base):
+        raise vol.Invalid(f"Flyscreen page types directory escapes {base_dir}")
+    return resolved_page_types
 
 
-def list_installed_widgets_sync(base_dir: Path) -> list[dict[str, Any]]:
-    """List installed drop-in widgets under <base_dir>/widgets/."""
-    widgets_dir = base_dir / WIDGETS_DIR
-    if not widgets_dir.exists() or widgets_dir.is_symlink():
+def list_installed_page_types_sync(base_dir: Path) -> list[dict[str, Any]]:
+    """List installed drop-in page types under <base_dir>/page_types/."""
+    page_types_dir = base_dir / PAGE_TYPES_DIR
+    if not page_types_dir.exists() or page_types_dir.is_symlink():
         return []
     try:
         resolved_base = base_dir.resolve()
-        resolved_widgets = widgets_dir.resolve()
+        resolved_page_types = page_types_dir.resolve()
     except OSError:
         return []
-    if resolved_widgets == resolved_base or not resolved_widgets.is_relative_to(resolved_base):
+    if resolved_page_types == resolved_base or not resolved_page_types.is_relative_to(resolved_base):
         return []
-    if not resolved_widgets.is_dir():
+    if not resolved_page_types.is_dir():
         return []
 
     found: list[dict[str, Any]] = []
-    for js_path in sorted(resolved_widgets.glob("*.js")):
+    for js_path in sorted(resolved_page_types.glob("*.js")):
         if js_path.is_symlink() or not js_path.is_file():
             continue
         name = js_path.stem
-        if not WIDGET_NAME_RE.fullmatch(name):
+        if not PAGE_TYPE_NAME_RE.fullmatch(name):
             continue
         try:
             js_size = js_path.stat().st_size
         except OSError:
             continue
-        if js_size > MAX_WIDGET_JS_BYTES:
+        if js_size > MAX_PAGE_TYPE_JS_BYTES:
             continue
 
-        css_path = resolved_widgets / f"{name}.css"
+        css_path = resolved_page_types / f"{name}.css"
         has_css = False
         css_size = 0
         if css_path.exists() and not css_path.is_symlink() and css_path.is_file():
             try:
                 css_size = css_path.stat().st_size
-                has_css = css_size <= MAX_WIDGET_CSS_BYTES
+                has_css = css_size <= MAX_PAGE_TYPE_CSS_BYTES
             except OSError:
                 pass
 
-        manifest_path = resolved_widgets / f"{name}.json"
+        manifest_path = resolved_page_types / f"{name}.json"
         has_manifest = False
         manifest_data: dict[str, Any] | None = None
         if manifest_path.exists() and not manifest_path.is_symlink() and manifest_path.is_file():
-            manifest_text, _w, existed = _read_widget_file(
-                widgets_dir,
-                resolved_widgets,
+            manifest_text, _w, existed = _read_page_type_file(
+                page_types_dir,
+                resolved_page_types,
                 f"{name}.json",
-                max_bytes=MAX_WIDGET_MANIFEST_BYTES,
+                max_bytes=MAX_PAGE_TYPE_MANIFEST_BYTES,
                 required=False,
             )
             if existed and manifest_text is not None:
                 try:
                     parsed = json.loads(manifest_text)
                     if isinstance(parsed, dict):
-                        manifest_data = WIDGET_MANIFEST_SCHEMA(parsed)
+                        manifest_data = PAGE_TYPE_MANIFEST_SCHEMA(parsed)
                         has_manifest = True
                 except ValueError, vol.Invalid:
                     pass
@@ -1876,8 +1882,8 @@ def check_css_chrome44_compat(css: str, *, label: str = "CSS") -> list[str]:
     return []
 
 
-def check_widget_chrome44_compat(js: str, css: str = "") -> list[str]:
-    """Return advisory Chrome 44 / Android 6 WebView compatibility warnings for widget JS and CSS."""
+def check_page_type_chrome44_compat(js: str, css: str = "") -> list[str]:
+    """Return advisory Chrome 44 / Android 6 WebView compatibility warnings for page type JS and CSS."""
     warnings: list[str] = []
     code, has_template = _strip_js_comments_and_strings(js)
     js_hits: list[str] = []
@@ -1894,49 +1900,49 @@ def check_widget_chrome44_compat(js: str, css: str = "") -> list[str]:
         js_hits.append("nullish coalescing (??)")
     if js_hits:
         warnings.append(
-            f"Widget JS uses ES6+ syntax ({', '.join(js_hits)}) that may fail on Android 6 / Chrome 44 WebView; use ES5"
+            f"Page type JS uses ES6+ syntax ({', '.join(js_hits)}) that may fail on Android 6 / Chrome 44; use ES5"
         )
-    if "registerWidget" not in code:
-        warnings.append("Widget JS does not appear to call window.Flyscreen.registerWidget(...)")
+    if "registerPageType" not in code:
+        warnings.append("Page type JS does not appear to call window.Flyscreen.registerPageType(...)")
 
-    warnings.extend(check_css_chrome44_compat(css, label="Widget CSS"))
+    warnings.extend(check_css_chrome44_compat(css, label="Page type CSS"))
     return warnings
 
 
-def read_widget_source_sync(base_dir: Path, name: str) -> dict[str, Any]:
-    """Read one installed widget's JS, optional CSS, and optional manifest JSON text."""
-    if not isinstance(name, str) or not WIDGET_NAME_RE.fullmatch(name):
-        raise WidgetSourceError("invalid_widget_name", "Invalid widget name")
-    widgets_dir = base_dir / WIDGETS_DIR
-    if not widgets_dir.exists() or widgets_dir.is_symlink():
-        raise WidgetSourceError("widget_not_found", "Widget not found")
+def read_page_type_source_sync(base_dir: Path, name: str) -> dict[str, Any]:
+    """Read one installed page type's JS, optional CSS, and optional manifest JSON text."""
+    if not isinstance(name, str) or not PAGE_TYPE_NAME_RE.fullmatch(name):
+        raise PageTypeSourceError("invalid_page_type_name", "Invalid page type name")
+    page_types_dir = base_dir / PAGE_TYPES_DIR
+    if not page_types_dir.exists() or page_types_dir.is_symlink():
+        raise PageTypeSourceError("page_type_not_found", "Page type not found")
     resolved_base = base_dir.resolve()
-    resolved_widgets = widgets_dir.resolve()
-    if resolved_widgets == resolved_base or not resolved_widgets.is_relative_to(resolved_base):
-        raise WidgetSourceError("widget_not_found", "Widget not found")
+    resolved_page_types = page_types_dir.resolve()
+    if resolved_page_types == resolved_base or not resolved_page_types.is_relative_to(resolved_base):
+        raise PageTypeSourceError("page_type_not_found", "Page type not found")
 
-    js_text, _js_warnings, js_existed = _read_widget_file(
-        widgets_dir,
-        resolved_widgets,
+    js_text, _js_warnings, js_existed = _read_page_type_file(
+        page_types_dir,
+        resolved_page_types,
         f"{name}.js",
-        max_bytes=MAX_WIDGET_JS_BYTES,
+        max_bytes=MAX_PAGE_TYPE_JS_BYTES,
         required=True,
     )
     if not js_existed or js_text is None:
-        raise WidgetSourceError("widget_not_found", "Widget not found")
+        raise PageTypeSourceError("page_type_not_found", "Page type not found")
 
-    css_text, _css_w, _css_existed = _read_widget_file(
-        widgets_dir,
-        resolved_widgets,
+    css_text, _css_w, _css_existed = _read_page_type_file(
+        page_types_dir,
+        resolved_page_types,
         f"{name}.css",
-        max_bytes=MAX_WIDGET_CSS_BYTES,
+        max_bytes=MAX_PAGE_TYPE_CSS_BYTES,
         required=False,
     )
-    manifest_text, _m_w, _m_existed = _read_widget_file(
-        widgets_dir,
-        resolved_widgets,
+    manifest_text, _m_w, _m_existed = _read_page_type_file(
+        page_types_dir,
+        resolved_page_types,
         f"{name}.json",
-        max_bytes=MAX_WIDGET_MANIFEST_BYTES,
+        max_bytes=MAX_PAGE_TYPE_MANIFEST_BYTES,
         required=False,
     )
     return {
@@ -1947,7 +1953,7 @@ def read_widget_source_sync(base_dir: Path, name: str) -> dict[str, Any]:
     }
 
 
-def save_widget_sync(
+def save_page_type_sync(
     base_dir: Path,
     name: str,
     js: str,
@@ -1955,21 +1961,21 @@ def save_widget_sync(
     css: str | None = None,
     manifest: str | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Validate and atomically save an admin-installed drop-in widget under <base_dir>/widgets/."""
-    if not isinstance(name, str) or not WIDGET_NAME_RE.fullmatch(name):
-        raise vol.Invalid("Widget name must match ^[a-z0-9][a-z0-9_-]{0,63}$")
+    """Validate and atomically save an admin-installed drop-in page type under <base_dir>/page_types/."""
+    if not isinstance(name, str) or not PAGE_TYPE_NAME_RE.fullmatch(name):
+        raise vol.Invalid("Page type name must match ^[a-z0-9][a-z0-9_-]{0,63}$")
     if not isinstance(js, str) or not js.strip():
-        raise vol.Invalid("Widget JavaScript must be a non-empty string")
+        raise vol.Invalid("Page type JavaScript must be a non-empty string")
     if "\x00" in js:
-        raise vol.Invalid("Widget JavaScript must not contain NUL bytes")
+        raise vol.Invalid("Page type JavaScript must not contain NUL bytes")
     js_bytes = len(js.encode("utf-8"))
-    if js_bytes > MAX_WIDGET_JS_BYTES:
-        raise vol.Invalid(f"Widget JavaScript exceeds maximum size of {MAX_WIDGET_JS_BYTES} bytes")
+    if js_bytes > MAX_PAGE_TYPE_JS_BYTES:
+        raise vol.Invalid(f"Page type JavaScript exceeds maximum size of {MAX_PAGE_TYPE_JS_BYTES} bytes")
 
     validated_css: str | None = None
     if css is not None:
         if not isinstance(css, str):
-            raise vol.Invalid("Widget CSS must be a string")
+            raise vol.Invalid("Page type CSS must be a string")
         if css.strip():
             checked_css, css_warnings = validate_custom_css(css)
             if checked_css is None:
@@ -1981,38 +1987,40 @@ def save_widget_sync(
     validated_manifest_text: str | None = None
     if manifest is not None:
         if isinstance(manifest, dict):
-            checked_manifest = WIDGET_MANIFEST_SCHEMA(manifest)
+            checked_manifest = PAGE_TYPE_MANIFEST_SCHEMA(manifest)
             encoded_manifest = json.dumps(checked_manifest, indent=2) + "\n"
-            if len(encoded_manifest.encode("utf-8")) > MAX_WIDGET_MANIFEST_BYTES:
-                raise vol.Invalid(f"Widget manifest exceeds maximum size of {MAX_WIDGET_MANIFEST_BYTES} bytes")
+            if len(encoded_manifest.encode("utf-8")) > MAX_PAGE_TYPE_MANIFEST_BYTES:
+                raise vol.Invalid(f"Page type manifest exceeds maximum size of {MAX_PAGE_TYPE_MANIFEST_BYTES} bytes")
             validated_manifest_text = encoded_manifest
         elif isinstance(manifest, str):
             if "\x00" in manifest:
-                raise vol.Invalid("Widget manifest must not contain NUL bytes")
+                raise vol.Invalid("Page type manifest must not contain NUL bytes")
             if not manifest.strip():
                 validated_manifest_text = ""
             else:
-                if len(manifest.encode("utf-8")) > MAX_WIDGET_MANIFEST_BYTES:
-                    raise vol.Invalid(f"Widget manifest exceeds maximum size of {MAX_WIDGET_MANIFEST_BYTES} bytes")
+                if len(manifest.encode("utf-8")) > MAX_PAGE_TYPE_MANIFEST_BYTES:
+                    raise vol.Invalid(
+                        f"Page type manifest exceeds maximum size of {MAX_PAGE_TYPE_MANIFEST_BYTES} bytes"
+                    )
                 try:
                     parsed_manifest = json.loads(manifest)
                 except ValueError as err:
-                    raise vol.Invalid(f"Invalid widget manifest JSON: {err}") from err
+                    raise vol.Invalid(f"Invalid page type manifest JSON: {err}") from err
                 if not isinstance(parsed_manifest, dict):
-                    raise vol.Invalid("Widget manifest root must be a JSON object")
-                checked_manifest = WIDGET_MANIFEST_SCHEMA(parsed_manifest)
+                    raise vol.Invalid("Page type manifest root must be a JSON object")
+                checked_manifest = PAGE_TYPE_MANIFEST_SCHEMA(parsed_manifest)
                 validated_manifest_text = json.dumps(checked_manifest, indent=2) + "\n"
         else:
-            raise vol.Invalid("Widget manifest must be a JSON string or object")
+            raise vol.Invalid("Page type manifest must be a JSON string or object")
 
-    resolved_widgets = _resolve_widgets_dir_for_write(base_dir)
-    js_target = _resolve_safe_write_path(resolved_widgets / f"{name}.js", resolved_widgets)
-    css_target = resolved_widgets / f"{name}.css"
-    manifest_target = resolved_widgets / f"{name}.json"
+    resolved_page_types = _resolve_page_types_dir_for_write(base_dir)
+    js_target = _resolve_safe_write_path(resolved_page_types / f"{name}.js", resolved_page_types)
+    css_target = resolved_page_types / f"{name}.css"
+    manifest_target = resolved_page_types / f"{name}.json"
     if validated_css is not None:
-        _resolve_safe_write_path(css_target, resolved_widgets)
+        _resolve_safe_write_path(css_target, resolved_page_types)
     if validated_manifest_text is not None:
-        _resolve_safe_write_path(manifest_target, resolved_widgets)
+        _resolve_safe_write_path(manifest_target, resolved_page_types)
 
     # Snapshot existing files for best-effort rollback and write manifest/CSS before JS
     # so a new JS file is never paired with a stale wider manifest on partial failure.
@@ -2029,28 +2037,28 @@ def save_widget_sync(
     try:
         if validated_manifest_text is not None:
             if validated_manifest_text:
-                _atomic_write_text(manifest_target, validated_manifest_text, resolved_widgets)
+                _atomic_write_text(manifest_target, validated_manifest_text, resolved_page_types)
             else:
-                _safe_unlink(manifest_target, resolved_widgets)
+                _safe_unlink(manifest_target, resolved_page_types)
 
         if validated_css is not None:
             if validated_css:
                 _atomic_write_text(
                     css_target,
                     validated_css if validated_css.endswith("\n") else f"{validated_css}\n",
-                    resolved_widgets,
+                    resolved_page_types,
                 )
             else:
-                _safe_unlink(css_target, resolved_widgets)
+                _safe_unlink(css_target, resolved_page_types)
 
-        _atomic_write_text(js_target, js if js.endswith("\n") else f"{js}\n", resolved_widgets)
+        _atomic_write_text(js_target, js if js.endswith("\n") else f"{js}\n", resolved_page_types)
     except OSError:
         for path, previous in snapshots.items():
             try:
                 if previous is None:
-                    _safe_unlink(path, resolved_widgets)
+                    _safe_unlink(path, resolved_page_types)
                 else:
-                    _atomic_write_text(path, previous, resolved_widgets)
+                    _atomic_write_text(path, previous, resolved_page_types)
             except OSError, vol.Invalid:
                 pass
         raise
@@ -2060,7 +2068,7 @@ def save_widget_sync(
         if validated_css is not None
         else (css_target.read_text(encoding="utf-8") if css_target.is_file() and not css_target.is_symlink() else "")
     )
-    compat_warnings = check_widget_chrome44_compat(js, effective_css)
+    compat_warnings = check_page_type_chrome44_compat(js, effective_css)
 
     return {
         "name": name,
@@ -2071,20 +2079,20 @@ def save_widget_sync(
     }
 
 
-def delete_widget_sync(base_dir: Path, name: str) -> bool:
-    """Delete one drop-in widget's files strictly inside <base_dir>/widgets/."""
-    if not isinstance(name, str) or not WIDGET_NAME_RE.fullmatch(name):
-        raise vol.Invalid("Widget name must match ^[a-z0-9][a-z0-9_-]{0,63}$")
-    widgets_dir = base_dir / WIDGETS_DIR
-    if not widgets_dir.exists() or widgets_dir.is_symlink():
+def delete_page_type_sync(base_dir: Path, name: str) -> bool:
+    """Delete one drop-in page type's files strictly inside <base_dir>/page_types/."""
+    if not isinstance(name, str) or not PAGE_TYPE_NAME_RE.fullmatch(name):
+        raise vol.Invalid("Page type name must match ^[a-z0-9][a-z0-9_-]{0,63}$")
+    page_types_dir = base_dir / PAGE_TYPES_DIR
+    if not page_types_dir.exists() or page_types_dir.is_symlink():
         return False
     resolved_base = base_dir.resolve()
-    resolved_widgets = widgets_dir.resolve()
-    if resolved_widgets == resolved_base or not resolved_widgets.is_relative_to(resolved_base):
-        raise vol.Invalid(f"Flyscreen widgets directory escapes {base_dir}")
+    resolved_page_types = page_types_dir.resolve()
+    if resolved_page_types == resolved_base or not resolved_page_types.is_relative_to(resolved_base):
+        raise vol.Invalid(f"Flyscreen page types directory escapes {base_dir}")
     deleted_any = False
     for suffix in (".js", ".css", ".json"):
-        if _safe_unlink(resolved_widgets / f"{name}{suffix}", resolved_widgets):
+        if _safe_unlink(resolved_page_types / f"{name}{suffix}", resolved_page_types):
             deleted_any = True
     return deleted_any
 
@@ -2112,19 +2120,19 @@ async def async_save_overlay(
     )
 
 
-async def async_list_installed_widgets(hass: HomeAssistant) -> list[dict[str, Any]]:
-    """List installed drop-in widgets under <config>/flyscreen/widgets/."""
+async def async_list_installed_page_types(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """List installed drop-in page types under <config>/flyscreen/page_types/."""
     base_dir = Path(hass.config.path(LAYOUT_DIR))
-    return await hass.async_add_executor_job(list_installed_widgets_sync, base_dir)
+    return await hass.async_add_executor_job(list_installed_page_types_sync, base_dir)
 
 
-async def async_read_widget_source(hass: HomeAssistant, name: str) -> dict[str, Any]:
-    """Read source files for one installed drop-in widget."""
+async def async_read_page_type_source(hass: HomeAssistant, name: str) -> dict[str, Any]:
+    """Read source files for one installed drop-in page type."""
     base_dir = Path(hass.config.path(LAYOUT_DIR))
-    return await hass.async_add_executor_job(read_widget_source_sync, base_dir, name)
+    return await hass.async_add_executor_job(read_page_type_source_sync, base_dir, name)
 
 
-async def async_save_widget(
+async def async_save_page_type(
     hass: HomeAssistant,
     name: str,
     js: str,
@@ -2132,12 +2140,14 @@ async def async_save_widget(
     css: str | None = None,
     manifest: str | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Validate and save one drop-in widget."""
+    """Validate and save one drop-in page type."""
     base_dir = Path(hass.config.path(LAYOUT_DIR))
-    return await hass.async_add_executor_job(lambda: save_widget_sync(base_dir, name, js, css=css, manifest=manifest))
+    return await hass.async_add_executor_job(
+        lambda: save_page_type_sync(base_dir, name, js, css=css, manifest=manifest)
+    )
 
 
-async def async_delete_widget(hass: HomeAssistant, name: str) -> bool:
-    """Delete one drop-in widget's files."""
+async def async_delete_page_type(hass: HomeAssistant, name: str) -> bool:
+    """Delete one drop-in page type's files."""
     base_dir = Path(hass.config.path(LAYOUT_DIR))
-    return await hass.async_add_executor_job(delete_widget_sync, base_dir, name)
+    return await hass.async_add_executor_job(delete_page_type_sync, base_dir, name)

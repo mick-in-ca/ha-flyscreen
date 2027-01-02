@@ -490,9 +490,9 @@ _CHARACTER_KEYS = ("id", "name", "accent", "words", "ranks", "celebrations")
 def apply_characters(
     views: list[dict[str, Any]], catalog: dict[str, dict[str, Any]], default: str = NO_CHARACTER
 ) -> tuple[list[dict[str, Any]], str]:
-    """Attach each widget view's character, and return the CSS of the characters in use.
+    """Attach each page type view's character, and return the CSS of the characters in use.
 
-    A widget view that names no character gets `default`, the panel's own, whose CSS is also
+    A page type view that names no character gets `default`, the panel's own, whose CSS is also
     returned for the other screens. A view naming an unknown character is left as it is.
     The input list is not modified.
     """
@@ -501,7 +501,7 @@ def apply_characters(
     if default in catalog:
         used[default] = catalog[default]["css"]
     for view in views:
-        config = view.get("config") if view.get("widget") else None
+        config = view.get("config") if view.get("page_type") else None
         wanted = config.get("character") or default if isinstance(config, dict) else None
         pack = catalog.get(wanted) if isinstance(wanted, str) else None
         if pack is not None:
