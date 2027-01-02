@@ -710,7 +710,8 @@ def load_page_types_sync(custom_pages: list[dict[str, Any]] | None, base_dir: Pa
             warnings.append(f"Rejected invalid page type name {name!r}")
             continue
 
-        # A household's own file of the same name replaces a built-in one.
+        # A household's own .js replaces a built-in one, with its own .json and .css. A broken copy
+        # drops the page rather than quietly showing the built-in.
         folder, resolved_folder = page_types_dir, resolved_page_types_dir
         if (BUILT_IN_PAGE_TYPES / f"{name}.js").is_file() and not (folder / f"{name}.js").exists():
             folder, resolved_folder = BUILT_IN_PAGE_TYPES, BUILT_IN_PAGE_TYPES.resolve()
